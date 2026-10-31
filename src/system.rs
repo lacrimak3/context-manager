@@ -25,7 +25,7 @@ pub fn guide(_layout: &Layout, topic: &str) -> Result<String> {
 }
 
 pub fn info(layout: &Layout) -> Value {
-    json!({"version":env!("CARGO_PKG_VERSION"),"home":layout.data(),"shared":layout.shared(),"workspaces":layout.data().join("workspaces"),"workspace_id":layout.workspace,"workspace_path":layout.workspace_path(),"scope":{"shared":layout.scope.shared,"all":layout.scope.all,"workspaces":layout.scope.workspaces},"guide_command":"ctm guide"})
+    json!({"version":env!("CARGO_PKG_VERSION"),"home":layout.data(),"shared":layout.shared(),"workspaces":layout.data().join("workspaces"),"guide_command":"ctm guide"})
 }
 
 pub fn setup(layout: &Layout, _cwd: &Path) -> Result<Value> {
@@ -35,8 +35,6 @@ pub fn setup(layout: &Layout, _cwd: &Path) -> Result<Value> {
         .and_then(|(_, rest)| rest.split_once("\n```").map(|(template, _)| template))
         .context("설정 지침의 CTM 사용법 템플릿을 찾을 수 없습니다")?;
     Ok(json!({
-        "workspace_id":layout.workspace,
-        "workspace_path":layout.workspace_path(),
         "shared_path":layout.shared(),
         "workspaces_path":layout.data().join("workspaces"),
         "agent_instructions":template,

@@ -14,7 +14,7 @@ User-facing documents explain user tasks, command usage, and observable results.
 
 Do not expose the internal system directory in user guides, help, setup instructions, or normal command output. Users edit memory documents only; provide system documents through commands.
 
-Keep support files in the private system directory under the ctm installation home, not in the OS cache. The user's home is the memory root inside data: info.home must point there, with shared and workspaces beneath it. Do not expose the outer installation home or data/system container entries. An all-scope query must never include system files.
+Keep support files in the private system directory under the ctm installation home, not in the OS cache. The user's home is the memory root selected once at web startup: info.home must point there, with shared and workspaces beneath it. Do not expose the outer installation home or data/system container entries. An all-scope query must never include system files.
 
 Setup instructions address the executing agent directly. Follow the existing instruction document's sections and style when adding memory guidance; use its related section rather than generated HTML marker blocks. Refer to the setup-matt-pocock-skills workflow for exploration and integration into existing agent instructions.
 
@@ -27,7 +27,7 @@ Usage guides assume ctm is installed and ready to run. Start workspace onboardin
 - Implement the CLI in Rust and use DuckDB 2.0 or later.
 - Ship one executable with embedded system documents and statically linked DuckDB. Keep generated databases, indexes, user memory, and caches outside the executable. Separately loaded libraries, extensions, and model files require an explicit packaging decision; retain their automatic provisioning unless requested otherwise. Keep the approved setup wording unchanged when changing packaging.
 - Keep Markdown files and explicit settings as the source of truth. Derived query information must be rebuildable.
-- Keep one foreground session process. Retain the model and query index for its lifetime; refresh changed files in the background and serve the last completed snapshot. Do not spawn a daemon or a separate CLI client process. Keep command parsing and output formatting separate from the memory service and query logic.
+- Start the program only with the explicit ctm web command. Declare home, host, and port on web only. Keep the model, index, and web server in that process; ordinary argv commands reuse it through the shared API. Missing a subcommand is a usage error. Help is explicit, and there is no stdin command loop. Installation copies the executable without registering or starting a service. Keep parsing, transport, and memory operations separate.
 - The CLI queries and interprets memory. Agents perform workspace memory creation and editing by following `ctm setup` instructions.
 - Keep ctm system documents, shared memory, and workspace memory distinct.
 - Record workspace selection in agent instructions and command arguments. Do not add per-workspace configuration files. If an application configuration file becomes necessary, use JSON or YAML.

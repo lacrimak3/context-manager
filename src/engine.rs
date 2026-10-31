@@ -64,6 +64,12 @@ impl Engine {
             .context("Markdown 텍스트를 해석할 수 없습니다")
     }
 
+    pub fn html(&self, source: &str) -> Result<String> {
+        self.connection
+            .query_row("SELECT md_to_html(?)", [source], |r| r.get(0))
+            .context("문서를 표시할 수 없습니다")
+    }
+
     pub fn links(&self, source: &str, wiki: bool) -> Result<Value> {
         let sql = if wiki {
             "SELECT CAST(to_json(md_extract_wikilinks(?)) AS VARCHAR)"

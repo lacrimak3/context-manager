@@ -1,7 +1,9 @@
 pub mod catalog;
 pub mod cli;
 pub mod config;
+pub mod connection;
 pub mod engine;
+pub mod files;
 pub mod index;
 pub mod markdown;
 pub mod query;
@@ -10,3 +12,5 @@ pub mod runtime;
 pub mod search;
 pub mod service;
 pub mod system;
+pub mod view;
+pub mod web;

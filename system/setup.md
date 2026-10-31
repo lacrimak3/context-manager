@@ -37,11 +37,11 @@
 
 작업을 이어받거나 이전 결정, 해결 방법, 선호와 제약이 필요할 때 관련 기억을 조회한다. 이미 다룬 문제를 다시 조사할 때도 기존 기록을 먼저 확인한다.
 
-- 검색: `ctm --scope <WORKSPACE_ID>,shared search "검색어"`
-- 검색 결과의 본문 포함: `ctm --scope <WORKSPACE_ID>,shared search "검색어" --content`
-- 문서 읽기: `ctm --scope <WORKSPACE_ID>,shared read "문서 이름 또는 경로"`
-- 연결된 문서: `ctm --scope <WORKSPACE_ID>,shared links "문서"`
-- 이 문서를 참조하는 문서: `ctm --scope <WORKSPACE_ID>,shared backlinks "문서"`
+- 검색: `ctm search --scope <WORKSPACE_ID>,shared "검색어"`
+- 검색 결과의 본문 포함: `ctm search --scope <WORKSPACE_ID>,shared "검색어" --content`
+- 문서 읽기: `ctm read --scope <WORKSPACE_ID>,shared "문서 이름 또는 경로"`
+- 연결된 문서: `ctm links --scope <WORKSPACE_ID>,shared "문서"`
+- 이 문서를 참조하는 문서: `ctm backlinks --scope <WORKSPACE_ID>,shared "문서"`
 
 재사용할 결정과 발견이 생기거나 사용자가 기억해두라고 요청하면 Markdown으로 기록한다. 이 작업 맥락에 속하는 내용은 워크스페이스 기억 폴더에, 여러 워크스페이스에서 함께 사용할 내용은 공용 기억 폴더에 쓴다. 기존 기록을 확인해 같은 내용은 해당 문서에 반영한다.
 

@@ -158,6 +158,40 @@ impl MemoryService {
         }
     }
 
+    pub fn directory(&self, path: &str) -> Result<Vec<crate::files::Entry>> {
+        crate::files::MemoryFiles::new(&self.layout.data())?.list(path)
+    }
+
+    pub fn write_document(
+        &mut self,
+        path: &str,
+        content: &str,
+        expected_version: Option<&str>,
+        create: bool,
+    ) -> Result<Value> {
+        crate::files::MemoryFiles::new(&self.layout.data())?.write(
+            path,
+            content,
+            expected_version,
+            create,
+        )?;
+        self.refresh()?;
+        self.execute(
+            &Query::Read(crate::query::Target {
+                target: path.to_owned(),
+                from: None,
+            }),
+            &"all".parse().unwrap(),
+        )
+    }
+
+    pub fn guide(&self, topic: &str) -> Result<Value> {
+        let content = system::guide(&self.layout, topic)?;
+        Ok(
+            serde_json::json!({"topic":topic,"content":content,"content_html":self.snapshot.engine.html(&content)?}),
+        )
+    }
+
     /// Waits for a completed refresh, then makes it visible to subsequent requests.
     pub fn refresh(&mut self) -> Result<Status> {
         let (reply, receiver) = mpsc::channel();

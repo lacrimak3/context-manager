@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#ffffff">
+  <title>CTM</title>
+  <link rel="stylesheet" href="/viewer/app.css">
+  <script src="/viewer/theme.js"></script>
+  <script src="/viewer/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" id="home" href="/" aria-label="CTM 홈"><span class="brand-mark">C</span><span>CTM</span></a>
+      <div class="topbar-actions">
+        <button id="search-open" class="icon-button" type="button" aria-label="검색" title="검색"><span data-icon="search"></span></button>
+        <button id="refresh" class="icon-button" type="button" aria-label="새로고침" title="새로고침"><span data-icon="refresh"></span></button>
+        <button id="theme-toggle" class="icon-button" type="button" aria-label="테마" title="테마" aria-expanded="false" aria-controls="theme-menu"><span data-icon="monitor"></span></button>
+        <button id="help-open" class="icon-button" type="button" aria-label="도움말" title="도움말"><span data-icon="book"></span></button>
+      </div>
+      <div id="theme-menu" class="theme-menu" role="group" aria-label="테마" hidden>
+        <button type="button" data-theme-choice="system" aria-label="시스템 테마"><span data-icon="monitor"></span></button>
+        <button type="button" data-theme-choice="light" aria-label="라이트 테마"><span data-icon="sun"></span></button>
+        <button type="button" data-theme-choice="dark" aria-label="다크 테마"><span data-icon="moon"></span></button>
+      </div>
+    </div>
+  </header>
+  <main>
+    <section id="browser-view" class="view" aria-label="기억 탐색">
+      <div class="view-shell">
+        <div class="location-bar">
+          <button id="up" class="icon-button" type="button" aria-label="상위 폴더" title="상위 폴더"><span data-icon="arrow-left"></span></button>
+          <nav id="breadcrumbs" aria-label="현재 경로"></nav>
+        </div>
+        <div class="collection-head">
+          <div class="collection-heading"><h1 id="folder-title">기억</h1><span id="list-count" class="count"></span></div>
+          <div class="collection-actions">
+            <button id="new-document" class="primary-button" type="button"><span data-icon="plus"></span>새 문서</button>
+          </div>
+        </div>
+        <div id="entries" class="entries" role="list" aria-label="문서 및 폴더"></div>
+        <button id="more" class="load-more" type="button" hidden>더 보기<span data-icon="chevron-down"></span></button>
+      </div>
+    </section>
+    <section id="file-view" class="view" aria-label="문서 읽기" hidden>
+      <div class="view-shell reader-shell">
+        <div class="reader-bar">
+          <button id="back-file" class="icon-button" type="button" aria-label="목록" title="목록"><span data-icon="arrow-left"></span></button>
+          <div class="reader-title"><h1 id="file-name"></h1><p id="file-path"></p></div>
+        </div>
+        <div class="reader-subbar">
+          <div id="file-tabs" class="tabs" role="tablist" aria-label="문서 보기">
+            <button id="content-tab" class="selected" role="tab" aria-controls="content" aria-selected="true" type="button">내용</button>
+            <button id="raw-tab" role="tab" aria-controls="raw-content" aria-selected="false" type="button">원문</button>
+            <button id="links-tab" role="tab" aria-controls="relations" aria-selected="false" type="button">연결</button>
+          </div>
+          <div id="raw-actions" class="editor-actions" hidden>
+            <span id="draft-state" class="file-meta"></span>
+            <button id="edit" class="quiet-button" type="button"><span data-icon="edit"></span>편집</button>
+            <button id="cancel-edit" class="quiet-button" type="button" hidden>취소</button>
+            <button id="save" class="primary-button" type="button" hidden>저장</button>
+          </div>
+        </div>
+        <article id="content" class="file-content" role="tabpanel" aria-labelledby="content-tab"></article>
+        <article id="raw-content" class="file-content raw-file" role="tabpanel" aria-labelledby="raw-tab" hidden>
+          <pre id="raw-text"></pre><textarea id="editor" class="source-editor" aria-label="원문 편집" spellcheck="false" hidden></textarea>
+        </article>
+        <div id="relations" role="tabpanel" aria-labelledby="links-tab" hidden>
+          <h2 class="system-group-title">연결 <span id="links-count" class="count"></span></h2><div id="links-list" class="system-list"></div>
+          <h2 class="system-group-title">역링크 <span id="backlinks-count" class="count"></span></h2><div id="backlinks-list" class="system-list"></div>
+        </div>
+      </div>
+    </section>
+    <section id="help-view" class="view" aria-label="도움말" hidden>
+      <div class="view-shell system-shell">
+        <div class="system-header"><button id="help-back" class="icon-button" type="button" aria-label="도움말 닫기"><span data-icon="arrow-left"></span></button><h1>도움말</h1></div>
+        <h2 class="system-group-title">가이드</h2><div id="guide-list" class="system-list" role="list" aria-label="가이드"></div>
+        <h2 class="system-group-title">명령어</h2><div id="command-list" class="system-list" role="list" aria-label="명령어"></div>
+      </div>
+    </section>
+    <section id="guide-view" class="view" aria-label="도움말 읽기" hidden>
+      <div class="view-shell reader-shell">
+        <div class="reader-bar"><button id="guide-back" class="icon-button" type="button" aria-label="도움말 목록"><span data-icon="arrow-left"></span></button><div class="reader-title"><h1 id="guide-title"></h1><p id="guide-category"></p></div></div>
+        <article id="guide-content" class="file-content guide-content"></article>
+      </div>
+    </section>
+  </main>
+  <div id="search-panel" class="search-layer" role="dialog" aria-modal="true" aria-label="검색" hidden>
+    <div id="search-backdrop" class="search-backdrop"></div>
+    <div class="search-sheet">
+      <div class="search-top"><button id="search-close" class="icon-button" type="button" aria-label="검색 닫기"><span data-icon="arrow-left"></span></button><form id="search-form" role="search"><label class="sr-only" for="query">검색어</label><input id="query" type="search" placeholder="검색" autocomplete="off" spellcheck="false"></form></div>
+      <div class="search-options"><select id="scope" aria-label="검색 범위"><option value="folder">현재 폴더</option><option value="all">전체</option></select><span id="search-count" aria-live="polite"></span></div>
+      <div id="search-results" class="search-results" role="list" aria-label="검색 결과"></div>
+      <button id="search-more" class="load-more" type="button" hidden>더 보기<span data-icon="chevron-down"></span></button>
+    </div>
+  </div>
+  <dialog id="new-dialog" class="form-dialog" aria-labelledby="new-title">
+    <form id="new-form" novalidate>
+      <h2 id="new-title">새 문서</h2>
+      <label for="new-path">경로</label><input id="new-path" name="path" autocomplete="off" spellcheck="false" required>
+      <span id="new-error" class="form-error" role="alert"></span>
+      <div class="dialog-actions"><button id="new-cancel" class="quiet-button" type="button">취소</button><button id="new-submit" class="primary-button" type="submit">만들기</button></div>
+    </form>
+  </dialog>
+  <dialog id="discard-dialog" class="form-dialog" aria-labelledby="discard-title">
+    <h2 id="discard-title">저장 전 변경</h2>
+    <div class="dialog-actions"><button id="keep-editing" class="quiet-button" type="button">계속 편집</button><button id="discard-edit" class="primary-button" type="button">변경 취소</button></div>
+  </dialog>
+  <div id="status" role="status" aria-live="polite"></div>
+</body>
+</html>

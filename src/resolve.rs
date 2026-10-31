@@ -10,6 +10,7 @@ use unicode_normalization::UnicodeNormalization;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Resolution {
+    pub anchor: Option<String>,
     pub status: String,
     pub target: String,
     pub path: Option<String>,
@@ -23,6 +24,7 @@ pub struct Resolution {
 impl Resolution {
     fn new(status: &str, target: &str, fragment: Option<String>) -> Self {
         Self {
+            anchor: None,
             status: status.into(),
             target: target.into(),
             path: None,
@@ -240,6 +242,7 @@ fn finish(doc: &Document, mut result: Resolution) -> Resolution {
             });
         match heading {
             Some(h) => {
+                result.anchor = Some(h.slug.clone());
                 result.line = Some(h.line);
                 result.end_line = Some(h.end_line);
             }

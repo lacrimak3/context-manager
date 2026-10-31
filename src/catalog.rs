@@ -23,6 +23,10 @@ pub struct Document {
     pub source: String,
     #[serde(skip)]
     pub plain: String,
+    #[serde(skip)]
+    pub body_source: String,
+    #[serde(skip)]
+    pub wiki_source: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -195,6 +199,8 @@ impl Catalog {
                 headings: parsed.headings,
                 source,
                 plain,
+                body_source: parsed.body_source,
+                wiki_source: parsed.wiki_source,
             });
         }
         catalog

@@ -1,8 +1,8 @@
 use serde_json::Value;
 use std::{
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader},
     path::Path,
-    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    process::{Child, Command, Stdio},
 };
 
 fn write(home: &Path, path: &str, source: &str) {
@@ -13,18 +13,17 @@ fn write(home: &Path, path: &str, source: &str) {
 
 fn command(home: &Path, args: &[&str]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_ctm"))
-        .arg("--home")
-        .arg(home)
-        .args(["--json"])
         .args(args)
-        .env_remove("CTM_HOME")
+        .env("CTM_HOME", home)
         .env("CTM_SCOPE", "alpha,shared")
         .output()
         .unwrap()
 }
 
 fn run(home: &Path, args: &[&str]) -> Value {
-    let result = command(home, args);
+    let mut json_args = args.to_vec();
+    json_args.push("--json");
+    let result = command(home, &json_args);
     assert!(
         result.status.success(),
         "{args:?}\nstdout: {}\nstderr: {}",
@@ -35,76 +34,50 @@ fn run(home: &Path, args: &[&str]) -> Value {
         .unwrap_or_else(|e| panic!("{args:?}: {e}: {}", String::from_utf8_lossy(&result.stdout)))
 }
 
-struct Session {
+struct Running {
     child: Child,
-    input: Option<ChildStdin>,
-    output: BufReader<ChildStdout>,
+    home: std::path::PathBuf,
     ready: Value,
 }
-
-impl Session {
+impl Running {
     fn open(home: &Path) -> Self {
+        Self::open_at(home, &home.join("data"))
+    }
+    fn open_at(home: &Path, memory: &Path) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_ctm"))
-            .arg("--home")
-            .arg(home)
-            .arg("--json")
-            .env_remove("CTM_HOME")
-            .env("CTM_SCOPE", "alpha,shared")
-            .stdin(Stdio::piped())
+            .args(["web", "--home"])
+            .arg(memory)
+            .args(["--port", "0"])
+            .env("CTM_HOME", home)
+            .env_remove("CTM_SCOPE")
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
             .spawn()
             .unwrap();
-        let input = child.stdin.take().unwrap();
         let mut output = BufReader::new(child.stdout.take().unwrap());
         let mut line = String::new();
         assert!(output.read_line(&mut line).unwrap() > 0);
-        let ready: Value = serde_json::from_str(&line).unwrap();
-        assert_eq!(ready["event"], "ready");
-        assert_eq!(ready["status"]["pid"], child.id());
+        assert!(line.starts_with("http://"), "{line}");
+        let ready = run(home, &["status"]);
+        assert_eq!(ready["pid"], child.id());
         Self {
             child,
-            input: Some(input),
-            output,
+            home: home.to_owned(),
             ready,
         }
     }
-
-    fn line(&mut self, line: &str) -> Value {
-        let input = self.input.as_mut().unwrap();
-        writeln!(input, "{line}").unwrap();
-        input.flush().unwrap();
-        let mut result = String::new();
-        assert!(
-            self.output.read_line(&mut result).unwrap() > 0,
-            "{line}: session closed"
-        );
-        serde_json::from_str(&result).unwrap_or_else(|e| panic!("{line}: {e}: {result}"))
-    }
-
     fn run(&mut self, args: &[&str]) -> Value {
-        let line = args
-            .iter()
-            .map(|arg| format!("'{}'", arg.replace('\'', "'\\''")))
-            .collect::<Vec<_>>()
-            .join(" ");
-        let result = self.line(&line);
-        assert!(result.get("error").is_none(), "{args:?}: {result}");
-        result
+        run(&self.home, args)
     }
-
-    fn close_input(&mut self) {
-        self.input.take();
-        assert!(self.child.wait().unwrap().success());
+    fn stop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
-
-impl Drop for Session {
+impl Drop for Running {
     fn drop(&mut self) {
-        if let Some(mut input) = self.input.take() {
-            let _ = writeln!(input, "exit");
-        }
-        let _ = self.child.wait();
+        self.stop();
     }
 }
 
@@ -112,13 +85,12 @@ impl Drop for Session {
 fn workspace_memory_can_be_navigated_and_searched_from_source_files() {
     let fixture = tempfile::tempdir().unwrap();
     let home = fixture.path().join("ctm");
+    let mut server = Running::open(&home);
     let setup = run(&home, &["setup"]);
     assert!(home.join("data/shared").is_dir());
     assert!(!home.join("data/workspaces/alpha").exists());
-    assert_eq!(
-        setup["workspace_path"],
-        home.join("data/workspaces/alpha").to_str().unwrap()
-    );
+    assert!(setup.get("workspace_id").is_none());
+    assert!(setup.get("workspace_path").is_none());
     assert!(
         setup["agent_instructions"]
             .as_str()
@@ -153,22 +125,22 @@ fn workspace_memory_can_be_navigated_and_searched_from_source_files() {
     )
     .unwrap();
     write(&home, "system/private.md", "# Private\ninternalsentinel\n");
-    let mut session = Session::open(&home);
-    assert_eq!(session.ready["status"]["generation"], 1);
+    assert_eq!(server.ready["generation"], 1);
+    server.run(&["refresh"]);
     assert!(
-        session
-            .run(&["--scope", "all", "search", "internalsentinel"])
+        server
+            .run(&["search", "internalsentinel", "--scope", "all"])
             .as_array()
             .unwrap()
             .is_empty()
     );
     assert_eq!(
-        session.run(&["--scope", "all", "resolve", "system/private.md"])["status"],
+        server.run(&["resolve", "system/private.md", "--scope", "all"])["status"],
         "missing"
     );
-    assert_eq!(session.run(&["list"]).as_array().unwrap().len(), 3);
+    assert_eq!(server.run(&["list"]).as_array().unwrap().len(), 3);
     assert_eq!(
-        session
+        server
             .run(&["list", "--scope", "alpha"])
             .as_array()
             .unwrap()
@@ -176,7 +148,7 @@ fn workspace_memory_can_be_navigated_and_searched_from_source_files() {
         2
     );
     assert_eq!(
-        session
+        server
             .run(&["list", "--scope", "shared"])
             .as_array()
             .unwrap()
@@ -184,19 +156,19 @@ fn workspace_memory_can_be_navigated_and_searched_from_source_files() {
         1
     );
     assert_eq!(
-        session
+        server
             .run(&["list", "--scope", "all"])
             .as_array()
             .unwrap()
             .len(),
         4
     );
-    let read = session.run(&["read", "설계#검색 규칙"]);
+    let read = server.run(&["read", "설계#검색 규칙"]);
     assert_eq!(read["path"], "workspaces/alpha/design.md");
     let content = read["content"].as_str().unwrap();
     assert!(content.contains("### 예시"));
     assert!(!content.contains("## 다른 내용"));
-    let relative = session.run(&[
+    let relative = server.run(&[
         "resolve",
         "./design.md#검색 규칙",
         "--from",
@@ -204,13 +176,13 @@ fn workspace_memory_can_be_navigated_and_searched_from_source_files() {
     ]);
     assert_eq!(relative["path"], read["path"]);
     assert_eq!(relative["line"], read["line"]);
-    let metadata = session.run(&["meta", "Architecture"]);
+    let metadata = server.run(&["read", "Architecture"]);
     assert_eq!(
         metadata["metadata"]["tags"],
         serde_json::json!(["rust", "한국어"])
     );
     assert_eq!(metadata["metadata"]["owner"]["name"], "agent");
-    let links = session.run(&["links", "overview"]);
+    let links = server.run(&["links", "overview"]);
     assert_eq!(links.as_array().unwrap().len(), 3);
     assert!(
         links
@@ -219,38 +191,38 @@ fn workspace_memory_can_be_navigated_and_searched_from_source_files() {
             .iter()
             .all(|v| v["resolution"]["status"] == "resolved")
     );
-    let backlinks = session.run(&["backlinks", "설계"]);
+    let backlinks = server.run(&["backlinks", "설계"]);
     assert_eq!(backlinks.as_array().unwrap().len(), 2);
-    assert_eq!(session.run(&["check"])["ok"], true);
-    let english = session.run(&["search", "node.js", "--content"]);
+    assert_eq!(server.run(&["check"])["ok"], true);
+    let english = server.run(&["search", "node.js", "--content"]);
     assert_eq!(english[0]["path"], "workspaces/alpha/design.md");
     assert!(english[0]["content"].as_str().unwrap().contains("node.js"));
     assert!(
-        !session
+        !server
             .run(&["search", "기억을"])
             .as_array()
             .unwrap()
             .is_empty()
     );
     assert_eq!(
-        session.run(&["search", "C++"])[0]["path"],
+        server.run(&["search", "C++"])[0]["path"],
         "workspaces/alpha/design.md"
     );
     assert!(
-        session
+        server
             .run(&["search", "exclusiveBeta"])
             .as_array()
             .unwrap()
             .is_empty()
     );
     assert_eq!(
-        session.run(&["search", "exclusiveBeta", "--scope", "all"])[0]["path"],
+        server.run(&["search", "exclusiveBeta", "--scope", "all"])[0]["path"],
         "workspaces/beta/design.md"
     );
     write(&home, "shared/added.md", "# Added\nrebuildsentinel\n");
-    session.run(&["refresh"]);
+    server.run(&["refresh"]);
     assert_eq!(
-        session.run(&["search", "rebuildsentinel"])[0]["path"],
+        server.run(&["search", "rebuildsentinel"])[0]["path"],
         "shared/added.md"
     );
     write(
@@ -258,8 +230,8 @@ fn workspace_memory_can_be_navigated_and_searched_from_source_files() {
         "workspaces/alpha/invalid.md",
         "---\ntags: [broken\n---\n# Invalid metadata\n[[missing-document]]\n",
     );
-    session.run(&["refresh"]);
-    let check = session.run(&["check"]);
+    server.run(&["refresh"]);
+    let check = server.run(&["check"]);
     assert_eq!(check["ok"], false);
     let diagnostics = check["diagnostics"].as_array().unwrap();
     assert!(
@@ -268,57 +240,58 @@ fn workspace_memory_can_be_navigated_and_searched_from_source_files() {
             .any(|d| d["kind"] == "invalid_frontmatter")
     );
     assert!(diagnostics.iter().any(|d| d["kind"] == "missing"));
-    assert_eq!(session.run(&["list"]).as_array().unwrap().len(), 5);
-    let raw = session.run(&["read", "invalid"]);
+    assert_eq!(server.run(&["list"]).as_array().unwrap().len(), 5);
+    let raw = server.run(&["read", "invalid"]);
     assert!(raw["content"].as_str().unwrap().contains("tags: [broken"));
     assert!(
-        session
+        server
             .run(&["search", "rebuildsentinel"])
             .as_array()
             .unwrap()
             .len()
             == 1
     );
-    let status = session.run(&["status"]);
+    let status = server.run(&["status"]);
     let generation = status["generation"].clone();
     for _ in 0..3 {
-        assert_eq!(session.run(&["status"])["generation"], generation);
+        assert_eq!(server.run(&["status"])["generation"], generation);
         assert!(
-            !session
+            !server
                 .run(&["search", "기억"])
                 .as_array()
                 .unwrap()
                 .is_empty()
         );
     }
-    assert_eq!(status["pid"], session.child.id());
+    assert_eq!(status["pid"], server.child.id());
     #[cfg(target_os = "linux")]
     assert!(
         std::fs::read_to_string(format!(
             "/proc/{}/task/{}/children",
-            session.child.id(),
-            session.child.id()
+            server.child.id(),
+            server.child.id()
         ))
         .unwrap()
         .trim()
         .is_empty()
     );
-    assert!(session.line("search \"unterminated").get("error").is_some());
-    assert!(session.line("unknown-command").get("error").is_some());
-    assert!(session.run(&["ctm", "--scope", "alpha", "read", "설계"])["content"].is_string());
+    assert!(!command(&home, &["unknown-command"]).status.success());
+    assert!(server.run(&["read", "설계", "--scope", "alpha"])["content"].is_string());
+    server.stop();
+    let disconnected = command(&home, &["search", "기억", "--json"]);
+    assert!(!disconnected.status.success());
     assert!(
-        session.line("help")["content"]
-            .as_str()
+        String::from_utf8(disconnected.stdout)
             .unwrap()
-            .contains("search")
+            .contains("ctm web")
     );
-    session.close_input();
 }
 
 #[test]
 fn help_and_setup_explain_usage_without_development_internals() {
     let fixture = tempfile::tempdir().unwrap();
     let home = fixture.path();
+    let _server = Running::open(home);
     let info = run(home, &["info"]);
     assert!(info.get("system").is_none());
     assert!(info.get("data").is_none());
@@ -372,6 +345,7 @@ fn guides_and_setup_are_embedded_and_ignore_external_document_files() {
     std::fs::write(home.join("system/guide.md"), "unrelated external guide").unwrap();
     std::fs::write(home.join("system/setup.md"), "unrelated external setup").unwrap();
     assert_eq!(run(home, &["guide"]), guide);
+    let _server = Running::open(home);
     let setup = run(home, &["setup"]);
     assert_eq!(setup["instructions"], include_str!("../system/setup.md"));
     assert!(
@@ -380,4 +354,187 @@ fn guides_and_setup_are_embedded_and_ignore_external_document_files() {
             .unwrap()
             .starts_with("## CTM 사용법")
     );
+}
+#[test]
+fn startup_options_are_web_only_and_plain_ctm_is_a_usage_error() {
+    let fixture = tempfile::tempdir().unwrap();
+    let home = fixture.path().join("private");
+    for args in [
+        vec![],
+        vec!["--host", "0.0.0.0"],
+        vec!["read", "note", "--home", "x"],
+        vec!["exit"],
+        vec!["quit"],
+    ] {
+        let result = command(&home, &args);
+        assert!(!result.status.success(), "{args:?}");
+        assert!(
+            String::from_utf8(result.stderr).unwrap().contains("Usage:"),
+            "{args:?}"
+        );
+        assert!(!home.exists());
+    }
+    for page in ctm::cli::help_pages() {
+        assert!(!page.content.contains("세션"));
+        assert!(!page.content.contains("ctm>"));
+        if page.command == "ctm web" {
+            for flag in ["--home", "--host", "--port"] {
+                assert!(page.content.contains(flag));
+            }
+            assert!(page.content.contains("127.0.0.1"));
+            assert!(page.content.contains("7420"));
+        } else {
+            for flag in ["--home", "--host", "--port"] {
+                assert!(!page.content.contains(flag), "{}: {flag}", page.command);
+            }
+        }
+    }
+    let help = command(&home, &["help"]);
+    assert!(help.status.success());
+    assert!(!home.exists());
+}
+
+#[test]
+fn startup_home_is_used_by_every_cli_without_repeating_home_or_port() {
+    let fixture = tempfile::tempdir().unwrap();
+    let private = fixture.path().join("private");
+    let memory = fixture.path().join("chosen memory");
+    std::fs::create_dir_all(memory.join("shared")).unwrap();
+    std::fs::write(
+        memory.join("shared/note.md"),
+        "# Chosen\ncustomhomesentinel\n",
+    )
+    .unwrap();
+    let mut server = Running::open_at(&private, &memory);
+    assert_eq!(server.run(&["info"])["home"], memory.to_str().unwrap());
+    assert_eq!(
+        server.run(&["read", "note"])["content"],
+        "# Chosen\ncustomhomesentinel\n"
+    );
+    assert_eq!(
+        server.run(&["search", "customhomesentinel"])[0]["path"],
+        "shared/note.md"
+    );
+    assert_eq!(
+        server.run(&["setup"])["shared_path"],
+        memory.join("shared").to_str().unwrap()
+    );
+    let first = server.run(&["status"]);
+    assert_eq!(first["pid"], server.child.id());
+    assert_eq!(first["generation"], 1);
+    let duplicate = Command::new(env!("CARGO_BIN_EXE_ctm"))
+        .args(["web", "--port", "0"])
+        .env("CTM_HOME", &private)
+        .output()
+        .unwrap();
+    assert!(!duplicate.status.success());
+    assert!(
+        String::from_utf8(duplicate.stderr)
+            .unwrap()
+            .contains("이미 실행 중")
+    );
+    assert_eq!(server.run(&["status"])["generation"], first["generation"]);
+}
+
+#[test]
+fn every_command_exposes_only_its_own_options_and_web_help_matches_dash_h() {
+    use clap::CommandFactory;
+    use std::collections::{BTreeMap, BTreeSet};
+    let expected: BTreeMap<&str, &[&str]> = BTreeMap::from([
+        ("ctm", &["help", "version"][..]),
+        ("ctm web", &["help", "home", "host", "port"][..]),
+        ("ctm setup", &["help", "json"][..]),
+        ("ctm guide", &["help", "json"][..]),
+        ("ctm info", &["help", "json"][..]),
+        ("ctm refresh", &["help", "json"][..]),
+        ("ctm read", &["from", "help", "json", "scope"][..]),
+        ("ctm links", &["from", "help", "json", "scope"][..]),
+        ("ctm backlinks", &["from", "help", "json", "scope"][..]),
+        ("ctm resolve", &["from", "help", "json", "scope"][..]),
+        (
+            "ctm search",
+            &["all-terms", "content", "help", "json", "limit", "scope"][..],
+        ),
+        ("ctm list", &["help", "json", "scope"][..]),
+        ("ctm check", &["help", "json", "scope"][..]),
+    ]);
+    let mut root = ctm::cli::Cli::command();
+    root.build();
+    let pages = ctm::cli::help_pages();
+    assert_eq!(pages.len(), expected.len());
+    let fixture = tempfile::tempdir().unwrap();
+    for page in pages {
+        let definition = match page.command.strip_prefix("ctm ") {
+            Some(name) => root.find_subcommand(name).unwrap(),
+            None => &root,
+        };
+        let actual: BTreeSet<_> = definition
+            .get_arguments()
+            .filter_map(|a| a.get_long())
+            .collect();
+        assert_eq!(
+            actual,
+            expected[page.command.as_str()].iter().copied().collect(),
+            "{}",
+            page.command
+        );
+        let args: Vec<_> = page
+            .command
+            .split_whitespace()
+            .skip(1)
+            .chain(["-h"])
+            .collect();
+        let result = command(fixture.path(), &args);
+        assert!(result.status.success(), "{}", page.command);
+        assert_eq!(
+            String::from_utf8(result.stdout).unwrap(),
+            page.content,
+            "{}",
+            page.command
+        );
+    }
+    for args in [
+        vec!["setup", "--scope", "alpha"],
+        vec!["guide", "--scope", "alpha"],
+        vec!["info", "--scope", "alpha"],
+        vec!["refresh", "--scope", "alpha"],
+        vec!["web", "--scope", "alpha"],
+        vec!["web", "--json"],
+        vec!["--scope", "alpha", "read", "note"],
+        vec!["--json", "guide"],
+        vec!["meta", "note"],
+    ] {
+        let result = command(fixture.path(), &args);
+        assert_eq!(result.status.code(), Some(2), "{args:?}");
+    }
+    assert!(!fixture.path().join("system").exists());
+}
+
+#[test]
+fn non_query_commands_ignore_scope_environment() {
+    let fixture = tempfile::tempdir().unwrap();
+    let home = fixture.path();
+    let _server = Running::open(home);
+    for args in [
+        vec!["guide", "--json"],
+        vec!["setup", "--json"],
+        vec!["info", "--json"],
+        vec!["refresh", "--json"],
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_ctm"))
+            .args(&args)
+            .env("CTM_HOME", home)
+            .env("CTM_SCOPE", "../invalid")
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+    let info = run(home, &["info"]);
+    for field in ["scope", "workspace_id", "workspace_path"] {
+        assert!(info.get(field).is_none(), "{field}");
+    }
 }

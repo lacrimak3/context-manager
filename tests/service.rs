@@ -16,7 +16,7 @@ fn write(home: &Path, path: &str, source: impl AsRef<[u8]>) {
 }
 fn layout(home: &Path) -> Layout {
     Layout {
-        home: home.to_owned(),
+        home: home.join("data"),
         workspace: Some("alpha".into()),
         scope: "alpha,shared".parse().unwrap(),
     }
@@ -26,6 +26,7 @@ fn search(service: &mut MemoryService, text: &str) -> Value {
         .execute(
             &Query::Search {
                 query: text.into(),
+                path_prefix: None,
                 content: true,
                 limit: 10,
                 all_terms: false,

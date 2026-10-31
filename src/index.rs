@@ -4,16 +4,18 @@ use crate::{
     engine::Engine,
     resolve,
     search::{AnalysisCache, Analyze, SearchIndex},
+    view::DocumentView,
 };
 use anyhow::Result;
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub struct Snapshot {
     pub engine: Engine,
     pub catalog: Catalog,
     pub search: SearchIndex,
     pub diagnostics: Vec<Diagnostic>,
+    pub views: HashMap<String, DocumentView>,
 }
 
 impl Snapshot {
@@ -43,6 +45,7 @@ impl Snapshot {
             )?;
         }
         let mut diagnostics = catalog.diagnostics.clone();
+        let mut resolved_links = HashMap::<String, Vec<Value>>::new();
         for (id, link) in catalog.links.iter().enumerate() {
             let resolution = resolve::resolve(
                 &catalog,
@@ -81,6 +84,21 @@ impl Snapshot {
                 "INSERT INTO relationships VALUES (?,?,?,?)",
                 duckdb::params![id as i64, link.source, resolution.path, payload.to_string()],
             )?;
+            resolved_links
+                .entry(link.source.clone())
+                .or_default()
+                .push(payload);
+        }
+        let mut views = HashMap::new();
+        for document in &catalog.documents {
+            let links = resolved_links
+                .get(&document.path)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            views.insert(
+                document.path.clone(),
+                DocumentView::build(&engine, document, links)?,
+            );
         }
         let search = SearchIndex::build(&engine, &catalog.documents, analyzer, cache)?;
         Ok(Self {
@@ -88,6 +106,7 @@ impl Snapshot {
             catalog,
             search,
             diagnostics,
+            views,
         })
     }
 

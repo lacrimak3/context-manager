@@ -7,10 +7,10 @@
 ```sh
 ctm setup
 ctm info
-ctm --scope my-workspace,shared search "찾을 내용" --content
-ctm --scope my-workspace read "문서 이름"
-ctm --scope my-workspace links "문서 이름"
-ctm --scope my-workspace backlinks "문서 이름"
+ctm search --scope my-workspace,shared "찾을 내용" --content
+ctm read --scope my-workspace "문서 이름"
+ctm links --scope my-workspace "문서 이름"
+ctm backlinks --scope my-workspace "문서 이름"
 ```
 
 - [사용법](system/guide.md)
@@ -19,9 +19,10 @@ ctm --scope my-workspace backlinks "문서 이름"
 
 ## 개발
 
-하나의 전경 실행 세션이 모델과 DuckDB 조회 상태를 유지한다. 명령은 같은 프로세스의 표준 입력에서 받고 결과를 표준 출력으로 내보낸다. 모델 로딩과 관계·검색 색인은 시작 시 한 번 준비하며, 파일 변경과 주기적 갱신은 백그라운드 스레드가 처리한다.
+사용자가 ctm web으로 시작한 프로세스가 모델, DuckDB 조회 상태와 웹 서버를 함께 유지한다. 일반 CLI 명령은 이 프로세스의 공통 API를 사용하고 종료한다. 설치는 바이너리만 복사한다. 모델 로딩과 관계·검색 색인은 시작 시 한 번 준비하며, 파일 변경과 주기적 갱신은 백그라운드 스레드가 처리한다.
 
-- `cli`: 명령 해석과 터미널·JSON 출력.
+- `cli`: argv 명령 해석과 터미널·JSON 출력.
+- `connection`: 실행 중인 프로그램의 연결 정보와 공통 요청 전달.
 - `query`: 명령 문법과 독립적인 조회 요청 및 기존 검색·탐색 로직 연결.
 - `service`: 실행 수명, 모델 재사용, 갱신과 스냅샷 교체.
 - `index`: 원본에서 재구축 가능한 관계 및 검색 조회 상태.

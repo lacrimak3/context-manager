@@ -315,12 +315,17 @@ impl SearchIndex {
         let sql = format!(
             "SELECT path, score FROM (
                 SELECT path, fts_main_search_documents.match_bm25(path, ?, conjunctive := ?) AS score
-                FROM search_documents WHERE ({scope_sql})
+                FROM search_documents WHERE ({scope_sql}) AND starts_with(path, ?)
              ) WHERE score IS NOT NULL ORDER BY score DESC, path LIMIT ?"
         );
         let mut statement = engine.connection.prepare(&sql)?;
         let rows = statement.query_map(
-            duckdb::params![query.join(" "), request.all_terms, request.limit as i64],
+            duckdb::params![
+                query.join(" "),
+                request.all_terms,
+                request.path_prefix.unwrap_or(""),
+                request.limit as i64
+            ],
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?)),
         )?;
         let mut hits = Vec::new();
@@ -357,6 +362,7 @@ impl SearchIndex {
 
 pub struct SearchRequest<'a> {
     pub query: &'a str,
+    pub path_prefix: Option<&'a str>,
     pub limit: usize,
     pub content: bool,
     pub all_terms: bool,

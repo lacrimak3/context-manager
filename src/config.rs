@@ -1,7 +1,8 @@
 use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Scope {
     pub shared: bool,
     pub all: bool,
@@ -66,13 +67,7 @@ impl Layout {
         } else {
             None
         };
-        let home = home
-            .or_else(|| std::env::var_os("CTM_HOME").map(PathBuf::from))
-            .unwrap_or(
-                dirs::home_dir()
-                    .context("사용자 홈 경로가 필요합니다")?
-                    .join(".ctm"),
-            );
+        let home = home.unwrap_or(app_home()?.join("data"));
         let home = absolute(&expand_home(&home)?, cwd);
         Ok(Self {
             home,
@@ -82,10 +77,10 @@ impl Layout {
     }
 
     pub fn data(&self) -> PathBuf {
-        self.home.join("data")
+        self.home.clone()
     }
     pub fn system(&self) -> PathBuf {
-        self.home.join("system")
+        app_home().expect("ctm installation home").join("system")
     }
     pub fn shared(&self) -> PathBuf {
         self.data().join("shared")
@@ -95,6 +90,20 @@ impl Layout {
             .as_ref()
             .map(|w| self.data().join("workspaces").join(w))
     }
+}
+
+pub fn app_home() -> Result<PathBuf> {
+    let path = std::env::var_os("CTM_HOME").map(PathBuf::from).unwrap_or(
+        dirs::home_dir()
+            .context("사용자 홈 경로가 필요합니다")?
+            .join(".ctm"),
+    );
+    let path = expand_home(&path)?;
+    Ok(if path.is_absolute() {
+        path
+    } else {
+        absolute(&path, &std::env::current_dir()?)
+    })
 }
 
 pub fn validate_workspace(name: &str) -> Result<()> {

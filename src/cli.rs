@@ -1,110 +1,150 @@
 use crate::{
     config::{Layout, Scope},
+    connection::{self, AppRequest},
     query::{Query, Target as QueryTarget},
-    service::{self, MemoryService},
     system,
 };
 use anyhow::{Context, Result};
-use clap::{Args, CommandFactory, Parser, Subcommand, error::ErrorKind};
+use clap::{Args, CommandFactory, Parser, Subcommand};
 use serde_json::{Value, json};
 use std::{
-    io::{self, BufRead, IsTerminal, Write},
-    path::{Path, PathBuf},
+    io::{self, Write},
+    path::PathBuf,
 };
 
 #[derive(Parser)]
 #[command(
     name = "ctm",
     version,
-    about = "워크스페이스 기억을 검색하고 연결된 문서를 읽습니다",
-    after_help = "ctm을 명령 없이 실행하면 같은 세션에서 명령을 계속 입력할 수 있습니다."
+    subcommand_required = true,
+    arg_required_else_help = false,
+    about = "워크스페이스 기억을 검색하고 연결된 문서를 읽습니다"
 )]
 pub struct Cli {
-    #[arg(long, global = true, help = "ctm 홈 디렉터리")]
-    pub home: Option<PathBuf>,
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Args)]
+pub struct OutputOptions {
+    #[arg(long, help = "JSON 결과 출력")]
+    pub json: bool,
+}
+
+#[derive(Args)]
+pub struct QueryOptions {
     #[arg(
         long,
-        global = true,
         value_name = "SCOPE",
         help = "조회 범위: 워크스페이스 이름, shared, all 또는 쉼표로 연결한 범위"
     )]
     pub scope: Option<Scope>,
-    #[arg(long, global = true, help = "구조화된 JSON 결과 출력")]
-    pub json: bool,
-    #[command(subcommand)]
-    pub command: Option<Command>,
+    #[command(flatten)]
+    pub output: OutputOptions,
 }
 
 #[derive(Args)]
-pub struct Target {
-    #[arg(help = "문서 이름, 경로 또는 섹션")]
+pub struct DocumentArgs {
+    #[arg(value_name = "DOCUMENT", help = "문서 이름 또는 경로")]
     pub target: String,
-    #[arg(long, help = "경로와 이름을 해석할 출발 문서")]
+    #[arg(long, value_name = "DOCUMENT", help = "경로와 이름을 해석할 기준 문서")]
     pub from: Option<String>,
+    #[command(flatten)]
+    pub options: QueryOptions,
+}
+
+#[derive(Args)]
+pub struct SectionArgs {
+    #[arg(value_name = "DOCUMENT", help = "문서 이름, 경로 또는 섹션")]
+    pub target: String,
+    #[arg(long, value_name = "DOCUMENT", help = "경로와 이름을 해석할 기준 문서")]
+    pub from: Option<String>,
+    #[command(flatten)]
+    pub options: QueryOptions,
+}
+
+#[derive(Args)]
+pub struct GuideArgs {
+    #[arg(default_value="usage",value_parser=["usage","setup","links"],help="읽을 안내")]
+    pub topic: String,
+    #[command(flatten)]
+    pub output: OutputOptions,
+}
+
+#[derive(Args)]
+pub struct SearchArgs {
+    #[arg(help = "찾을 내용")]
+    pub query: String,
+    #[arg(long, help = "검색 결과의 본문과 주변 문맥 포함")]
+    pub content: bool,
+    #[arg(long,default_value_t=10,value_parser=clap::value_parser!(u32).range(1..=1000),help="최대 결과 수")]
+    pub limit: u32,
+    #[arg(long, help = "입력한 모든 검색어를 포함하는 결과")]
+    pub all_terms: bool,
+    #[command(flatten)]
+    pub options: QueryOptions,
 }
 
 #[derive(Subcommand)]
 pub enum Command {
+    #[command(about = "웹 실행")]
+    Web {
+        #[arg(long, help = "기억 홈")]
+        home: Option<PathBuf>,
+        #[arg(long, default_value = "127.0.0.1", help = "수신 주소")]
+        host: std::net::IpAddr,
+        #[arg(long, default_value_t = 7420, help = "포트")]
+        port: u16,
+    },
     #[command(about = "워크스페이스 기억 설정 안내")]
-    Setup,
-    #[command(about = "ctm 위치와 현재 워크스페이스 확인")]
-    Info,
+    Setup(OutputOptions),
+    #[command(about = "기억 홈과 폴더 위치 확인")]
+    Info(OutputOptions),
     #[command(about = "사용 안내 읽기")]
-    Guide {
-        #[arg(default_value="usage",value_parser=["usage","setup","links"],help="읽을 안내")]
-        topic: String,
-    },
+    Guide(GuideArgs),
     #[command(about = "문서 또는 섹션 읽기")]
-    Read(Target),
+    Read(SectionArgs),
     #[command(about = "문서가 연결한 대상과 문맥 조회")]
-    Links(Target),
+    Links(DocumentArgs),
     #[command(about = "문서를 연결한 다른 문서와 문맥 조회")]
-    Backlinks(Target),
-    #[command(about = "문서 속성 조회")]
-    Meta(Target),
+    Backlinks(DocumentArgs),
     #[command(about = "문서 이름이 가리키는 실제 대상 확인")]
-    Resolve(Target),
+    Resolve(SectionArgs),
     #[command(about = "관련 문서 검색")]
-    Search {
-        #[arg(help = "찾을 내용")]
-        query: String,
-        #[arg(long, help = "해당 원문과 주변 문맥 포함")]
-        content: bool,
-        #[arg(long,default_value_t=10,value_parser=clap::value_parser!(u32).range(1..=1000),help="최대 결과 수")]
-        limit: u32,
-        #[arg(long, help = "입력한 모든 검색어를 포함하는 결과")]
-        all_terms: bool,
-    },
+    Search(SearchArgs),
     #[command(about = "문서 속성과 연결 문제 확인")]
-    Check,
+    Check(QueryOptions),
     #[command(about = "선택한 범위의 문서 목록 조회")]
-    List,
+    List(QueryOptions),
     #[command(hide = true)]
-    Status,
+    Status(OutputOptions),
     #[command(about = "현재 기억 파일을 다시 읽기")]
-    Refresh,
-    #[command(about = "세션 종료", alias = "quit")]
-    Exit,
+    Refresh(OutputOptions),
     #[command(hide = true)]
-    Tokens { text: String },
-    #[command(name = "__prepare", hide = true)]
-    Prepare,
+    Tokens {
+        text: String,
+        #[command(flatten)]
+        output: OutputOptions,
+    },
 }
 
 pub fn run() -> Result<()> {
     let cli = Cli::parse();
-    let cwd = std::env::current_dir()?;
-    let layout = Layout::discover(cli.home.clone(), cli.scope.clone(), &cwd)?;
-    system::ensure_documents(&layout)?;
-    let result = if let Some(command) = &cli.command {
-        let mut memory = None;
-        execute(command, &layout, &cwd, &mut memory)
-            .and_then(|output| print_output(&mut io::stdout().lock(), &output, cli.json, false))
-    } else {
-        session(&layout, &cwd, cli.json)
+    let structured = cli.command.json();
+    let result = match &cli.command {
+        Command::Web { home, host, port } => {
+            let layout = Layout::discover(
+                home.clone(),
+                Some(Scope::default()),
+                &std::env::current_dir()?,
+            )?;
+            crate::web::serve(layout, *host, *port, help_pages(), None)
+        }
+        command => execute(command)
+            .and_then(|output| print_output(&mut io::stdout().lock(), &output, structured)),
     };
     if let Err(error) = &result
-        && cli.json
+        && structured
     {
         writeln!(
             io::stdout().lock(),
@@ -113,6 +153,27 @@ pub fn run() -> Result<()> {
         )?;
     }
     result
+}
+
+pub fn help_pages() -> Vec<crate::web::HelpPage> {
+    fn collect(command: &clap::Command, path: &str, pages: &mut Vec<crate::web::HelpPage>) {
+        let mut help = command.clone().bin_name(path);
+        pages.push(crate::web::HelpPage {
+            command: path.to_owned(),
+            content: help.render_help().to_string(),
+        });
+        for child in command
+            .get_subcommands()
+            .filter(|child| !child.is_hide_set() && child.get_name() != "help")
+        {
+            collect(child, &format!("{path} {}", child.get_name()), pages);
+        }
+    }
+    let mut command = Cli::command();
+    command.build();
+    let mut pages = Vec::new();
+    collect(&command, "ctm", &mut pages);
+    pages
 }
 
 enum Output {
@@ -125,221 +186,104 @@ enum Output {
     Documents(Value),
 }
 
-fn execute(
-    command: &Command,
-    layout: &Layout,
-    cwd: &Path,
-    memory: &mut Option<MemoryService>,
-) -> Result<Output> {
+fn execute(command: &Command) -> Result<Output> {
     match command {
-        Command::Info => return Ok(Output::Json(system::info(layout))),
-        Command::Guide { topic } if topic == "setup" => {
-            return Ok(Output::Setup(system::setup(layout, cwd)?));
+        Command::Info(_) => {
+            return Ok(Output::Json(connection::request(AppRequest::Info)?));
         }
-        Command::Guide { topic } => return Ok(Output::Text(system::guide(layout, topic)?)),
-        Command::Setup => return Ok(Output::Setup(system::setup(layout, cwd)?)),
-        Command::Prepare => {
-            if memory.is_none() {
-                service::prepare(layout)?;
-            }
-            return Ok(Output::Text(String::new()));
+        Command::Setup(_) => {
+            return Ok(Output::Setup(connection::request(AppRequest::Setup)?));
         }
-        Command::Exit => return Ok(Output::Text(String::new())),
+        Command::Guide(args) => {
+            return Ok(Output::Text(
+                match args.topic.as_str() {
+                    "usage" => system::GUIDE,
+                    "setup" => system::SETUP,
+                    "links" => system::LINKS,
+                    _ => unreachable!(),
+                }
+                .to_owned(),
+            ));
+        }
+        Command::Status(_) => return Ok(Output::Json(connection::request(AppRequest::Status)?)),
+        Command::Refresh(_) => return Ok(Output::Json(connection::request(AppRequest::Refresh)?)),
         _ => (),
     }
-    if memory.is_none() {
-        *memory = Some(MemoryService::open(layout.clone())?);
-    }
-    let memory = memory.as_mut().unwrap();
-    match command {
-        Command::Status => Ok(Output::Json(json!(memory.status()))),
-        Command::Refresh => Ok(Output::Json(json!(memory.refresh()?))),
-        _ => {
-            let query = command.query().context("실행할 명령이 없습니다")?;
-            let value = memory.execute(&query, &layout.scope)?;
-            Ok(match query {
-                Query::Read(_) => Output::Read(value),
-                Query::Search { .. } => Output::Search(value),
-                Query::Links(_) | Query::Backlinks(_) => Output::Links(value),
-                Query::List => Output::Documents(value),
-                _ => Output::Json(value),
-            })
-        }
-    }
+    let query = command.query().context("실행할 명령이 없습니다")?;
+    let value = connection::request(AppRequest::Query {
+        query: query.clone(),
+        scope: command.scope()?,
+    })?;
+    Ok(match query {
+        Query::Read(_) => Output::Read(value),
+        Query::Search { .. } => Output::Search(value),
+        Query::Links(_) | Query::Backlinks(_) => Output::Links(value),
+        Query::List => Output::Documents(value),
+        _ => Output::Json(value),
+    })
 }
 
 impl Command {
+    fn json(&self) -> bool {
+        match self {
+            Self::Web { .. } => false,
+            Self::Setup(output)
+            | Self::Info(output)
+            | Self::Status(output)
+            | Self::Refresh(output) => output.json,
+            Self::Guide(args) => args.output.json,
+            Self::Read(args) | Self::Resolve(args) => args.options.output.json,
+            Self::Links(args) | Self::Backlinks(args) => args.options.output.json,
+            Self::Search(args) => args.options.output.json,
+            Self::List(options) | Self::Check(options) => options.output.json,
+            Self::Tokens { output, .. } => output.json,
+        }
+    }
+    fn scope(&self) -> Result<Scope> {
+        let options = match self {
+            Self::Read(args) | Self::Resolve(args) => &args.options,
+            Self::Links(args) | Self::Backlinks(args) => &args.options,
+            Self::Search(args) => &args.options,
+            Self::Check(options) | Self::List(options) => options,
+            _ => return Ok(Scope::default()),
+        };
+        match &options.scope {
+            Some(scope) => Ok(scope.clone()),
+            None => std::env::var("CTM_SCOPE")
+                .ok()
+                .map(|scope| scope.parse().map_err(anyhow::Error::msg))
+                .transpose()
+                .map(Option::unwrap_or_default),
+        }
+    }
     fn query(&self) -> Option<Query> {
-        fn target(args: &Target) -> QueryTarget {
+        fn target(name: &str, from: &Option<String>) -> QueryTarget {
             QueryTarget {
-                target: args.target.clone(),
-                from: args.from.clone(),
+                target: name.to_owned(),
+                from: from.clone(),
             }
         }
         Some(match self {
-            Self::Read(args) => Query::Read(target(args)),
-            Self::Meta(args) => Query::Meta(target(args)),
-            Self::Resolve(args) => Query::Resolve(target(args)),
-            Self::Links(args) => Query::Links(target(args)),
-            Self::Backlinks(args) => Query::Backlinks(target(args)),
-            Self::Search {
-                query,
-                content,
-                limit,
-                all_terms,
-            } => Query::Search {
-                query: query.clone(),
-                content: *content,
-                limit: *limit as usize,
-                all_terms: *all_terms,
+            Self::Read(args) => Query::Read(target(&args.target, &args.from)),
+            Self::Resolve(args) => Query::Resolve(target(&args.target, &args.from)),
+            Self::Links(args) => Query::Links(target(&args.target, &args.from)),
+            Self::Backlinks(args) => Query::Backlinks(target(&args.target, &args.from)),
+            Self::Search(args) => Query::Search {
+                query: args.query.clone(),
+                path_prefix: None,
+                content: args.content,
+                limit: args.limit as usize,
+                all_terms: args.all_terms,
             },
-            Self::Check => Query::Check,
-            Self::List => Query::List,
-            Self::Tokens { text } => Query::Tokens { text: text.clone() },
+            Self::Check(_) => Query::Check,
+            Self::List(_) => Query::List,
+            Self::Tokens { text, .. } => Query::Tokens { text: text.clone() },
             _ => return None,
         })
     }
 }
 
-fn session(layout: &Layout, cwd: &Path, json_output: bool) -> Result<()> {
-    let mut memory = Some(MemoryService::open(layout.clone())?);
-    let stdin = io::stdin();
-    let mut input = stdin.lock();
-    let mut output = io::stdout().lock();
-    let mut errors = io::stderr().lock();
-    let terminal = stdin.is_terminal() && !json_output;
-    if json_output {
-        writeln!(
-            output,
-            "{}",
-            json!({"event":"ready","status":memory.as_mut().unwrap().status()})
-        )?;
-        output.flush()?;
-    } else if terminal {
-        writeln!(
-            errors,
-            "CTM 세션입니다. help로 명령을 확인하고 exit로 종료하세요."
-        )?;
-    }
-    let mut line = String::new();
-    loop {
-        if terminal {
-            write!(errors, "ctm> ")?;
-            errors.flush()?;
-        }
-        line.clear();
-        if input.read_line(&mut line)? == 0 {
-            break;
-        }
-        if line.trim().is_empty() || line.trim_start().starts_with('#') {
-            continue;
-        }
-        let mut words = match shlex::split(&line) {
-            Some(words) => words,
-            None => {
-                print_error(
-                    &mut output,
-                    &mut errors,
-                    "따옴표 또는 이스케이프를 완성하세요",
-                    json_output,
-                )?;
-                continue;
-            }
-        };
-        // The same commands shown by setup and guides can be pasted into a session.
-        if words.first().is_some_and(|word| word == "ctm") {
-            words.remove(0);
-        }
-        let parsed = match Cli::try_parse_from(std::iter::once("ctm".to_owned()).chain(words)) {
-            Ok(parsed) => parsed,
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
-                ) =>
-            {
-                print_output(
-                    &mut output,
-                    &Output::Text(error.to_string()),
-                    json_output,
-                    true,
-                )?;
-                output.flush()?;
-                continue;
-            }
-            Err(error) => {
-                print_error(&mut output, &mut errors, &error.to_string(), json_output)?;
-                continue;
-            }
-        };
-        let structured = json_output || parsed.json;
-        if parsed.home.is_some() {
-            print_error(
-                &mut output,
-                &mut errors,
-                "--home은 세션을 시작할 때 지정하세요",
-                structured,
-            )?;
-            continue;
-        }
-        let Some(command) = parsed.command else {
-            print_output(
-                &mut output,
-                &Output::Text(Cli::command().render_help().to_string()),
-                structured,
-                true,
-            )?;
-            output.flush()?;
-            continue;
-        };
-        if matches!(command, Command::Exit) {
-            break;
-        }
-        let mut selected = layout.clone();
-        if let Some(scope) = parsed.scope {
-            selected.workspace = if scope.workspaces.len() == 1 {
-                scope.workspaces.first().cloned()
-            } else {
-                None
-            };
-            selected.scope = scope;
-        }
-        match execute(&command, &selected, cwd, &mut memory) {
-            Ok(result) => {
-                print_output(&mut output, &result, structured, true)?;
-                if !structured && matches!(result, Output::Read(_)) {
-                    writeln!(output)?;
-                }
-                output.flush()?;
-            }
-            Err(error) => print_error(&mut output, &mut errors, &format!("{error:#}"), structured)?,
-        }
-    }
-    Ok(())
-}
-
-fn print_error(
-    output: &mut impl Write,
-    errors: &mut impl Write,
-    error: &str,
-    json_output: bool,
-) -> Result<()> {
-    if json_output {
-        writeln!(output, "{}", json!({"error":error}))?;
-        output.flush()?;
-    } else {
-        writeln!(errors, "{error}")?;
-        errors.flush()?;
-    }
-    Ok(())
-}
-
-fn print_output(
-    output: &mut impl Write,
-    result: &Output,
-    json_output: bool,
-    compact: bool,
-) -> Result<()> {
+fn print_output(output: &mut impl Write, result: &Output, json_output: bool) -> Result<()> {
     let value = match result {
         Output::Json(v)
         | Output::Setup(v)
@@ -350,11 +294,7 @@ fn print_output(
         Output::Text(text) => json!({"content":text}),
     };
     if json_output {
-        if compact {
-            writeln!(output, "{}", serde_json::to_string(&value)?)?;
-        } else {
-            writeln!(output, "{}", serde_json::to_string_pretty(&value)?)?;
-        }
+        writeln!(output, "{}", serde_json::to_string_pretty(&value)?)?;
         return Ok(());
     }
     match result {

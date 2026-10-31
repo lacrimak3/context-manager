@@ -6,19 +6,20 @@ use crate::{
     search::{Analyze, SearchRequest},
 };
 use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
 /// Requests to the memory service, independent of command syntax and output formatting.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Query {
     Read(Target),
     Links(Target),
     Backlinks(Target),
-    Meta(Target),
     Resolve(Target),
     Search {
         query: String,
+        path_prefix: Option<String>,
         content: bool,
         limit: usize,
         all_terms: bool,
@@ -30,7 +31,7 @@ pub enum Query {
     },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Target {
     pub target: String,
     pub from: Option<String>,
@@ -48,6 +49,7 @@ pub(crate) fn execute(
         Query::Tokens { text } => Ok(json!({"tokens":analyzer.analyze(text)?})),
         Query::Search {
             query,
+            path_prefix,
             content,
             limit,
             all_terms,
@@ -63,6 +65,7 @@ pub(crate) fn execute(
                 analyzer,
                 SearchRequest {
                     query,
+                    path_prefix: path_prefix.as_deref(),
                     limit: *limit,
                     content: *content,
                     all_terms: *all_terms,
@@ -84,11 +87,7 @@ pub(crate) fn execute(
                 json!({"ok":diagnostics.is_empty(),"documents":selected.len(),"diagnostics":diagnostics}),
             )
         }
-        Query::Read(args)
-        | Query::Meta(args)
-        | Query::Resolve(args)
-        | Query::Links(args)
-        | Query::Backlinks(args) => {
+        Query::Read(args) | Query::Resolve(args) | Query::Links(args) | Query::Backlinks(args) => {
             let from = source_document(catalog, layout, args.from.as_deref())?;
             let resolution =
                 resolve::resolve(catalog, layout, &args.target, from, LinkKind::Wiki, None);
@@ -113,13 +112,16 @@ pub(crate) fn execute(
                     } else {
                         doc.source.clone()
                     };
+                    let view = &snapshot.views[&doc.path];
+                    let html = if resolution.fragment.as_ref().is_some_and(|f| !f.is_empty()) {
+                        view.section(&doc.headings, start, end)
+                    } else {
+                        view.html.clone()
+                    };
                     Ok(
-                        json!({"path":doc.path,"absolute_path":doc.absolute_path,"title":doc.title,"space":doc.space,"workspace":doc.workspace,"line":start,"end_line":end,"content":text}),
+                        json!({"path":doc.path,"absolute_path":doc.absolute_path,"title":doc.title,"space":doc.space,"workspace":doc.workspace,"line":start,"end_line":end,"content":text,"content_html":html,"metadata":doc.metadata,"headings":doc.headings,"version":crate::files::version(&doc.source),"links":snapshot.edges(&doc.path,false,layout)?,"backlinks":snapshot.edges(&doc.path,true,layout)?}),
                     )
                 }
-                Query::Meta(_) => Ok(
-                    json!({"path":doc.path,"absolute_path":doc.absolute_path,"space":doc.space,"workspace":doc.workspace,"metadata":doc.metadata}),
-                ),
                 Query::Links(_) | Query::Backlinks(_) => Ok(json!(snapshot.edges(
                     &doc.path,
                     matches!(query, Query::Backlinks(_)),

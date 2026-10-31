@@ -21,6 +21,8 @@ fn document(path: &str, aliases: &[&str], source: &str) -> Document {
         headings: markdown::parse(source).headings,
         source: source.into(),
         plain: source.into(),
+        body_source: markdown::parse(source).body_source,
+        wiki_source: markdown::parse(source).wiki_source,
     }
 }
 fn layout() -> Layout {
@@ -226,10 +228,11 @@ fn setup_is_a_recipe_and_system_updates_preserve_memory() {
                 .contains(placeholder)
         );
     }
-    assert_eq!(setup["workspace_id"], "alpha");
+    assert!(setup.get("workspace_id").is_none());
+    assert!(setup.get("workspace_path").is_none());
     assert_eq!(
-        setup["workspace_path"],
-        layout.workspace_path().unwrap().to_str().unwrap()
+        setup["workspaces_path"],
+        layout.data().join("workspaces").to_str().unwrap()
     );
     system::ensure_documents(&layout).unwrap();
     std::fs::create_dir_all(layout.shared()).unwrap();

@@ -21,11 +21,11 @@ with tempfile.TemporaryDirectory(prefix="ctm-single-file-") as temporary:
     for name in ("LD_LIBRARY_PATH", "LD_PRELOAD", "KIWI_LIBRARY_PATH", "KIWI_MODEL_PATH", "KIWI_RS_CACHE_DIR", "CTM_SCOPE"):
         env.pop(name, None)
     env.update(HOME=str(home), CTM_HOME=str(home / ".ctm"), XDG_CACHE_HOME=str(home / ".cache"))
-    for arguments in (["--help"], ["guide"], ["guide", "links"], ["setup", "--json"]):
+    for arguments in (["--help"], ["guide"], ["guide", "links"], ["guide", "setup", "--json"]):
         result = subprocess.run([str(binary), *arguments], cwd=root, env=env, text=True, capture_output=True, check=True)
         assert result.stdout.strip()
-        if arguments[0] == "setup":
-            assert "## CTM 사용법" in json.loads(result.stdout)["agent_instructions"]
+        if arguments[:2] == ["guide", "setup"]:
+            assert "## CTM 사용법" in json.loads(result.stdout)["content"]
     assert not (home / ".ctm/system").exists()
     assert sorted(path.name for path in root.iterdir()) == ["ctm", "home"]
 print("Copied executable runs from an empty home without adjacent libraries or document files.")
