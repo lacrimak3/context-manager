@@ -1,0 +1,6 @@
+/target/
+/.ctm-home/
+/.tools/
+/.test-home/
+*.duckdb
+*.duckdb.wal
