@@ -33,6 +33,8 @@
 - 워크스페이스 기억: `<WORKSPACE_MEMORY_PATH>`
 - 공용 기억: `<SHARED_MEMORY_PATH>`
 
+기억은 Markdown 파일이다. 위 워크스페이스 기억 폴더와 공용 기억 폴더에서 파일을 직접 읽고 작성·수정할 수 있다.
+
 작업을 이어받거나 이전 결정, 해결 방법, 선호와 제약이 필요할 때 관련 기억을 조회한다. 이미 다룬 문제를 다시 조사할 때도 기존 기록을 먼저 확인한다.
 
 - 검색: `ctm --scope <WORKSPACE_ID>,shared search "검색어"`

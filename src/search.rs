@@ -3,7 +3,11 @@ use anyhow::{Context, Result};
 use kiwi_rs::Kiwi;
 use regex::Regex;
 use serde::Serialize;
-use std::sync::LazyLock;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, LazyLock, mpsc},
+    thread,
+};
 use unicode_normalization::UnicodeNormalization;
 
 static TECHNICAL: LazyLock<Regex> =
@@ -11,11 +15,21 @@ static TECHNICAL: LazyLock<Regex> =
 
 pub struct Tokenizer {
     kiwi: Option<Kiwi>,
+    cache: Option<std::path::PathBuf>,
 }
 
 impl Tokenizer {
     pub fn new() -> Self {
-        Self { kiwi: None }
+        Self {
+            kiwi: None,
+            cache: None,
+        }
+    }
+    pub(crate) fn with_cache(cache: std::path::PathBuf) -> Self {
+        Self {
+            kiwi: None,
+            cache: Some(cache),
+        }
     }
     pub fn prepare(&mut self) -> Result<String> {
         let kiwi = self.kiwi()?;
@@ -25,7 +39,7 @@ impl Tokenizer {
     fn kiwi(&mut self) -> Result<&Kiwi> {
         if self.kiwi.is_none() {
             self.kiwi = Some(
-                crate::runtime::kiwi()
+                crate::runtime::kiwi(self.cache.as_deref())
                     .context("한국어 검색을 준비할 수 없습니다. 네트워크 연결을 확인하세요")?,
             );
         }
@@ -123,65 +137,227 @@ pub struct Hit {
     pub content: Option<String>,
 }
 
-pub fn search(
-    engine: &Engine,
-    documents: &[&Document],
-    tokenizer: &mut Tokenizer,
-    query: &str,
-    limit: usize,
-    content: bool,
-    all_terms: bool,
-) -> Result<Vec<Hit>> {
-    let query = tokenizer.tokenize(query)?;
-    anyhow::ensure!(!query.is_empty(), "검색할 수 있는 단어가 없습니다");
-    if documents.is_empty() {
-        return Ok(vec![]);
+pub trait Analyze {
+    fn analyze(&mut self, text: &str) -> Result<Vec<String>>;
+}
+
+impl Analyze for Tokenizer {
+    fn analyze(&mut self, text: &str) -> Result<Vec<String>> {
+        self.tokenize(text)
     }
-    engine.load("fts", false)?;
-    engine.connection.execute_batch("DROP SCHEMA IF EXISTS fts_main_search_documents CASCADE; DROP TABLE IF EXISTS search_documents; CREATE TABLE search_documents(path VARCHAR PRIMARY KEY, tokens VARCHAR);")?;
-    for doc in documents {
-        let input = format!("{}\n{}\n{}", doc.title, doc.aliases.join(" "), doc.plain);
-        let tokens = tokenizer.tokenize(&input)?.join(" ");
-        engine.connection.execute(
-            "INSERT INTO search_documents VALUES (?,?)",
-            duckdb::params![doc.path, tokens],
-        )?;
+}
+
+type AnalysisReply = mpsc::Sender<std::result::Result<Vec<String>, String>>;
+
+#[derive(Clone)]
+pub struct AnalysisClient {
+    worker: Arc<AnalysisWorker>,
+}
+
+struct AnalysisWorker {
+    sender: Option<mpsc::Sender<(String, AnalysisReply)>>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl Drop for AnalysisWorker {
+    fn drop(&mut self) {
+        self.sender.take();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
-    engine.connection.execute_batch("PRAGMA create_fts_index('search_documents', 'path', 'tokens', stemmer='none', stopwords='none', ignore='\\s+', strip_accents=false, lower=false);")?;
-    let mut statement=engine.connection.prepare("SELECT path, score FROM (SELECT path, fts_main_search_documents.match_bm25(path, ?, conjunctive := ?) AS score FROM search_documents) WHERE score IS NOT NULL ORDER BY score DESC, path LIMIT ?")?;
-    let rows = statement.query_map(
-        duckdb::params![query.join(" "), all_terms, limit as i64],
-        |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?)),
-    )?;
-    let mut hits = Vec::new();
-    for row in rows {
-        let (path, score) = row?;
-        let doc = documents
-            .iter()
-            .find(|d| d.path == path)
-            .context("검색 대상 문서가 없습니다")?;
-        let (line, snippet) = if content {
-            let mut found = 1;
-            for (i, text) in doc.source.lines().enumerate() {
-                if tokenizer.tokenize(text)?.iter().any(|t| query.contains(t)) {
-                    found = i + 1;
-                    break;
+}
+
+impl AnalysisClient {
+    pub fn start(cache: std::path::PathBuf) -> Result<Self> {
+        let (sender, receiver) = mpsc::channel::<(String, AnalysisReply)>();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let thread = thread::Builder::new()
+            .name("ctm-analysis".into())
+            .spawn(move || {
+                // Kiwi stays on its owning thread; its native handles are never shared.
+                let mut tokenizer = Tokenizer::with_cache(cache);
+                let ready = tokenizer
+                    .prepare()
+                    .map(|_| ())
+                    .map_err(|e| format!("{e:#}"));
+                let failed = ready.is_err();
+                let _ = ready_tx.send(ready);
+                if failed {
+                    return;
                 }
-            }
-            (Some(found), Some(markdown::excerpt(&doc.source, found, 3)))
-        } else {
-            (None, None)
-        };
-        hits.push(Hit {
-            path,
-            absolute_path: doc.absolute_path.clone(),
-            title: doc.title.clone(),
-            space: doc.space.clone(),
-            workspace: doc.workspace.clone(),
-            score,
-            line,
-            content: snippet,
-        });
+                for (text, reply) in receiver {
+                    let _ = reply.send(tokenizer.tokenize(&text).map_err(|e| format!("{e:#}")));
+                }
+            })?;
+        ready_rx
+            .recv()
+            .context("검색 준비가 중단됐습니다")?
+            .map_err(anyhow::Error::msg)?;
+        Ok(Self {
+            worker: Arc::new(AnalysisWorker {
+                sender: Some(sender),
+                thread: Some(thread),
+            }),
+        })
     }
-    Ok(hits)
+}
+
+impl Analyze for AnalysisClient {
+    fn analyze(&mut self, text: &str) -> Result<Vec<String>> {
+        let (reply, receiver) = mpsc::channel();
+        self.worker
+            .sender
+            .as_ref()
+            .unwrap()
+            .send((text.to_owned(), reply))
+            .context("검색 서비스가 종료됐습니다")?;
+        receiver
+            .recv()
+            .context("검색 분석이 중단됐습니다")?
+            .map_err(anyhow::Error::msg)
+    }
+}
+
+pub struct AnalyzedDocument {
+    source: String,
+    tokens: String,
+    lines: Vec<HashSet<String>>,
+}
+
+pub type AnalysisCache = HashMap<String, Arc<AnalyzedDocument>>;
+
+pub struct SearchIndex {
+    analyzed: AnalysisCache,
+}
+
+impl SearchIndex {
+    pub fn build(
+        engine: &Engine,
+        documents: &[Document],
+        analyzer: &mut impl Analyze,
+        cache: &mut AnalysisCache,
+    ) -> Result<Self> {
+        engine.load("fts", false)?;
+        engine.connection.execute_batch(
+            "CREATE TABLE search_documents(path VARCHAR PRIMARY KEY, space VARCHAR, workspace VARCHAR, tokens VARCHAR);
+             CREATE INDEX search_workspace ON search_documents(workspace);"
+        )?;
+        let mut analyzed = HashMap::new();
+        for doc in documents {
+            let entry = if let Some(entry) = cache.get(&doc.path).filter(|v| v.source == doc.source)
+            {
+                Arc::clone(entry)
+            } else {
+                let input = format!("{}\n{}\n{}", doc.title, doc.aliases.join(" "), doc.plain);
+                let tokens = analyzer.analyze(&input)?.join(" ");
+                let lines = doc
+                    .source
+                    .lines()
+                    .map(|line| {
+                        analyzer
+                            .analyze(line)
+                            .map(|terms| terms.into_iter().collect())
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                let entry = Arc::new(AnalyzedDocument {
+                    source: doc.source.clone(),
+                    tokens,
+                    lines,
+                });
+                cache.insert(doc.path.clone(), Arc::clone(&entry));
+                entry
+            };
+            engine.connection.execute(
+                "INSERT INTO search_documents VALUES (?,?,?,?)",
+                duckdb::params![doc.path, doc.space, doc.workspace, entry.tokens],
+            )?;
+            analyzed.insert(doc.path.clone(), entry);
+        }
+        cache.retain(|path, _| analyzed.contains_key(path));
+        if !analyzed.is_empty() {
+            engine.connection.execute_batch(
+                "PRAGMA create_fts_index('search_documents', 'path', 'tokens', stemmer='none', stopwords='none', ignore='\\s+', strip_accents=false, lower=false);"
+            )?;
+        }
+        Ok(Self { analyzed })
+    }
+
+    pub fn search(
+        &self,
+        engine: &Engine,
+        catalog: &crate::catalog::Catalog,
+        scope: &crate::config::Scope,
+        analyzer: &mut impl Analyze,
+        request: SearchRequest<'_>,
+    ) -> Result<Vec<Hit>> {
+        let query = analyzer.analyze(request.query)?;
+        anyhow::ensure!(!query.is_empty(), "검색할 수 있는 단어가 없습니다");
+        if self.analyzed.is_empty() {
+            return Ok(vec![]);
+        }
+        let mut conditions = Vec::new();
+        if scope.all {
+            conditions.push("true".to_owned());
+        }
+        if scope.shared {
+            conditions.push("space = 'shared'".to_owned());
+        }
+        for workspace in &scope.workspaces {
+            conditions.push(format!("workspace = '{}'", crate::engine::quote(workspace)));
+        }
+        let scope_sql = if conditions.is_empty() {
+            "false".into()
+        } else {
+            conditions.join(" OR ")
+        };
+        // Restrict the scope before LIMIT so other workspaces cannot crowd out hits.
+        let sql = format!(
+            "SELECT path, score FROM (
+                SELECT path, fts_main_search_documents.match_bm25(path, ?, conjunctive := ?) AS score
+                FROM search_documents WHERE ({scope_sql})
+             ) WHERE score IS NOT NULL ORDER BY score DESC, path LIMIT ?"
+        );
+        let mut statement = engine.connection.prepare(&sql)?;
+        let rows = statement.query_map(
+            duckdb::params![query.join(" "), request.all_terms, request.limit as i64],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?)),
+        )?;
+        let mut hits = Vec::new();
+        for row in rows {
+            let (path, score) = row?;
+            let doc = catalog
+                .document(&path)
+                .context("검색 대상 문서가 없습니다")?;
+            let (line, snippet) = if request.content {
+                let found = self.analyzed[&path]
+                    .lines
+                    .iter()
+                    .position(|terms| query.iter().any(|q| terms.contains(q)))
+                    .map(|i| i + 1)
+                    .unwrap_or(1);
+                (Some(found), Some(markdown::excerpt(&doc.source, found, 3)))
+            } else {
+                (None, None)
+            };
+            hits.push(Hit {
+                path,
+                absolute_path: doc.absolute_path.clone(),
+                title: doc.title.clone(),
+                space: doc.space.clone(),
+                workspace: doc.workspace.clone(),
+                score,
+                line,
+                content: snippet,
+            });
+        }
+        Ok(hits)
+    }
+}
+
+pub struct SearchRequest<'a> {
+    pub query: &'a str,
+    pub limit: usize,
+    pub content: bool,
+    pub all_terms: bool,
 }

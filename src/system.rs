@@ -8,7 +8,6 @@ pub const SETUP: &str = include_str!("../system/setup.md");
 pub const LINKS: &str = include_str!("../system/links.md");
 
 pub fn ensure_documents(layout: &Layout) -> Result<()> {
-    std::fs::create_dir_all(layout.system()).context("ctm 사용 안내 위치를 준비할 수 없습니다")?;
     std::fs::create_dir_all(layout.shared()).context("ctm 공용 공간을 준비할 수 없습니다")?;
     std::fs::create_dir_all(layout.data().join("workspaces"))
         .context("ctm 워크스페이스 위치를 준비할 수 없습니다")?;
@@ -26,7 +25,7 @@ pub fn guide(_layout: &Layout, topic: &str) -> Result<String> {
 }
 
 pub fn info(layout: &Layout) -> Value {
-    json!({"version":env!("CARGO_PKG_VERSION"),"home":layout.home,"system":layout.system(),"data":layout.data(),"shared":layout.shared(),"workspaces":layout.data().join("workspaces"),"workspace_id":layout.workspace,"workspace_path":layout.workspace_path(),"scope":{"shared":layout.scope.shared,"all":layout.scope.all,"workspaces":layout.scope.workspaces},"guide_command":"ctm guide"})
+    json!({"version":env!("CARGO_PKG_VERSION"),"home":layout.data(),"shared":layout.shared(),"workspaces":layout.data().join("workspaces"),"workspace_id":layout.workspace,"workspace_path":layout.workspace_path(),"scope":{"shared":layout.scope.shared,"all":layout.scope.all,"workspaces":layout.scope.workspaces},"guide_command":"ctm guide"})
 }
 
 pub fn setup(layout: &Layout, _cwd: &Path) -> Result<Value> {

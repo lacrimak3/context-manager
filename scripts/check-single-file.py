@@ -26,6 +26,6 @@ with tempfile.TemporaryDirectory(prefix="ctm-single-file-") as temporary:
         assert result.stdout.strip()
         if arguments[0] == "setup":
             assert "## CTM 사용법" in json.loads(result.stdout)["agent_instructions"]
-    assert not list((home / ".ctm/system").glob("*.md"))
+    assert not (home / ".ctm/system").exists()
     assert sorted(path.name for path in root.iterdir()) == ["ctm", "home"]
 print("Copied executable runs from an empty home without adjacent libraries or document files.")

@@ -467,6 +467,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "shlex",
  "tar",
  "tempfile",
  "unicode-normalization",

@@ -95,6 +95,16 @@ mod linked_extensions {
         fn duckdb_extension_fts_describe(descriptor: *mut c_void) -> i32;
     }
     pub fn register() -> Result<()> {
+        static REGISTERED: std::sync::OnceLock<std::result::Result<(), String>> =
+            std::sync::OnceLock::new();
+        REGISTERED
+            .get_or_init(|| register_all().map_err(|e| format!("{e:#}")))
+            .as_ref()
+            .map(|_| ())
+            .map_err(|e| anyhow::anyhow!("{e}"))
+    }
+
+    fn register_all() -> Result<()> {
         for describe in [
             duckdb_extension_httplib_describe as Describe,
             duckdb_extension_loadable_extensions_describe,
@@ -103,7 +113,6 @@ mod linked_extensions {
             duckdb_extension_fts_describe,
         ] {
             // DuckDB allocates the descriptor and copies registration data before returning.
-            // Re-registering the same callback is explicitly supported by its C API.
             anyhow::ensure!(
                 unsafe { duckdb_register_static_extension(Some(describe)) } == 0,
                 "문서 조회 기능을 준비할 수 없습니다"

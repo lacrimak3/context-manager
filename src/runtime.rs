@@ -8,7 +8,7 @@ use walkdir::WalkDir;
 
 pub const KIWI_VERSION: &str = "v0.24.0";
 
-pub fn kiwi() -> Result<Kiwi> {
+pub fn kiwi(cache_root: Option<&Path>) -> Result<Kiwi> {
     if std::env::var_os("KIWI_LIBRARY_PATH").is_some()
         && std::env::var_os("KIWI_MODEL_PATH").is_some()
     {
@@ -16,7 +16,8 @@ pub fn kiwi() -> Result<Kiwi> {
     }
     let cache = std::env::var_os("KIWI_RS_CACHE_DIR")
         .map(PathBuf::from)
-        .or_else(|| dirs::cache_dir().map(|p| p.join("ctm/kiwi")))
+        .or_else(|| cache_root.map(Path::to_owned))
+        .or_else(|| dirs::home_dir().map(|p| p.join(".ctm/system/kiwi")))
         .context("검색 파일을 저장할 위치가 없습니다")?
         .join(KIWI_VERSION);
     let (platform, archive_type, library) = match (std::env::consts::OS, std::env::consts::ARCH) {
