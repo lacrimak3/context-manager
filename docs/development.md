@@ -27,12 +27,10 @@ go build -trimpath -o ctm ./cmd/ctm
 gofmt -l cmd internal
 go vet ./...
 go test -race ./...
-python3 scripts/check-behavior.py
-python3 scripts/check-single-file.py
 GOBIN="$HOME/.local/bin" go install -trimpath ./cmd/ctm
 ```
 
-`go install` defaults to Go's configured binary directory; `GOBIN` selects an existing PATH directory explicitly. Building and installing do not start the program or register a service. Kiwi is an ordinary separately installed shared library; a target machine must have it installed in the configured runtime search path. A copied executable needs no source checkout, adjacent documentation, or frontend process. Python is used only by optional verification tools, never to build or prepare runtime dependencies.
+`go install` defaults to Go's configured binary directory; `GOBIN` selects an existing PATH directory explicitly. Building and installing do not start the program or register a service. Kiwi is an ordinary separately installed shared library; a target machine must have it installed in the configured runtime search path. A copied executable needs no source checkout, adjacent documentation, or frontend process.
 
 ## Assets and runtime files
 
@@ -72,9 +70,7 @@ The model is loaded once. Analysis calls are serialized by a mutex; indexing sub
 
 Go tests cover scopes, resolution, metadata diagnostics, code masking, duplicate headings, mixed-language and conjunctive search, snippets, links/backlinks, view generation, automatic/explicit/periodic refresh, failed-build recovery, file path confinement, symlinks, conflicts, web writes, and common command requests. CLI tests check command-specific flags, usage failures, embedded guides, and identical CLI/web help.
 
-`scripts/check-behavior.py` starts an isolated server and invokes independent CLI processes to verify shared PID/generation, custom memory home, missing-server errors without autostart, scope selection, queries, refresh, diagnostics, and HTTP/help parity. Its optional `--reference /path/to/ctm` compares complete results, HTML, token sequences, and BM25 scores against another executable. Tests use fixture memory, never the user's memory documents. Native dependency assets may require network access on the first test run.
-
-`scripts/check-single-file.py` verifies that a relocated executable uses normally installed native dependencies and embedded documents from an otherwise empty home. It checks for unresolved native dependencies rather than requiring static linking.
+`cmd/ctm/main_test.go` builds and copies the actual executable into an isolated directory, reads its embedded guides from an empty home, and starts a separate server process. Independent CLI processes verify the shared PID/generation, explicit IPv4 bind, custom memory home, missing-server errors without autostart, scope selection, queries, refresh, and HTTP/help parity. Run these tests with `go test ./cmd/ctm` or as part of `go test ./...`. Tests use fixture memory, never the user's memory documents. Native dependency assets may require network access on the first test run.
 
 For browser checks, create an isolated fixture with `shared/팀 규칙.md` (alias `팀 규칙`, heading `검토`) and `workspaces/context-manager/개요.md` containing `[[팀 규칙#검토|검토 기준]]`, a Markdown link to that document, and `websearchsentinel`. Start the binary with that fixture's memory and a separate `CTM_HOME`, then run:
 
