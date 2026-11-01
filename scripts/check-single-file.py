@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check relocation using only the delivered executable and an empty home."""
+"""Check relocation and embedded documents with normally installed native dependencies."""
 import json
 import os
 from pathlib import Path
@@ -8,9 +8,9 @@ import subprocess
 import sys
 import tempfile
 
-source = Path(sys.argv[1] if len(sys.argv) > 1 else "target/release/ctm").resolve()
+source = Path(sys.argv[1] if len(sys.argv) > 1 else "ctm").resolve()
 dependencies = subprocess.run(["ldd", str(source)], text=True, capture_output=True, check=True).stdout
-assert "libduckdb.so" not in dependencies, dependencies
+assert "not found" not in dependencies, dependencies
 with tempfile.TemporaryDirectory(prefix="ctm-single-file-") as temporary:
     root = Path(temporary)
     binary = root / "ctm"
@@ -28,4 +28,4 @@ with tempfile.TemporaryDirectory(prefix="ctm-single-file-") as temporary:
             assert "## CTM 사용법" in json.loads(result.stdout)["content"]
     assert not (home / ".ctm/system").exists()
     assert sorted(path.name for path in root.iterdir()) == ["ctm", "home"]
-print("Copied executable runs from an empty home without adjacent libraries or document files.")
+print("Copied executable uses installed native dependencies and embedded documents from an empty home.")

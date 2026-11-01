@@ -1,6 +1,4 @@
-/target/
-/.ctm-home/
-/.tools/
+/ctm
 /.test-home/
 *.duckdb
 *.duckdb.wal

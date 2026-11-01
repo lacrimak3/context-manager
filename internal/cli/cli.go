@@ -1,0 +1,233 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"strings"
+
+	"ctm/internal/ctm"
+	"github.com/spf13/cobra"
+)
+
+type runtimeError struct{ error }
+
+func jsonPrint(w io.Writer, v any) error {
+	e := json.NewEncoder(w)
+	e.SetIndent("", "  ")
+	e.SetEscapeHTML(false)
+	return e.Encode(v)
+}
+func object(v any) map[string]any { x, _ := v.(map[string]any); return x }
+func text(v any) string           { s, _ := v.(string); return s }
+func Print(w io.Writer, kind string, v any, structured bool) error {
+	if structured {
+		return jsonPrint(w, v)
+	}
+	switch kind {
+	case "Guide":
+		_, e := fmt.Fprintln(w, object(v)["content"])
+		return e
+	case "Setup":
+		_, e := fmt.Fprintln(w, object(v)["instructions"])
+		return e
+	case "Read":
+		_, e := fmt.Fprint(w, text(object(v)["content"]))
+		return e
+	case "Search", "List":
+		for _, item := range v.([]any) {
+			x := object(item)
+			if _, e := fmt.Fprintf(w, "%s  %s\n", text(x["path"]), text(x["title"])); e != nil {
+				return e
+			}
+			if content, ok := x["content"].(string); ok {
+				if _, e := fmt.Fprintf(w, "%s:%v\n%s\n\n", text(x["path"]), x["line"], content); e != nil {
+					return e
+				}
+			}
+		}
+		return nil
+	case "Links", "Backlinks":
+		for _, item := range v.([]any) {
+			x := object(item)
+			r := object(x["resolution"])
+			target := text(r["path"])
+			if target == "" {
+				target = text(x["target"])
+			}
+			if _, e := fmt.Fprintf(w, "%s:%v → %s [%s]\n%s\n\n", text(x["source"]), x["line"], target, text(r["status"]), text(x["context"])); e != nil {
+				return e
+			}
+		}
+		return nil
+	}
+	return jsonPrint(w, v)
+}
+func NewCommand(out, stderr io.Writer) *cobra.Command {
+	root := &cobra.Command{Use: "ctm", Short: "워크스페이스 기억을 검색하고 연결된 문서를 읽습니다", Version: ctm.Version, SilenceUsage: true, SilenceErrors: true, RunE: func(_ *cobra.Command, _ []string) error { return fmt.Errorf("실행할 명령을 지정하세요") }}
+	root.SetOut(out)
+	root.SetErr(stderr)
+	root.SetVersionTemplate("ctm {{.Version}}\n")
+	root.CompletionOptions.DisableDefaultCmd = true
+	root.InitDefaultHelpFlag()
+	root.Flags().BoolP("version", "V", false, "버전 출력")
+	root.InitDefaultVersionFlag()
+	var home, host string
+	var port int
+	web := &cobra.Command{Use: "web", Short: "웹 실행", Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error {
+		if net.ParseIP(host) == nil || port < 0 || port > 65535 {
+			return fmt.Errorf("수신 주소와 포트를 확인하세요")
+		}
+		l, e := ctm.Discover(home)
+		if e == nil {
+			e = ctm.Serve(c.Context(), l, host, port, HelpPages(), func(s string) { fmt.Fprintln(out, s) })
+		}
+		if e != nil {
+			return runtimeError{e}
+		}
+		return nil
+	}}
+	web.Flags().StringVar(&home, "home", "", "기억 홈")
+	web.Flags().StringVar(&host, "host", "127.0.0.1", "수신 주소")
+	web.Flags().IntVar(&port, "port", 7420, "포트")
+	root.AddCommand(web)
+	commands := []struct {
+		name, usage, description, kind string
+		query, document                bool
+	}{
+		{"setup", "setup", "워크스페이스 기억 설정 안내", "Setup", false, false}, {"info", "info", "기억 홈과 폴더 위치 확인", "Info", false, false}, {"guide", "guide [TOPIC]", "사용 안내 읽기", "Guide", false, false},
+		{"read", "read DOCUMENT", "문서 또는 섹션 읽기", "Read", true, true}, {"links", "links DOCUMENT", "문서가 연결한 대상과 문맥 조회", "Links", true, true}, {"backlinks", "backlinks DOCUMENT", "문서를 연결한 다른 문서와 문맥 조회", "Backlinks", true, true}, {"resolve", "resolve DOCUMENT", "문서 이름이 가리키는 실제 대상 확인", "Resolve", true, true},
+		{"search", "search QUERY", "관련 문서 검색", "Search", true, false}, {"check", "check", "문서 속성과 연결 문제 확인", "Check", true, false}, {"list", "list", "선택한 범위의 문서 목록 조회", "List", true, false}, {"status", "status", "실행 상태 확인", "Status", false, false}, {"refresh", "refresh", "현재 기억 파일을 다시 읽기", "Refresh", false, false}, {"tokens", "tokens TEXT", "검색어 확인", "Tokens", false, false},
+	}
+	for _, definition := range commands {
+		d := definition
+		var structured, content, allTerms bool
+		var scopeText, from string
+		limit := 10
+		cmd := &cobra.Command{Use: d.usage, Short: d.description, Hidden: d.name == "status" || d.name == "tokens", Args: cobra.NoArgs}
+		if d.document || d.name == "search" || d.name == "tokens" {
+			cmd.Args = cobra.ExactArgs(1)
+		}
+		if d.name == "guide" {
+			cmd.Args = cobra.MaximumNArgs(1)
+		}
+		cmd.Flags().BoolVar(&structured, "json", false, "JSON 결과 출력")
+		if d.query {
+			cmd.Flags().StringVar(&scopeText, "scope", "", "조회 범위: 워크스페이스 이름, shared, all 또는 쉼표로 연결한 범위")
+		}
+		if d.document {
+			cmd.Flags().StringVar(&from, "from", "", "경로와 이름을 해석할 기준 문서")
+		}
+		if d.name == "search" {
+			cmd.Flags().BoolVar(&content, "content", false, "검색 결과의 본문과 주변 문맥 포함")
+			cmd.Flags().IntVar(&limit, "limit", 10, "최대 결과 수")
+			cmd.Flags().BoolVar(&allTerms, "all-terms", false, "입력한 모든 검색어를 포함하는 결과")
+		}
+		cmd.RunE = func(c *cobra.Command, args []string) error {
+			var value any
+			var err error
+			if d.kind == "Guide" {
+				topic := "usage"
+				if len(args) > 0 {
+					topic = args[0]
+				}
+				if topic != "usage" && topic != "setup" && topic != "links" {
+					return fmt.Errorf("사용 안내 주제: usage, setup, links")
+				}
+				s, e := ctm.Guide(topic)
+				err = e
+				value = map[string]any{"content": s}
+			} else {
+				req := ctm.AppRequest{Kind: d.kind}
+				if d.query || d.kind == "Tokens" {
+					scope := ctm.DefaultScope()
+					if d.query {
+						raw, selected := scopeText, c.Flags().Changed("scope")
+						if !selected {
+							raw, selected = os.LookupEnv("CTM_SCOPE")
+						}
+						if selected {
+							scope, err = ctm.ParseScope(raw)
+							if err != nil {
+								return err
+							}
+						}
+					}
+					q := ctm.Query{Kind: d.kind, Limit: limit, Content: content, AllTerms: allTerms}
+					if d.document {
+						q.Target = args[0]
+						if c.Flags().Changed("from") {
+							q.From = &from
+						}
+					}
+					if d.kind == "Search" || d.kind == "Tokens" {
+						q.Text = args[0]
+					}
+					if d.kind == "Search" && (limit < 1 || limit > 1000) {
+						return fmt.Errorf("결과 수는 1부터 1000까지 지정하세요")
+					}
+					req = ctm.AppRequest{Kind: "Query", Query: q, Scope: scope}
+				}
+				value, err = ctm.Request(req)
+			}
+			if err != nil {
+				if structured {
+					_ = jsonPrint(out, map[string]any{"error": err.Error()})
+				}
+				return runtimeError{err}
+			}
+			if err = Print(out, d.kind, value, structured); err != nil {
+				return runtimeError{err}
+			}
+			return nil
+		}
+		root.AddCommand(cmd)
+	}
+	root.InitDefaultHelpCmd()
+	return root
+}
+func HelpPages() []ctm.HelpPage {
+	r := NewCommand(io.Discard, io.Discard)
+	pages := []ctm.HelpPage{}
+	all := append([]*cobra.Command{r}, r.Commands()...)
+	for _, c := range all {
+		if c.Hidden || c.Name() == "help" {
+			continue
+		}
+		c.InitDefaultHelpFlag()
+		var b bytes.Buffer
+		c.SetOut(&b)
+		_ = c.Help()
+		pages = append(pages, ctm.HelpPage{Command: c.CommandPath(), Content: b.String()})
+	}
+	return pages
+}
+func Run(ctx context.Context, args []string, out, stderr io.Writer) int {
+	r := NewCommand(out, stderr)
+	if len(args) > 0 && strings.HasPrefix(args[0], "-") {
+		name, _, _ := strings.Cut(args[0], "=")
+		if name != "-h" && name != "--help" && name != "-V" && name != "--version" {
+			fmt.Fprintf(stderr, "알 수 없는 옵션: %s\nUsage:\n%s", args[0], r.UsageString())
+			return 2
+		}
+	}
+	r.SetArgs(args)
+	e := r.ExecuteContext(ctx)
+	if e == nil {
+		return 0
+	}
+	var re runtimeError
+	if errors.As(e, &re) {
+		fmt.Fprintln(stderr, e)
+		return 1
+	}
+	fmt.Fprintln(stderr, e)
+	fmt.Fprintln(stderr, "Usage:")
+	fmt.Fprint(stderr, strings.TrimRight(r.UsageString(), "\n")+"\n")
+	return 2
+}

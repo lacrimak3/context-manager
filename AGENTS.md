@@ -1,6 +1,6 @@
 # Development instructions
 
-This workspace develops the Rust `ctm` CLI. Use `workspace` for the unit of working context and follow [GLOSSARY.md](GLOSSARY.md).
+This workspace develops the Go `ctm` CLI. Use `workspace` for the unit of working context and follow [GLOSSARY.md](GLOSSARY.md).
 
 ## User-facing documentation
 
@@ -24,8 +24,8 @@ Usage guides assume ctm is installed and ready to run. Start workspace onboardin
 
 ## Implementation
 
-- Implement the CLI in Rust and use DuckDB 2.0 or later.
-- Ship one executable with embedded system documents and statically linked DuckDB. Keep generated databases, indexes, user memory, and caches outside the executable. Separately loaded libraries, extensions, and model files require an explicit packaging decision; retain their automatic provisioning unless requested otherwise. Keep the approved setup wording unchanged when changing packaging.
+- Implement the CLI in Go and use DuckDB 2.0 or later.
+- Ship one ctm executable with embedded system documents and web assets. Use libraries' normal installation and linking methods; native libraries and models may remain separate files. Keep generated databases, indexes, user memory, and caches outside the executable. Prepare ctm-owned support files automatically. Keep the approved setup wording unchanged when changing packaging.
 - Keep Markdown files and explicit settings as the source of truth. Derived query information must be rebuildable.
 - Start the program only with the explicit ctm web command. Declare home, host, and port on web only. Keep the model, index, and web server in that process; ordinary argv commands reuse it through the shared API. Missing a subcommand is a usage error. Help is explicit, and there is no stdin command loop. Installation copies the executable without registering or starting a service. Keep parsing, transport, and memory operations separate.
 - The CLI queries and interprets memory. Agents perform workspace memory creation and editing by following `ctm setup` instructions.
