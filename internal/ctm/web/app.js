@@ -3,6 +3,7 @@ const $ = id => document.getElementById(id);
 const SVG_NS = "http://www.w3.org/2000/svg";
 const ICONS = {
   plus: ["M12 5v14", "M5 12h14"],
+  more: ["M5 12h.01", "M12 12h.01", "M19 12h.01"],
   book: ["M4 3h6a3 3 0 0 1 3 3v15a4 4 0 0 0-4-2H4z", "M13 6a3 3 0 0 1 3-3h5v16h-4a4 4 0 0 0-4 2"],
   edit: ["m16 3 5 5-12 12-6 1 1-6z", "m14 5 5 5"],
   search: ["m21 21-4.35-4.35", "M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0"],
@@ -39,6 +40,10 @@ let listEpoch = 0, readEpoch = 0, searchEpoch = 0, helpEpoch = 0;
 let editing = false, saving = false, browserScroll = 0;
 let searchTimer, statusTimer, searchReturnFocus, helpCatalog;
 let lastUrl = location.href;
+let newKind = "document", newParent = "", creating = false, deleting = false, deleteTarget = null, deleteFocus = null;
+let deletedMode = false, historyEntries = [], historyCursor = null;
+let historyEpoch = 0, historyDetailEpoch = 0, historySource = false, historyExists = true;
+let historySelected = null, historyPage = null, historyDoc = null, restoring = false, restoreDraft = null, restoreFocus = null;
 const titles = {shared: "공용", workspaces: "워크스페이스"};
 
 function message(label) {
@@ -55,7 +60,7 @@ async function api(operation, params = {}, body = null) {
   });
   if (!(response.headers.get("content-type") || "").includes("application/json")) throw new Error("응답 오류");
   const result = await response.json();
-  if (!response.ok) throw new Error(result.error?.message || "요청 실패");
+  if (!response.ok) { const error = new Error(result.error?.message || "요청 실패"); error.code = result.error?.code; throw error; }
   return result;
 }
 function pathParent(path) { return path.split("/").slice(0, -1).join("/"); }
@@ -78,6 +83,7 @@ function empty(element, label) {
   node.className = "empty-state"; node.textContent = label; element.replaceChildren(node);
 }
 function showView(id) {
+  closeMenus();
   for (const view of document.querySelectorAll("main > .view")) view.hidden = view.id !== id;
   window.scrollTo(0, 0);
 }
@@ -126,7 +132,7 @@ function entryRow(item, search = false) {
     if (item.snippet) { const excerpt = document.createElement("span"); excerpt.className = "item-excerpt"; excerpt.textContent = item.snippet; main.append(excerpt); }
   }
   button.append(main);
-  if (!search && !folder) { const size = document.createElement("span"); size.className = "item-trailing"; size.textContent = formatSize(item.size_bytes); button.append(size); }
+  if (!search && !folder) { const size = document.createElement("span"); size.className = "item-trailing"; size.textContent = item.deleted ? "삭제됨" : formatSize(item.size_bytes); button.append(size); }
   if (folder) button.append(icon("chevron-right"));
   button.addEventListener("click", () => (folder ? navigate(item.path) : openFile(item.path)).catch(report));
   wrapper.append(button); return wrapper;
@@ -140,6 +146,7 @@ function breadcrumbs() {
     separator.className = "crumb-separator"; separator.append(icon("chevron-right"));
     nav.append(separator, actionButton(displayName(target), () => navigate(target)));
   }
+  updateActions();
   $("up").disabled = !directory; $("folder-title").textContent = displayName(directory);
   requestAnimationFrame(() => { nav.scrollLeft = nav.scrollWidth; });
 }
@@ -147,26 +154,32 @@ async function loadList(append = false) {
   const epoch = ++listEpoch, path = directory;
   $("entries").setAttribute("aria-busy", "true");
   try {
-    const result = await api("list", {path, limit: 40, cursor: append ? cursor : null});
+    const result = await api(deletedMode ? "history-deleted" : "list", {path, limit: 40, cursor: append ? cursor : null});
     if (epoch !== listEpoch || directory !== path) return;
     if (!append) { $("entries").replaceChildren(); listCount = 0; }
     result.items.forEach(item => $("entries").append(entryRow(item)));
     listCount += result.items.length; cursor = result.next_cursor;
     $("list-count").textContent = listCount + (cursor !== null ? "+" : "") + "개";
     $("more").hidden = cursor === null;
-    if (!listCount) empty($("entries"), "문서 없음");
+    if (!listCount) empty($("entries"), deletedMode ? "삭제된 문서 이력 없음" : "문서 없음");
+    updateActions();
+    $("folder-title").textContent = displayName(directory) + (deletedMode ? " · 삭제된 문서" : "");
   } finally { if (epoch === listEpoch) $("entries").setAttribute("aria-busy", "false"); }
 }
 async function navigate(path, {fromPop = false, restoreScroll = false} = {}) {
   if (!(await allowLeave())) return;
-  ++readEpoch; ++helpEpoch; directory = path; cursor = null;
+  ++readEpoch; ++helpEpoch; ++historyEpoch; ++historyDetailEpoch; directory = path; cursor = null;
+  if (!path) deletedMode = false;
+  $("browser-error").textContent = "";
   closeSearch(false); showView("browser-view"); breadcrumbs();
   if (!fromPop) memoryAddress();
   await loadList();
   if (restoreScroll) requestAnimationFrame(() => window.scrollTo(0, browserScroll));
 }
 function renderDocument(result) {
-  file = result; editing = false;
+  file = result; editing = false; updateActions(); ++historyEpoch; ++historyDetailEpoch;
+  historyEntries = []; historyCursor = null; $("history-list").replaceChildren(); $("history-detail").hidden = true;
+  for (const name of ["content", "raw", "links"]) $(name + "-tab").disabled = Boolean(file.deleted);
   $("file-name").textContent = pathName(file.path); $("file-path").textContent = file.path;
   $("content").replaceChildren();
   if (file.metadata && Object.keys(file.metadata).length) {
@@ -184,28 +197,173 @@ function renderDocument(result) {
 async function openFile(path, anchor = null, {fromPop = false} = {}) {
   if (!(await allowLeave())) return;
   const epoch = ++readEpoch; ++helpEpoch;
-  const result = await api("read", {path});
+  let result;
+  try { result = await api("read", {path}); }
+  catch (error) {
+    if (error.code !== "not_found") throw error;
+    const page = await api("history", {path, limit: 1});
+    if (!page.items.length) throw error;
+    result = {path, content: "", metadata: {}, links: [], backlinks: [], content_html: "", deleted: true};
+  }
   if (epoch !== readEpoch) return;
   if (!$("browser-view").hidden) browserScroll = window.scrollY;
   const parent = pathParent(result.path);
   if (directory !== parent) { directory = parent; breadcrumbs(); loadList().catch(report); }
   closeSearch(false); renderDocument(result); showView("file-view");
   if (!fromPop) memoryAddress(file.path, anchor);
+  if (result.deleted) { showTab("history"); await loadHistory(); }
   if (anchor) requestAnimationFrame(() => document.getElementById(anchor)?.scrollIntoView({block: "start"}));
 }
 function showTab(value) {
   tab = value;
-  for (const name of ["content", "raw", "links"]) {
+  for (const name of ["content", "raw", "links", "history"]) {
     const button = $(name + "-tab"), selected = value === name;
     button.classList.toggle("selected", selected); button.setAttribute("aria-selected", String(selected)); button.tabIndex = selected ? 0 : -1;
   }
   $("content").hidden = value !== "content"; $("raw-content").hidden = value !== "raw"; $("relations").hidden = value !== "links";
-  $("raw-actions").hidden = value !== "raw";
+  $("history-content").hidden = value !== "history";
+  $("raw-actions").hidden = value !== "raw" || Boolean(file?.deleted);
   $("raw-text").hidden = editing; $("editor").hidden = !editing; $("edit").hidden = editing;
   $("cancel-edit").hidden = !editing; $("save").hidden = !editing;
   $("draft-state").textContent = dirty() ? "수정 중" : "";
 }
-async function selectTab(value) { if (editing && !(await allowLeave())) return; showTab(value); }
+async function selectTab(value) { if (editing && !(await allowLeave())) return; showTab(value); if (value === "history") await loadHistory(); }
+function historyDate(item) {
+  return new Date(item.recorded_at * 1000).toLocaleString("ko-KR");
+}
+function historyChange(item) { return {A: "추가", M: "수정", D: "삭제"}[item.change] || "변경"; }
+function historyLabel(item) { return historyDate(item) + " · " + historyChange(item); }
+function historyView(source) {
+  historySource = source;
+  $("history-diff-view").checked = !source; $("history-source-view").checked = source;
+  $("history-diff").hidden = source; $("history-source").hidden = !source;
+  $("history-compare").hidden = source;
+  $("history-absent").hidden = !source || historyExists;
+}
+function historyOverview(focus = true) {
+  ++historyDetailEpoch;
+  $("history-detail").hidden = true; $("history-overview").hidden = false;
+  if (focus) {
+    const row = [...$("history-list").children].find(node => node.dataset.revision === historySelected);
+    row?.focus();
+  }
+}
+async function loadHistory(append = false) {
+  if (!file) return;
+  const epoch = ++historyEpoch, path = file.path;
+  if (!append) { ++historyDetailEpoch; historySelected = null; historyPage = null; historyOverview(false); }
+  $("history-error").textContent = ""; $("history-retry").hidden = true;
+  $("history-list").setAttribute("aria-busy", "true");
+  try {
+    const result = await api("history", {path, limit: 20, cursor: append ? historyCursor : null});
+    if (epoch !== historyEpoch || file?.path !== path) return;
+    if (!append) { historyEntries = []; $("history-list").replaceChildren(); historyPage = result; }
+    const previousCount = historyEntries.length;
+    historyEntries.push(...result.items); historyCursor = result.next_cursor;
+    const states = [];
+    if (result.deleted) states.push("삭제된 문서");
+    if (result.pending) states.push("아직 기록되지 않은 변경이 있어요.");
+    if (result.status.last_error) states.push("자동 기록을 남기지 못했어요. 다음 기록 때 다시 시도해요.");
+    $("history-state").textContent = states.join(" ");
+    for (const [index, item] of result.items.entries()) {
+      const row = actionButton("", () => selectHistory(item.revision), "history-row");
+      const main = document.createElement("span"); main.className = "history-main";
+      const date = document.createElement("strong"); date.textContent = historyDate(item);
+      const detail = document.createElement("small"); detail.textContent = historyChange(item) + (previousCount + index === 0 ? " · 가장 최근 기록" : "");
+      main.append(date, detail); row.append(main, icon("chevron-right"));
+      row.dataset.revision = item.revision; row.setAttribute("aria-label", historyLabel(item) + " 기록 보기");
+      $("history-list").append(row);
+    }
+    $("history-more").hidden = historyCursor === null;
+    if (!historyEntries.length) empty($("history-list"), "기록 없음");
+  } catch (error) {
+    if (epoch === historyEpoch) { $("history-error").textContent = "이력을 불러오지 못했어요. 다시 불러와 주세요."; $("history-retry").hidden = false; }
+  } finally { if (epoch === historyEpoch) $("history-list").setAttribute("aria-busy", "false"); }
+}
+async function selectHistory(revision) {
+  historySelected = revision; historyDoc = null;
+  const item = historyEntries.find(entry => entry.revision === revision);
+  if (!item) return;
+  $("history-overview").hidden = true; $("history-detail").hidden = false;
+  $("history-title").textContent = historyDate(item);
+  $("history-meta").textContent = historyChange(item) + " · 버전 " + revision.slice(0, 10);
+  $("history-before").replaceChildren(new Option("직전 기록", ""));
+  for (const entry of historyEntries) if (entry.revision !== revision) $("history-before").add(new Option(historyLabel(entry), entry.revision));
+  $("history-compare").open = false;
+  historyView(false);
+  for (const row of $("history-list").children) {
+    const selected = row.dataset.revision === revision;
+    row.classList.toggle("selected", selected);
+    if (selected) row.setAttribute("aria-current", "true"); else row.removeAttribute("aria-current");
+  }
+  $("history-title").focus();
+  await loadHistoryDetail();
+}
+async function loadHistoryDetail() {
+  if (!file || !historySelected) return;
+  const epoch = ++historyDetailEpoch, path = file.path, after = historySelected, before = $("history-before").value;
+  $("history-detail").setAttribute("aria-busy", "true");
+  $("history-restore").disabled = true;
+  $("history-error").textContent = ""; historyExists = true; historyDoc = null;
+  $("history-source").textContent = ""; $("history-diff").replaceChildren(); $("history-absent").hidden = true;
+  try {
+    const [doc, difference] = await Promise.all([api("history-show", {path, revision: after}), api("history-diff", {path, before, after})]);
+    if (epoch !== historyDetailEpoch || file?.path !== path) return;
+    historyDoc = doc; historyExists = doc.exists; $("history-source").textContent = doc.content;
+    const lines = difference.diff.split("\n").filter(line => !/^(diff --git |index |--- |\+\+\+ |new file mode |deleted file mode |old mode |new mode )/.test(line));
+    if (!difference.diff) $("history-diff").textContent = "변경 내용이 없어요.";
+    else for (const line of lines) {
+      const span = document.createElement("span"); span.textContent = line;
+      span.className = "diff-line " + (line.startsWith("@@") ? "diff-header" : line.startsWith("+") ? "diff-added" : line.startsWith("-") ? "diff-removed" : "");
+      $("history-diff").append(span);
+    }
+    $("history-restore").disabled = !doc.exists;
+    historyView(historySource);
+  } catch (error) {
+    if (epoch === historyDetailEpoch) { $("history-error").textContent = "기록을 불러오지 못했어요. 기록 목록에서 다시 선택해 주세요."; }
+  } finally { if (epoch === historyDetailEpoch) $("history-detail").setAttribute("aria-busy", "false"); }
+}
+function closeRestore() {
+  if (restoring) return;
+  $("restore-dialog").close();
+  restoreDraft = null;
+  restoreFocus?.focus();
+}
+function confirmRestore() {
+  if (!file || !historyDoc?.exists || !historyPage) return;
+  const item = historyEntries.find(entry => entry.revision === historySelected);
+  restoreDraft = {path: file.path, revision: historySelected};
+  restoreFocus = document.activeElement;
+  $("restore-file").textContent = file.path;
+  $("restore-date").textContent = historyDate(item) + " 기록";
+  $("restore-description").textContent = historyPage.deleted ? "같은 경로에 문서를 다시 만들어요." : "파일 내용을 이 기록으로 바꿔요. 현재 내용은 이력에 먼저 남겨요.";
+  $("restore-error").textContent = ""; $("restore-confirm").hidden = false; $("restore-confirm").disabled = false;
+  $("restore-dialog").showModal(); $("restore-cancel").focus();
+}
+async function restoreHistory(event) {
+  event.preventDefault();
+  if (restoring || !restoreDraft) return;
+  restoring = true;
+  $("restore-confirm").disabled = true; $("restore-cancel").disabled = true;
+  $("restore-confirm").textContent = "복원 중"; $("restore-form").setAttribute("aria-busy", "true"); $("restore-error").textContent = "";
+  try {
+    const result = await api("history-restore", {}, restoreDraft);
+    const path = restoreDraft.path;
+    restoring = false; closeRestore();
+    if (result.warning) {
+      await loadHistory(); $("history-error").textContent = result.warning;
+    } else {
+      deletedMode = false;
+      await openFile(path, null, {fromPop: true}); $("content-tab").focus();
+      message("복원했어요.");
+    }
+  } catch (error) {
+    $("restore-error").textContent = error.message;
+  } finally {
+    restoring = false; $("restore-confirm").disabled = false; $("restore-cancel").disabled = false;
+    $("restore-confirm").textContent = "복원하기"; $("restore-form").setAttribute("aria-busy", "false");
+  }
+}
 function startEdit() {
   if (!file) return;
   editing = true; $("editor").value = file.content; showTab("raw"); $("editor").focus();
@@ -297,24 +455,104 @@ async function runSearch(append = false) {
     if (!searchCount) empty($("search-results"), "검색 결과 없음");
   } finally { if (epoch === searchEpoch) $("search-results").setAttribute("aria-busy", "false"); }
 }
-async function newDocument() {
-  if (!(await allowLeave())) return;
-  const parent = directory === "shared" || directory.startsWith("shared/") || /^workspaces\/[^/]+/.test(directory) ? directory : "shared";
-  $("new-path").value = parent + "/새 문서.md"; $("new-error").textContent = ""; $("new-dialog").showModal();
-  $("new-path").focus(); $("new-path").setSelectionRange(parent.length + 1, $("new-path").value.length - 3);
+function canCreateDocument(path) { return path === "shared" || path.startsWith("shared/") || /^workspaces\/[^/]+/.test(path); }
+function mutableFolder(path) { return path.startsWith("shared/") || /^workspaces\/[^/]+/.test(path); }
+function updateActions() {
+  $("browser-more").disabled = !directory;
+  $("new-document").disabled = deletedMode || !canCreateDocument(directory);
+  $("new-folder").disabled = deletedMode || !directory;
+  $("delete-folder").disabled = deletedMode || !mutableFolder(directory);
+  $("deleted-toggle").textContent = deletedMode ? "현재 문서 보기" : "삭제된 문서 보기";
+  $("file-more").disabled = !file || Boolean(file.deleted);
 }
-async function createDocument(event) {
+function closeMenus(focus = false) {
+  for (const name of ["browser", "file"]) {
+    if (focus && !$(name + "-menu").hidden) $(name + "-more").focus();
+    $(name + "-menu").hidden = true; $(name + "-more").setAttribute("aria-expanded", "false");
+  }
+}
+function toggleMenu(name) {
+  const menu = $(name + "-menu"), open = menu.hidden;
+  closeMenus(); closeThemeMenu();
+  if (!open) return;
+  updateActions(); menu.hidden = false; $(name + "-more").setAttribute("aria-expanded", "true");
+  menu.querySelector('[role="menuitem"]:not(:disabled)')?.focus();
+}
+function menuKeys(event) {
+  const name = ["browser", "file"].find(name => !$(name + "-menu").hidden);
+  if (!name) return false;
+  const items = [...$(name + "-menu").querySelectorAll('[role="menuitem"]:not(:disabled)')];
+  if (event.key === "Escape" || event.key === "Tab") {
+    closeMenus(true); if (event.key === "Escape") event.preventDefault(); return event.key === "Escape";
+  }
+  if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return false;
   event.preventDefault();
-  let path = $("new-path").value.trim();
-  if (!path || path.endsWith("/")) { $("new-error").textContent = "이름 필요"; return; }
-  if (!/\.(md|markdown)$/.test(path)) path += ".md";
-  $("new-submit").disabled = true;
+  const current = items.indexOf(document.activeElement);
+  const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : (current + (event.key === "ArrowDown" ? 1 : items.length - 1)) % items.length;
+  items[next]?.focus(); return true;
+}
+async function newEntry(kind) {
+  closeMenus();
+  if (!directory || deletedMode || kind === "document" && !canCreateDocument(directory)) return;
+  if (!(await allowLeave())) return;
+  newKind = kind; newParent = directory;
+  const folder = kind === "directory";
+  $("new-title").textContent = folder ? "새 폴더" : "새 문서";
+  $("new-label").textContent = folder ? "폴더 이름" : "문서 이름";
+  $("new-parent").textContent = newParent;
+  $("new-path").value = folder ? (directory === "workspaces" ? "새-워크스페이스" : "새 폴더") : "새 문서.md";
+  $("new-error").textContent = ""; $("new-dialog").showModal(); $("new-path").focus();
+  $("new-path").setSelectionRange(0, $("new-path").value.length - (folder ? 0 : 3));
+}
+async function createEntry(event) {
+  event.preventDefault();
+  if (creating) return;
+  let name = $("new-path").value.trim();
+  if (!name || /[\/\\]/.test(name) || name.startsWith(".")) { $("new-error").textContent = "이름만 입력해 주세요."; return; }
+  if (newKind === "document" && !/\.(md|markdown)$/.test(name)) name += ".md";
+  const path = newParent + "/" + name;
+  creating = true; $("new-submit").disabled = true; $("new-cancel").disabled = true; $("new-form").setAttribute("aria-busy", "true");
   try {
-    const result = await api("write", {}, {path, content: "", create: true});
-    $("new-dialog").close(); directory = pathParent(result.path); breadcrumbs(); loadList().catch(report);
-    renderDocument(result); showView("file-view"); memoryAddress(result.path); startEdit();
+    const result = await api(newKind === "directory" ? "mkdir" : "write", {}, newKind === "directory" ? {path} : {path, content: "", create: true});
+    $("new-dialog").close(); deletedMode = false;
+    if (newKind === "directory") {
+      await navigate(result.path); $("browser-more").focus(); message("폴더를 만들었어요.");
+      if (result.warning) $("browser-error").textContent = result.warning;
+    } else {
+      directory = pathParent(result.path); breadcrumbs(); loadList().catch(report);
+      renderDocument(result); showView("file-view"); memoryAddress(result.path); startEdit();
+    }
   } catch (error) { $("new-error").textContent = error.message; }
-  finally { $("new-submit").disabled = false; }
+  finally { creating = false; $("new-submit").disabled = false; $("new-cancel").disabled = false; $("new-form").setAttribute("aria-busy", "false"); }
+}
+async function confirmDelete(path, kind) {
+  closeMenus();
+  if (!path || kind === "directory" && !mutableFolder(path)) return;
+  if (!(await allowLeave())) return;
+  deleteTarget = {path, kind}; deleteFocus = kind === "directory" ? $("browser-more") : $("file-more");
+  $("delete-title").textContent = kind === "directory" ? "이 폴더를 삭제할까요?" : "이 문서를 삭제할까요?";
+  $("delete-path").textContent = path;
+  $("delete-description").textContent = kind === "directory" ? "폴더와 안의 모든 항목을 삭제해요. 문서는 이력에서 복원할 수 있어요." : "삭제 전 내용은 이력에 남아요.";
+  $("delete-error").textContent = ""; $("delete-dialog").showModal(); $("delete-cancel").focus();
+}
+function closeDelete() {
+  if (deleting) return;
+  $("delete-dialog").close(); deleteTarget = null; deleteFocus?.focus();
+}
+async function deleteEntry(event) {
+  event.preventDefault();
+  if (deleting || !deleteTarget) return;
+  const target = deleteTarget;
+  deleting = true; $("delete-confirm").disabled = true; $("delete-cancel").disabled = true;
+  $("delete-confirm").textContent = "삭제 중"; $("delete-form").setAttribute("aria-busy", "true"); $("delete-error").textContent = "";
+  try {
+    const result = await api("delete", {}, {path: target.path});
+    deleting = false; closeDelete(); deletedMode = false;
+    await navigate(pathParent(target.path)); $("browser-more").focus();
+    if (result.warning) $("browser-error").textContent = result.warning;
+    else message(target.kind === "directory" ? "폴더를 삭제했어요." : "문서를 삭제했어요.");
+  } catch (error) { $("delete-error").textContent = error.message; }
+  finally { deleting = false; $("delete-confirm").disabled = false; $("delete-cancel").disabled = false; $("delete-confirm").textContent = "삭제하기"; $("delete-form").setAttribute("aria-busy", "false"); }
 }
 function closeThemeMenu() { $("theme-menu").hidden = true; $("theme-toggle").setAttribute("aria-expanded", "false"); }
 function setTheme(value) {
@@ -333,30 +571,53 @@ async function restoreFromUrl() {
   if (view === "guide") return openGuide(url.searchParams.get("topic") || "usage", {fromPop: true});
   if (view === "command") return openCommand(url.searchParams.get("command") || "ctm", {fromPop: true});
   const path = url.searchParams.get("file");
-  await navigate(url.searchParams.get("path") || (path ? pathParent(path) : ""), {fromPop: true});
+  const parent = url.searchParams.get("path") || (path ? pathParent(path) : "");
+  try { await navigate(parent, {fromPop: true}); }
+  catch (error) {
+    if (!path || error.code !== "not_found") throw error;
+    deletedMode = true; await navigate(parent, {fromPop: true});
+  }
   if (path) await openFile(path, url.searchParams.get("anchor"), {fromPop: true});
   lastUrl = location.href;
 }
 function bind(id, action) { $(id).addEventListener("click", () => Promise.resolve().then(action).catch(report)); }
 bind("up", () => navigate(pathParent(directory)));
-bind("more", () => loadList(true)); bind("new-document", newDocument);
+bind("more", () => loadList(true)); bind("new-document", () => newEntry("document")); bind("new-folder", () => newEntry("directory"));
+bind("browser-more", () => toggleMenu("browser")); bind("file-more", () => toggleMenu("file"));
+bind("deleted-toggle", async () => { closeMenus(); deletedMode = !deletedMode; await loadList(); $("browser-more").focus(); });
+bind("delete-folder", () => confirmDelete(directory, "directory")); bind("delete-document", () => confirmDelete(file?.path, "file"));
+bind("delete-cancel", closeDelete);
+$("delete-form").addEventListener("submit", event => deleteEntry(event).catch(report));
+$("delete-dialog").addEventListener("cancel", event => { event.preventDefault(); if (!deleting) closeDelete(); });
+$("new-dialog").addEventListener("cancel", event => { if (creating) event.preventDefault(); });
+bind("history-tab", () => selectTab("history")); bind("history-more", () => loadHistory(true));
+bind("history-back", () => historyOverview()); bind("history-retry", () => loadHistory()); bind("history-restore", confirmRestore);
+bind("restore-cancel", closeRestore);
+$("restore-form").addEventListener("submit", event => restoreHistory(event).catch(report));
+$("restore-dialog").addEventListener("cancel", event => { event.preventDefault(); if (!restoring) closeRestore(); });
+$("history-diff-view").addEventListener("change", () => historyView(false)); $("history-source-view").addEventListener("change", () => historyView(true));
+$("history-before").addEventListener("change", () => loadHistoryDetail().catch(report));
 bind("back-file", () => navigate(directory, {restoreScroll: true}));
 bind("content-tab", () => selectTab("content")); bind("raw-tab", () => selectTab("raw")); bind("links-tab", () => selectTab("links"));
 bind("edit", startEdit); bind("save", save); bind("cancel-edit", async () => { if (await allowLeave()) showTab("raw"); });
 bind("search-open", openSearch); bind("search-close", () => closeSearch()); bind("search-backdrop", () => closeSearch()); bind("search-more", () => runSearch(true));
 bind("help-open", () => openHelp()); bind("help-back", leaveHelp); bind("guide-back", () => openHelp({replace: true}));
-bind("new-cancel", () => $("new-dialog").close());
+bind("new-cancel", () => { if (!creating) { $("new-dialog").close(); $("browser-more").focus(); } });
 bind("refresh", async () => {
   if (!(await allowLeave())) return;
   if (!$("guide-view").hidden || !$("help-view").hidden) return restoreFromUrl();
   await api("refresh", {}, {});
-  if (!$("file-view").hidden && file) await openFile(file.path, null, {fromPop: true});
+  if (!$("file-view").hidden && file) {
+    const previousTab = tab;
+    await openFile(file.path, null, {fromPop: true});
+    if (previousTab === "history" && !file.deleted) await selectTab("history");
+  }
   else await loadList();
 });
 bind("theme-toggle", () => { $("theme-menu").hidden = !$("theme-menu").hidden; $("theme-toggle").setAttribute("aria-expanded", String(!$("theme-menu").hidden)); });
 for (const button of document.querySelectorAll("[data-theme-choice]")) button.addEventListener("click", () => setTheme(button.dataset.themeChoice));
 $("home").addEventListener("click", event => { if (event.ctrlKey || event.metaKey) return; event.preventDefault(); navigate("").catch(report); });
-$("new-form").addEventListener("submit", createDocument);
+$("new-form").addEventListener("submit", createEntry);
 $("editor").addEventListener("input", () => { $("draft-state").textContent = dirty() ? "수정 중" : ""; });
 $("search-form").addEventListener("submit", event => { event.preventDefault(); clearTimeout(searchTimer); runSearch().catch(report); });
 $("query").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => runSearch().catch(report), 220); });
@@ -375,11 +636,12 @@ $("content").addEventListener("click", event => {
     }).catch(report);
   }
 });
-document.addEventListener("pointerdown", event => { if (!$("theme-menu").hidden && !$("theme-menu").contains(event.target) && !$("theme-toggle").contains(event.target)) closeThemeMenu(); });
+document.addEventListener("pointerdown", event => { if (!event.target.closest(".actions-menu")) closeMenus(); if (!$("theme-menu").hidden && !$("theme-menu").contains(event.target) && !$("theme-toggle").contains(event.target)) closeThemeMenu(); });
 document.addEventListener("keydown", event => {
   const key = event.key, input = ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName);
   if ((event.ctrlKey || event.metaKey) && key.toLowerCase() === "s" && editing) { event.preventDefault(); save().catch(report); return; }
-  if ($("new-dialog").open || $("discard-dialog").open) return;
+  if ($("new-dialog").open || $("discard-dialog").open || $("restore-dialog").open || $("delete-dialog").open) return;
+  if (menuKeys(event)) return;
   if ((event.ctrlKey || event.metaKey) && key.toLowerCase() === "k") { event.preventDefault(); openSearch(); return; }
   if (key === "Escape") {
     if (!$("search-panel").hidden) { closeSearch(); event.preventDefault(); }
@@ -404,8 +666,8 @@ document.addEventListener("keydown", event => {
     else if (directory) $("up").click();
   }
   if (document.activeElement?.closest("#file-tabs") && ["ArrowLeft", "ArrowRight"].includes(key)) {
-    event.preventDefault(); const names = ["content", "raw", "links"], index = names.indexOf(tab);
-    const next = names[(index + (key === "ArrowRight" ? 1 : 2)) % 3];
+    event.preventDefault(); const names = ["content", "raw", "history", "links"].filter(name => !$(name + "-tab").disabled), index = names.indexOf(tab);
+    const next = names[(index + (key === "ArrowRight" ? 1 : names.length - 1)) % names.length];
     $(next + "-tab").click(); $(next + "-tab").focus();
   }
   if (!input && !$("browser-view").hidden && ["ArrowDown", "ArrowUp"].includes(key)) {

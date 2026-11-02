@@ -55,6 +55,8 @@ func (w *WebApplication) command(body []byte) (any, error) {
 		return nil, e
 	}
 	switch r.Kind {
+	case "History":
+		return w.Memory.History(r.History)
 	case "Query":
 		return w.Memory.Execute(r.Query, r.Scope)
 	case "Refresh":
@@ -111,7 +113,7 @@ func (w *WebApplication) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 		errorReply(out, 404, "not_found", "대상 없음")
 		return
 	}
-	if r.Method != "GET" && !(r.Method == "POST" && (op == "write" || op == "refresh")) {
+	if r.Method != "GET" && !(r.Method == "POST" && (op == "write" || op == "mkdir" || op == "delete" || op == "refresh" || op == "history-restore")) {
 		errorReply(out, 405, "method_not_allowed", "지원하지 않는 요청")
 		return
 	}
@@ -145,6 +147,8 @@ func (w *WebApplication) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 func (w *WebApplication) fail(out http.ResponseWriter, op string, e error) {
 	status, code, label := 400, "request_failed", "요청 실패"
 	switch {
+	case errors.Is(e, ErrProtectedPath):
+		status, code, label = 403, "protected_path", "이 위치에서는 생성하거나 삭제할 수 없어요."
 	case errors.Is(e, ErrInvalidPath):
 		code, label = "invalid_path", "경로 오류"
 	case errors.Is(e, ErrNotFound):
@@ -157,8 +161,20 @@ func (w *WebApplication) fail(out http.ResponseWriter, op string, e error) {
 		status, code, label = 404, "not_found", "문서 없음"
 	case op == "write":
 		code, label = "write_failed", "저장 실패"
+	case op == "mkdir":
+		code, label = "mkdir_failed", "폴더를 만들지 못했어요. 이름과 위치를 확인해 주세요."
+	case op == "delete":
+		code, label = "delete_failed", "삭제하지 못했어요. 잠시 후 다시 시도해 주세요."
 	case op == "search":
 		code, label = "search_failed", "검색 실패"
+	}
+	if op == "history-restore" {
+		switch {
+		case errors.Is(e, ErrNotFound):
+			label = "기록을 찾을 수 없어요. 이력을 새로고침해 주세요."
+		default:
+			label = "복원하지 못했어요. 잠시 후 다시 시도해 주세요."
+		}
 	}
 	log.Printf("ctm web %s: %v", op, e)
 	errorReply(out, status, code, label)
@@ -177,6 +193,26 @@ func (w *WebApplication) api(r *http.Request, op string, body []byte) (any, erro
 		if op == "refresh" {
 			return w.Memory.Refresh()
 		}
+		if op == "history-restore" {
+			var request HistoryRequest
+			if e := json.Unmarshal(body, &request); e != nil {
+				return nil, e
+			}
+			request.Operation = "restore"
+			return w.Memory.History(request)
+		}
+		if op == "mkdir" || op == "delete" {
+			var request struct {
+				Path string `json:"path"`
+			}
+			if e := json.Unmarshal(body, &request); e != nil {
+				return nil, e
+			}
+			if op == "mkdir" {
+				return w.Memory.CreateDirectory(request.Path)
+			}
+			return w.Memory.DeleteEntry(request.Path)
+		}
 		var doc struct {
 			Path    string  `json:"path"`
 			Content string  `json:"content"`
@@ -189,6 +225,12 @@ func (w *WebApplication) api(r *http.Request, op string, body []byte) (any, erro
 		return w.Memory.WriteDocument(doc.Path, doc.Content, doc.Version, doc.Create)
 	}
 	switch op {
+	case "history", "history-show", "history-diff", "history-deleted":
+		operation := strings.TrimPrefix(op, "history-")
+		if op == "history" {
+			operation = "list"
+		}
+		return w.Memory.History(HistoryRequest{Operation: operation, Path: get("path"), Revision: get("revision"), Before: get("before"), After: get("after"), Limit: min(100, max(1, number("limit", 20))), Cursor: number("cursor", 0)})
 	case "list":
 		items, e := w.Memory.files.List(get("path"))
 		if e != nil {

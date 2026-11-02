@@ -14,9 +14,10 @@ import (
 )
 
 type AppRequest struct {
-	Kind  string
-	Query Query
-	Scope Scope
+	Kind    string
+	Query   Query
+	Scope   Scope
+	History HistoryRequest
 }
 type Endpoint struct {
 	URL      string `json:"url"`
@@ -36,6 +37,9 @@ func queryWire(q Query) any {
 	return q.Kind
 }
 func requestWire(r AppRequest) any {
+	if r.Kind == "History" {
+		return Object{"History": r.History}
+	}
 	if r.Kind == "Query" {
 		return Object{"Query": Object{"query": queryWire(r.Query), "scope": r.Scope}}
 	}
@@ -49,6 +53,13 @@ func decodeRequest(raw json.RawMessage) (AppRequest, error) {
 	var object map[string]json.RawMessage
 	if e := json.Unmarshal(raw, &object); e != nil {
 		return AppRequest{}, e
+	}
+	if data, ok := object["History"]; ok && len(object) == 1 {
+		var r HistoryRequest
+		if e := json.Unmarshal(data, &r); e != nil {
+			return AppRequest{}, e
+		}
+		return AppRequest{Kind: "History", History: r}, nil
 	}
 	var body struct {
 		Query json.RawMessage `json:"query"`

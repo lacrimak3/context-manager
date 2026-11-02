@@ -141,6 +141,9 @@ func FileVersion(s string) string {
 func (f *MemoryFiles) Write(name, content string, expected *string, create bool) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	return f.writeLocked(name, content, expected, create)
+}
+func (f *MemoryFiles) writeLocked(name, content string, expected *string, create bool) error {
 	p, e := f.document(name)
 	if e != nil {
 		return e
@@ -181,6 +184,33 @@ func (f *MemoryFiles) Write(name, content string, expected *string, create bool)
 		}
 		return ce
 	}
+	return atomicDocumentWrite(p, content, mode)
+}
+
+// replaceLocked applies an explicit restore to the path, including a file that
+// was edited or recreated since the history screen was opened.
+func (f *MemoryFiles) replaceLocked(name, content string) error {
+	p, e := f.document(name)
+	if e != nil {
+		return e
+	}
+	mode := os.FileMode(0644)
+	info, e := os.Stat(p)
+	if e != nil && !os.IsNotExist(e) {
+		return e
+	}
+	if e == nil {
+		if !info.Mode().IsRegular() {
+			return ErrInvalidPath
+		}
+		mode = info.Mode().Perm()
+	}
+	if e = os.MkdirAll(filepath.Dir(p), 0755); e != nil {
+		return e
+	}
+	return atomicDocumentWrite(p, content, mode)
+}
+func atomicDocumentWrite(p, content string, mode os.FileMode) error {
 	tmp, e := os.CreateTemp(filepath.Dir(p), ".ctm-save-")
 	if e != nil {
 		return e

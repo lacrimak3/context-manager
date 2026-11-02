@@ -35,10 +35,18 @@
         </div>
         <div class="collection-head">
           <div class="collection-heading"><h1 id="folder-title">기억</h1><span id="list-count" class="count"></span></div>
-          <div class="collection-actions">
-            <button id="new-document" class="primary-button" type="button"><span data-icon="plus"></span>새 문서</button>
+          <div class="collection-actions actions-menu">
+            <button id="browser-more" class="icon-button" type="button" aria-label="더보기" aria-haspopup="menu" aria-expanded="false" aria-controls="browser-menu" disabled><span data-icon="more"></span></button>
+            <div id="browser-menu" class="dropdown-menu" role="menu" aria-labelledby="browser-more" hidden>
+              <button id="new-document" type="button" role="menuitem">새 문서</button>
+              <button id="new-folder" type="button" role="menuitem">새 폴더</button>
+              <button id="deleted-toggle" type="button" role="menuitem">삭제된 문서 보기</button>
+              <hr role="separator">
+              <button id="delete-folder" class="danger-text" type="button" role="menuitem">이 폴더 삭제</button>
+            </div>
           </div>
         </div>
+        <p id="browser-error" class="inline-error" role="alert"></p>
         <div id="entries" class="entries" role="list" aria-label="문서 및 폴더"></div>
         <button id="more" class="load-more" type="button" hidden>더 보기<span data-icon="chevron-down"></span></button>
       </div>
@@ -48,11 +56,18 @@
         <div class="reader-bar">
           <button id="back-file" class="icon-button" type="button" aria-label="목록" title="목록"><span data-icon="arrow-left"></span></button>
           <div class="reader-title"><h1 id="file-name"></h1><p id="file-path"></p></div>
+          <div class="actions-menu">
+            <button id="file-more" class="icon-button" type="button" aria-label="더보기" aria-haspopup="menu" aria-expanded="false" aria-controls="file-menu" disabled><span data-icon="more"></span></button>
+            <div id="file-menu" class="dropdown-menu" role="menu" aria-labelledby="file-more" hidden>
+              <button id="delete-document" class="danger-text" type="button" role="menuitem">문서 삭제</button>
+            </div>
+          </div>
         </div>
         <div class="reader-subbar">
           <div id="file-tabs" class="tabs" role="tablist" aria-label="문서 보기">
             <button id="content-tab" class="selected" role="tab" aria-controls="content" aria-selected="true" type="button">내용</button>
             <button id="raw-tab" role="tab" aria-controls="raw-content" aria-selected="false" type="button">원문</button>
+            <button id="history-tab" role="tab" aria-controls="history-content" aria-selected="false" type="button">이력</button>
             <button id="links-tab" role="tab" aria-controls="relations" aria-selected="false" type="button">연결</button>
           </div>
           <div id="raw-actions" class="editor-actions" hidden>
@@ -66,6 +81,35 @@
         <article id="raw-content" class="file-content raw-file" role="tabpanel" aria-labelledby="raw-tab" hidden>
           <pre id="raw-text"></pre><textarea id="editor" class="source-editor" aria-label="원문 편집" spellcheck="false" hidden></textarea>
         </article>
+        <section id="history-content" role="tabpanel" aria-labelledby="history-tab" hidden>
+          <p id="history-error" class="inline-error" role="alert"></p>
+          <div id="history-overview">
+            <div class="history-heading"><h2>문서 이력</h2></div>
+            <p id="history-state" class="history-state" role="status"></p>
+            <button id="history-retry" class="text-button" type="button" hidden>다시 불러오기</button>
+            <div id="history-list" class="history-list" aria-label="기록 목록"></div>
+            <button id="history-more" class="load-more" type="button" hidden>이전 기록 더 보기</button>
+          </div>
+          <div id="history-detail" hidden>
+            <button id="history-back" class="text-button history-back" type="button"><span data-icon="arrow-left"></span>기록 목록</button>
+            <div class="history-heading"><h2 id="history-title" tabindex="-1"></h2><p id="history-meta"></p></div>
+            <fieldset class="segmented-control">
+              <legend class="sr-only">기록 보기</legend>
+              <label><input id="history-diff-view" type="radio" name="history-view" value="diff" checked><span>변경 내용</span></label>
+              <label><input id="history-source-view" type="radio" name="history-view" value="source"><span>기록 원문</span></label>
+            </fieldset>
+            <details id="history-compare" class="history-compare">
+              <summary>다른 기록과 비교</summary>
+              <label for="history-before">비교할 기록</label><select id="history-before"><option value="">직전 기록</option></select>
+            </details>
+            <p id="history-absent" class="history-state" hidden>문서 없음</p>
+            <pre id="history-diff" class="history-code" tabindex="0" aria-label="기록의 변경 내용"></pre>
+            <pre id="history-source" class="history-code" tabindex="0" aria-label="기록 원문" hidden></pre>
+            <div class="history-restore-actions">
+              <button id="history-restore" class="primary-button" type="button" disabled>이 버전으로 복원</button>
+            </div>
+          </div>
+        </section>
         <div id="relations" role="tabpanel" aria-labelledby="links-tab" hidden>
           <h2 class="system-group-title">연결 <span id="links-count" class="count"></span></h2><div id="links-list" class="system-list"></div>
           <h2 class="system-group-title">역링크 <span id="backlinks-count" class="count"></span></h2><div id="backlinks-list" class="system-list"></div>
@@ -95,10 +139,33 @@
       <button id="search-more" class="load-more" type="button" hidden>더 보기<span data-icon="chevron-down"></span></button>
     </div>
   </div>
+  <dialog id="restore-dialog" class="form-dialog" aria-labelledby="restore-title" aria-describedby="restore-description">
+    <form id="restore-form">
+      <h2 id="restore-title">이 버전으로 복원할까요?</h2>
+      <p id="restore-file" class="dialog-file"></p>
+      <p id="restore-date" class="dialog-date"></p>
+      <p id="restore-description"></p>
+      <p id="restore-error" class="inline-error" role="alert"></p>
+      <div class="dialog-actions">
+        <button id="restore-cancel" class="secondary-button" type="button">취소</button>
+        <button id="restore-confirm" class="primary-button" type="submit">복원하기</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="delete-dialog" class="form-dialog" aria-labelledby="delete-title" aria-describedby="delete-description">
+    <form id="delete-form">
+      <h2 id="delete-title"></h2>
+      <p id="delete-path" class="dialog-file"></p>
+      <p id="delete-description"></p>
+      <p id="delete-error" class="inline-error" role="alert"></p>
+      <div class="dialog-actions"><button id="delete-cancel" class="secondary-button" type="button">취소</button><button id="delete-confirm" class="primary-button danger-button" type="submit">삭제하기</button></div>
+    </form>
+  </dialog>
   <dialog id="new-dialog" class="form-dialog" aria-labelledby="new-title">
     <form id="new-form" novalidate>
       <h2 id="new-title">새 문서</h2>
-      <label for="new-path">경로</label><input id="new-path" name="path" autocomplete="off" spellcheck="false" required>
+      <p id="new-parent" class="dialog-date"></p>
+      <label id="new-label" for="new-path">문서 이름</label><input id="new-path" name="path" autocomplete="off" spellcheck="false" required>
       <span id="new-error" class="form-error" role="alert"></span>
       <div class="dialog-actions"><button id="new-cancel" class="quiet-button" type="button">취소</button><button id="new-submit" class="primary-button" type="submit">만들기</button></div>
     </form>

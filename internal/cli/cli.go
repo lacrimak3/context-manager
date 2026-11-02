@@ -9,7 +9,9 @@ import (
 	"io"
 	"net"
 	"os"
+	"strconv"
 	"strings"
+	"time"
 
 	"ctm/internal/ctm"
 	"github.com/spf13/cobra"
@@ -35,6 +37,56 @@ func Print(w io.Writer, kind string, v any, structured bool) error {
 		return e
 	case "Setup":
 		_, e := fmt.Fprintln(w, object(v)["instructions"])
+		return e
+	case "History":
+		for _, item := range object(v)["items"].([]any) {
+			x := object(item)
+			revision := text(x["revision"])
+			if len(revision) > 10 {
+				revision = revision[:10]
+			}
+			at, _ := strconv.ParseInt(fmt.Sprint(x["recorded_at"]), 10, 64)
+			if _, e := fmt.Fprintf(w, "%s  %s  %s\n", revision, time.Unix(at, 0).Local().Format("2006-01-02 15:04:05"), text(x["change"])); e != nil {
+				return e
+			}
+		}
+		if len(object(v)["items"].([]any)) == 0 {
+			if _, e := fmt.Fprintln(w, "기록된 이력 없음"); e != nil {
+				return e
+			}
+		}
+		if next := object(v)["next_cursor"]; next != nil {
+			if _, e := fmt.Fprintf(w, "다음 기록: --offset %v\n", next); e != nil {
+				return e
+			}
+		}
+		if object(v)["pending"] == true {
+			_, e := fmt.Fprintln(w, "아직 기록되지 않은 변경 있음")
+			return e
+		}
+		return nil
+	case "HistoryRestore":
+		label := "복원했습니다"
+		if object(v)["changed"] == false {
+			label = "이미 같은 내용입니다"
+		}
+		if _, e := fmt.Fprintf(w, "%s: %s\n", label, text(object(v)["path"])); e != nil {
+			return e
+		}
+		if warning := text(object(v)["warning"]); warning != "" {
+			_, e := fmt.Fprintln(w, warning)
+			return e
+		}
+		return nil
+	case "HistoryShow":
+		if object(v)["exists"] == false {
+			_, e := fmt.Fprintln(w, "이 시점에는 문서가 없습니다")
+			return e
+		}
+		_, e := fmt.Fprint(w, text(object(v)["content"]))
+		return e
+	case "HistoryDiff":
+		_, e := fmt.Fprint(w, text(object(v)["diff"]))
 		return e
 	case "Read":
 		_, e := fmt.Fprint(w, text(object(v)["content"]))
@@ -188,13 +240,22 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 		}
 		root.AddCommand(cmd)
 	}
+	root.AddCommand(historyCommand(out))
 	root.InitDefaultHelpCmd()
 	return root
 }
 func HelpPages() []ctm.HelpPage {
 	r := NewCommand(io.Discard, io.Discard)
 	pages := []ctm.HelpPage{}
-	all := append([]*cobra.Command{r}, r.Commands()...)
+	all := []*cobra.Command{}
+	var collect func(*cobra.Command)
+	collect = func(c *cobra.Command) {
+		all = append(all, c)
+		for _, child := range c.Commands() {
+			collect(child)
+		}
+	}
+	collect(r)
 	for _, c := range all {
 		if c.Hidden || c.Name() == "help" {
 			continue

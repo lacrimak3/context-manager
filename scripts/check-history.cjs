@@ -1,0 +1,110 @@
+// Use the isolated, two-generation fixture described in docs/development.md.
+const {chromium} = require("playwright");
+const fs = require("node:fs");
+const path = require("node:path");
+const assert = require("node:assert/strict");
+const base = process.env.CTM_WEB_URL;
+const root = path.resolve(process.env.CTM_WEB_FIXTURE);
+assert.equal(fs.readFileSync(path.join(root, "fixture-marker"), "utf8"), "ctm-history-browser-fixture\n");
+const target = "shared/복원 테스트.md", removed = "workspaces/gone/삭제 테스트.md";
+const disk = name => path.join(root, "data", name);
+const fileURL = name => base + "/?" + new URLSearchParams({file: name});
+async function api(op, params = {}, body) {
+  const response = await fetch(base + "/api/viewer/" + op + "?" + new URLSearchParams(params), body === undefined ? {} : {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  const result = await response.json();
+  assert.equal(response.ok, true, JSON.stringify(result));
+  return result;
+}
+(async () => {
+  const browser = await chromium.launch({headless: true, executablePath: process.env.CTM_CHROMIUM || undefined});
+  const page = await browser.newPage({viewport: {width: 1280, height: 900}});
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  let restores = 0;
+  page.on("request", request => { if (request.method() === "POST" && request.url().includes("/api/viewer/history-restore")) ++restores; });
+  async function openHistory(name = target) {
+    await page.goto(fileURL(name));
+    if (await page.getByRole("tab", {name: "이력", exact: true}).getAttribute("aria-selected") !== "true") await page.getByRole("tab", {name: "이력", exact: true}).click();
+    await page.locator("#history-list .history-row").first().waitFor();
+  }
+  async function selectOldest() {
+    await page.locator("#history-list .history-row").last().click();
+    await page.waitForFunction(() => document.getElementById("history-detail").getAttribute("aria-busy") === "false");
+  }
+  try {
+    const older = await api("history", {path: target});
+    assert.ok(older.items.length >= 2);
+    const original = (await api("history-show", {path: target, revision: older.items.at(-1).revision})).content;
+    const deletedHistory = await api("history", {path: removed});
+    assert.ok(deletedHistory.deleted);
+    const deletedSource = (await api("history-show", {path: removed, revision: deletedHistory.items.at(-1).revision})).content;
+    await openHistory();
+    assert.equal(await page.locator("#history-detail").isVisible(), false);
+    assert.doesNotMatch(await page.locator("#history-list").innerText(), /\b[a-f0-9]{10}\b/);
+    await page.screenshot({path: path.join(root, "restore-list-desktop.png")});
+    await page.locator("#history-list .history-row").first().click();
+    await page.waitForFunction(() => document.getElementById("history-detail").getAttribute("aria-busy") === "false");
+    assert.equal(await page.locator("#history-restore").isEnabled(), true);
+    fs.writeFileSync(disk(target), "# 아직 기록되지 않은 편집\n");
+    fs.writeFileSync(disk("shared/other.md"), "# 다른 파일의 편집\n");
+    await api("refresh", {}, {});
+    await openHistory();
+    await selectOldest();
+    assert.equal(await page.locator("#history-compare").getAttribute("open"), null);
+    assert.equal(await page.locator("#history-restore").isEnabled(), true);
+    await page.getByRole("radio", {name: "변경 내용", exact: true}).focus();
+    await page.keyboard.press("ArrowRight");
+    assert.equal(await page.getByRole("radio", {name: "기록 원문", exact: true}).isChecked(), true);
+    await page.getByRole("radio", {name: "변경 내용", exact: true}).check();
+    await page.screenshot({path: path.join(root, "restore-detail-desktop.png")});
+    await page.getByRole("button", {name: "이 버전으로 복원", exact: true}).click();
+    assert.equal(await page.evaluate(() => document.activeElement.id), "restore-cancel");
+    await page.locator("#restore-cancel").click();
+    assert.equal(fs.readFileSync(disk(target), "utf8"), "# 아직 기록되지 않은 편집\n");
+    assert.equal(await page.evaluate(() => document.activeElement.id), "history-restore");
+    await page.locator("#history-restore").click();
+    await page.keyboard.press("Escape");
+    assert.equal(await page.locator("#restore-dialog").isVisible(), false);
+    assert.equal(restores, 0);
+    fs.writeFileSync(disk(target), "# 외부에서 바뀐 내용\n");
+    await page.setViewportSize({width: 320, height: 844});
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await page.screenshot({path: path.join(root, "restore-detail-mobile.png")});
+    await page.locator("#history-restore").click();
+    await page.addStyleTag({content: "#restore-dialog p, #restore-dialog button {font-size:20px!important;}"});
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await page.screenshot({path: path.join(root, "restore-dialog-mobile.png")});
+    await page.locator("#restore-cancel").click();
+    await page.getByRole("button", {name: "테마", exact: true}).click();
+    await page.getByRole("button", {name: "다크 테마", exact: true}).click();
+    await page.locator("#history-restore").click();
+    await page.screenshot({path: path.join(root, "restore-dialog-dark.png")});
+    restores = 0;
+    await page.locator("#restore-form").evaluate(form => { form.requestSubmit(); form.requestSubmit(); });
+    await page.locator("#restore-dialog").waitFor({state: "hidden"});
+    await page.waitForFunction(() => !document.getElementById("content").hidden);
+    assert.equal(restores, 1);
+    assert.equal(fs.readFileSync(disk(target), "utf8"), original);
+    assert.equal(fs.readFileSync(disk("shared/other.md"), "utf8"), "# 다른 파일의 편집\n");
+    const after = await api("history", {path: target});
+    const backup = await api("history-show", {path: target, revision: after.items[1].revision});
+    assert.equal(backup.content, "# 외부에서 바뀐 내용\n");
+    await page.setViewportSize({width: 390, height: 844});
+    await page.goto(base + "/?path=workspaces");
+    await page.locator("#browser-more").click();
+    await page.getByRole("menuitem", {name: "삭제된 문서 보기", exact: true}).click();
+    await page.locator("#entries").getByRole("button", {name: /삭제 테스트.md/}).click();
+    await page.locator("#history-list .history-row").first().click();
+    await page.waitForFunction(() => document.getElementById("history-detail").getAttribute("aria-busy") === "false");
+    assert.equal(await page.locator("#history-restore").isDisabled(), true);
+    await page.getByRole("button", {name: "기록 목록", exact: true}).click();
+    await selectOldest();
+    await page.locator("#history-restore").click();
+    assert.match(await page.locator("#restore-description").innerText(), /다시 만들어요/);
+    await page.locator("#restore-confirm").click();
+    await page.locator("#restore-dialog").waitFor({state: "hidden"});
+    assert.equal(fs.readFileSync(disk(removed), "utf8"), deletedSource);
+    assert.deepEqual(errors, []);
+    console.log("Restore browser checks passed: record hierarchy, keyboard, cancel/Escape/focus, latest-edit overwrite, single submission, backup, file isolation, deleted file, 320/390px, larger dialog text, dark mode.");
+  } finally { await browser.close(); }
+})().catch(error => { console.error(error); process.exitCode = 1; });

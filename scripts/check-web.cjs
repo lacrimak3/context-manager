@@ -25,6 +25,23 @@ const root = path.resolve(process.env.CTM_WEB_FIXTURE || ".test-home/web-check")
     assert.equal(await page.locator("#content #검토").count(),1);
     await page.goto(location(document));
     await page.locator("#content .markdown").waitFor();
+    await page.getByRole("tab",{name:"이력",exact:true}).click();
+    await page.locator("#history-list .history-row").first().waitFor();
+    await page.locator("#history-list .history-row").first().click();
+    await page.locator("#history-diff .diff-added").first().waitFor();
+    await page.getByRole("radio",{name:"기록 원문",exact:true}).check();
+    assert.match(await page.locator("#history-source").innerText(),/websearchsentinel/);
+    const historyOptions = await page.locator("#history-before option").count();
+    if (historyOptions > 1) {
+      await page.getByRole("radio",{name:"변경 내용",exact:true}).check();
+      await page.locator("#history-compare summary").click();
+      await page.locator("#history-before").selectOption({index:1});
+      await page.waitForFunction(() => document.getElementById("history-detail").getAttribute("aria-busy") === "false");
+    }
+    await page.getByRole("radio",{name:"변경 내용",exact:true}).check();
+    await page.setViewportSize({width:390,height:844});
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+    await page.setViewportSize({width:1280,height:900});
     await page.getByRole("tab",{name:"연결",exact:true}).click();
     assert.equal(await page.locator("#links-list .system-row").count(),2);
     await page.getByRole("tab",{name:"원문",exact:true}).click();
@@ -39,6 +56,9 @@ const root = path.resolve(process.env.CTM_WEB_FIXTURE || ".test-home/web-check")
     await page.getByRole("button",{name:"편집",exact:true}).waitFor();
     assert.equal(fs.readFileSync(file,"utf8"),changed);
     assert.equal(await page.locator("#editor").isVisible(),false);
+    await page.getByRole("tab",{name:"이력",exact:true}).click();
+    await page.getByText("아직 기록되지 않은 변경이 있어요.",{exact:false}).waitFor();
+    await page.getByRole("tab",{name:"원문",exact:true}).click();
     await page.getByRole("button",{name:"편집",exact:true}).click();
     await page.locator("#editor").fill("discarded");
     await page.getByRole("button",{name:"취소",exact:true}).click();
@@ -56,7 +76,7 @@ const root = path.resolve(process.env.CTM_WEB_FIXTURE || ".test-home/web-check")
     await page.getByRole("button",{name:"도움말",exact:true}).click();
     await page.locator("#command-list .system-row").first().waitFor();
     const helpLabels = await page.locator("#command-list .system-row").allTextContents();
-    assert.equal(helpLabels.length,13);
+    assert.equal(helpLabels.length,17);
     assert.ok(helpLabels.every(label=>label.endsWith(" -h")));
     assert.ok(helpLabels.every(label=>!label.includes("ctm help")&&!label.includes("ctm meta")));
     await page.locator("#guide-list").getByRole("button",{name:"워크스페이스 설정",exact:true}).click();
@@ -66,9 +86,10 @@ const root = path.resolve(process.env.CTM_WEB_FIXTURE || ".test-home/web-check")
     await page.waitForFunction(() => document.getElementById("guide-content").textContent.includes("7420"));
     assert.match(await page.locator("#guide-content").innerText(),/127.0.0.1/);
     await page.goto(base + "/?path=workspaces%2Fcontext-manager");
-    await page.getByRole("button",{name:"새 문서",exact:true}).click();
+    await page.locator("#browser-more").click();
+    await page.getByRole("menuitem",{name:"새 문서",exact:true}).click();
     const name = "workspaces/context-manager/웹 생성-" + Date.now() + ".md";
-    await page.locator("#new-path").fill(name);
+    await page.locator("#new-path").fill(path.basename(name));
     await page.getByRole("button",{name:"만들기",exact:true}).click();
     await page.locator("#editor").waitFor({state:"visible"});
     assert.equal(fs.readFileSync(path.join(root,"data",name),"utf8"),"");
@@ -96,6 +117,6 @@ const root = path.resolve(process.env.CTM_WEB_FIXTURE || ".test-home/web-check")
     await page.keyboard.press("Escape");
     await page.screenshot({path:path.join(root,"mobile.jpg"),type:"jpeg",quality:75});
     assert.deepEqual(errors,[]);
-    console.log("Browser checks passed: navigation, indexed links, search, explicit editing/save/cancel, creation, all help, theme, mobile, no clipboard.");
+    console.log("Browser checks passed: navigation, indexed links, file history/source/diff, pending edits, search, editing/save/cancel, creation, all help, theme, mobile.");
   } finally {await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});

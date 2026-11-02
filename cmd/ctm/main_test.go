@@ -330,8 +330,20 @@ func TestCLIProcessesAndEmbeddedAssets(t *testing.T) {
 	if webRead := api("read", url.Values{"path": {"workspaces/alpha/overview.md"}}); !reflect.DeepEqual(webRead, cliRead) {
 		t.Fatal("CLI and HTTP reads differ")
 	}
+	historyPath := "workspaces/alpha/overview.md"
+	history := object(t, f.json(t, "history", historyPath))
+	if web := api("history", url.Values{"path": {historyPath}}); !reflect.DeepEqual(web, history) {
+		t.Fatal("CLI and HTTP history differ")
+	}
+	first := object(t, list(t, history["items"])[0])["revision"].(string)
+	if got := f.command(t, 0, "history", "show", historyPath, first); got != object(t, cliRead)["content"] {
+		t.Fatalf("historical source: %q", got)
+	}
+	if got := f.command(t, 0, "history", historyPath); !strings.Contains(got, first[:10]) {
+		t.Fatal(got)
+	}
 	pages := list(t, object(t, api("help", nil))["commands"])
-	if len(pages) != 13 {
+	if len(pages) != 17 {
 		t.Fatalf("help pages: %d", len(pages))
 	}
 	for _, page := range pages {
@@ -347,6 +359,35 @@ func TestCLIProcessesAndEmbeddedAssets(t *testing.T) {
 	hits := list(t, f.json(t, "search", "rebuildsentinel"))
 	if len(hits) != 1 || object(t, hits[0])["path"] != "shared/added.md" {
 		t.Fatal(hits)
+	}
+	stop()
+	writeFixture(t, memory, historyPath, "# Changed after restart\n")
+	address, _, stop = f.start(t, memory)
+	history = object(t, f.json(t, "history", historyPath))
+	versions := list(t, history["items"])
+	if len(versions) != 2 {
+		t.Fatal(history)
+	}
+	latest := object(t, versions[0])["revision"].(string)
+	older := object(t, f.json(t, "history", historyPath, "--limit", "1", "--offset", "1"))
+	if object(t, list(t, older["items"])[0])["revision"] != first {
+		t.Fatal(older)
+	}
+	cliDiff := f.json(t, "history", "diff", historyPath, first, latest)
+	webDiff := api("history-diff", url.Values{"path": {historyPath}, "before": {first}, "after": {latest}})
+	if !reflect.DeepEqual(cliDiff, webDiff) || !strings.Contains(object(t, cliDiff)["diff"].(string), "+# Changed after restart") {
+		t.Fatal("CLI and HTTP differences disagree", cliDiff, webDiff)
+	}
+	restored := object(t, f.json(t, "history", "restore", historyPath, first))
+	if restored["changed"] != true {
+		t.Fatal(restored)
+	}
+	backup := object(t, f.json(t, "history", "show", historyPath, restored["before_revision"].(string)))
+	if backup["content"] != "# Changed after restart\n" {
+		t.Fatal(backup)
+	}
+	if got := object(t, f.json(t, "read", historyPath))["content"]; got != object(t, cliRead)["content"] {
+		t.Fatal(got)
 	}
 	stop()
 	if output := f.command(t, 1, "search", "기억", "--json"); !strings.Contains(output, "ctm web") {

@@ -11,6 +11,10 @@ import (
 
 func TestPublicHelpAndCommandOptions(t *testing.T) {
 	expected := map[string]string{"ctm": "help version", "ctm web": "help home host port", "ctm setup": "help json", "ctm guide": "help json", "ctm info": "help json", "ctm refresh": "help json", "ctm read": "from help json scope", "ctm links": "from help json scope", "ctm backlinks": "from help json scope", "ctm resolve": "from help json scope", "ctm search": "all-terms content help json limit scope", "ctm list": "help json scope", "ctm check": "help json scope"}
+	expected["ctm history"] = "help json limit offset"
+	expected["ctm history show"] = "help json"
+	expected["ctm history restore"] = "help json"
+	expected["ctm history diff"] = "help json"
 	pages := HelpPages()
 	if len(pages) != len(expected) {
 		t.Fatalf("help pages: %d", len(pages))

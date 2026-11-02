@@ -51,6 +51,8 @@ The executable entry point is in `cmd/ctm`, argument parsing and terminal output
 - `query`, `view`: complete derived snapshots, resolved relationships, retrieval, and HTML built from the same document snapshot.
 - `service`: model and snapshot lifetime, background refresh, status, and explicit refresh.
 - `files`: confined Markdown listing/creation/writes, optimistic version checks, atomic saves, and attachment reads.
+- `operations`: directory creation and confined file/folder deletion, with targeted before/after document history.
+- `history`: private Git repositories, periodic raw-document snapshots, file history, historical source, diffs, and deleted-document browsing.
 - `connection`: the common request format, HTTP client, private discovery record, and process lifetime lock.
 - `web`: `net/http` adaptation and embedded web assets using the common memory operations.
 - `internal/cli`: Cobra argv definitions and text/JSON rendering. Web help is generated from these same definitions.
@@ -68,6 +70,18 @@ The model is loaded once. Analysis calls are serialized by a mutex; indexing sub
 
 ## Verification
 
+Git must be installed on PATH at runtime. A private repository under the system directory is selected by the SHA-256 of the canonical memory home. Documents remain the work tree without a .git entry. Git plumbing records only admitted Markdown files as exact source bytes, bypassing attributes, filters, hooks, user identity, and global Git configuration. A separate worker records at startup and every five minutes, independently of parsing and indexing. Unchanged trees produce no commit. Failed scans leave the previous commit intact and report history status; later ticks retry. Source files are never changed by history operations. There is no retention policy or remote synchronization.
+
+CLI history commands use the same HistoryRequest operations as the viewer. History is addressed by canonical memory-relative paths, including paths absent from the current catalog. Version IDs are validated commit IDs reachable from the history branch. History follows exact paths; moving a document records deletion and addition at their respective paths. Historical content is shown as source text, and diffs are rendered as text without executing document HTML.
+
+File restore serializes with history recording and in-app writes. It records the current bytes for that path before replacing the file, then records the restored content, leaving other files and their pending edits untouched. An explicit restore applies the selected version even when the file was changed or recreated after preview. The latest contents read at restore time are preserved first; the selected bytes are then atomically replaced at the target path. Versions without a document or valid UTF-8 source cannot be restored. A failure to preserve the current version aborts the write. A failure to record or refresh after a successful write is returned as an explicit warning, since the source file has already been restored.
+
+Before UI work, follow [the Toss research and CTM review checklist](research/toss-ui-principles.md). History uses an overview of selectable records, a separate selected-record detail, one source/diff view control, progressively disclosed comparison settings, and a single restore action with a confirmation dialog.
+
+The viewer's folder and document headers anchor an overflow menu in a stable position. The memory-root overview disables its menu; `shared` and `workspaces` themselves cannot be deleted. Directory creation and deletion enforce these root protections in the core as well as the viewer. `workspaces` accepts workspace directory creation; document creation starts inside a workspace or shared memory. Recursive folder deletion removes all contained items, including attachments, without following nested symlinks. Before removal, the selected subtree's current Markdown is recorded independently of other pending edits; after removal, deletion is recorded immediately. Empty folders and attachments are not part of document history.
+
+Run `scripts/check-operations.cjs` with the same isolated fixture environment and marker as the history browser check. It verifies menu position and keyboard behavior, protected roots, creation, deletion/cancel, immediate history, nested folder deletion, and narrow layouts.
+
 Go tests cover scopes, resolution, metadata diagnostics, code masking, duplicate headings, mixed-language and conjunctive search, snippets, links/backlinks, view generation, automatic/explicit/periodic refresh, failed-build recovery, file path confinement, symlinks, conflicts, web writes, and common command requests. CLI tests check command-specific flags, usage failures, embedded guides, and identical CLI/web help.
 
 `cmd/ctm/main_test.go` builds and copies the actual executable into an isolated directory, reads its embedded guides from an empty home, and starts a separate server process. Independent CLI processes verify the shared PID/generation, explicit IPv4 bind, custom memory home, missing-server errors without autostart, scope selection, queries, refresh, and HTTP/help parity. Run these tests with `go test ./cmd/ctm` or as part of `go test ./...`. Tests use fixture memory, never the user's memory documents. Native dependency assets may require network access on the first test run.
@@ -82,3 +96,5 @@ node scripts/check-web.cjs
 ```
 
 Set `NODE_PATH` to the existing global installation's `node_modules` directory; the example uses the user's `~/.local` prefix. The browser check exercises navigation, links, search, explicit save/cancel, document creation, every public help page, themes, mobile layout, and absence of page errors. Set `CTM_CHROMIUM` to select an existing Chromium executable when needed.
+
+`scripts/check-history.cjs` uses the same isolated server and requires a `fixture-marker` file containing `ctm-history-browser-fixture\n` in `CTM_WEB_FIXTURE`. Seed `shared/복원 테스트.md`, `shared/other.md`, and `workspaces/gone/삭제 테스트.md`; start and stop the fixture server to record them. Change the restore test document and remove the entire `gone` folder before starting the server again. Run the history script with the same `NODE_PATH`, `CTM_WEB_URL`, and `CTM_WEB_FIXTURE` values. It verifies overview/detail hierarchy, keyboard and radio controls, confirmation cancel/Escape/focus, applying an explicit restore after an external edit, preserving the latest bytes, duplicate submission prevention, file isolation, deleted-file recreation, narrow layouts, larger dialog text, and dark mode. It edits only these fixture files.

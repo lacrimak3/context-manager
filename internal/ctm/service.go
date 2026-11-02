@@ -17,24 +17,27 @@ func DefaultPolicy() RefreshPolicy {
 }
 
 type Status struct {
-	PID        int     `json:"pid"`
-	Generation uint64  `json:"generation"`
-	Documents  int     `json:"documents"`
-	IndexedAt  int64   `json:"indexed_at"`
-	Refreshing bool    `json:"refreshing"`
-	LastError  *string `json:"last_error"`
+	PID        int           `json:"pid"`
+	Generation uint64        `json:"generation"`
+	Documents  int           `json:"documents"`
+	IndexedAt  int64         `json:"indexed_at"`
+	Refreshing bool          `json:"refreshing"`
+	LastError  *string       `json:"last_error"`
+	History    HistoryStatus `json:"history"`
 }
 type MemoryService struct {
-	layout    Layout
-	analyzer  *Analyzer
-	files     *MemoryFiles
-	mu        sync.RWMutex
-	snapshot  *Snapshot
-	status    Status
-	refresh   chan chan error
-	stop      chan struct{}
-	done      chan struct{}
-	closeOnce sync.Once
+	layout      Layout
+	analyzer    *Analyzer
+	files       *MemoryFiles
+	history     *History
+	historyDone chan struct{}
+	mu          sync.RWMutex
+	snapshot    *Snapshot
+	status      Status
+	refresh     chan chan error
+	stop        chan struct{}
+	done        chan struct{}
+	closeOnce   sync.Once
 }
 type fileStamp struct {
 	Size     int64
@@ -66,12 +69,26 @@ func stamp(l Layout) (map[string]fileStamp, error) {
 }
 func OpenMemory(l Layout) (*MemoryService, error) { return OpenMemoryWithPolicy(l, DefaultPolicy()) }
 func OpenMemoryWithPolicy(l Layout, p RefreshPolicy) (*MemoryService, error) {
-	if p.ScanInterval <= 0 || p.RescanInterval <= 0 || p.Debounce < 0 {
+	return openMemory(l, p, historyInterval)
+}
+func openMemory(l Layout, p RefreshPolicy, recordInterval time.Duration) (*MemoryService, error) {
+	if p.ScanInterval <= 0 || p.RescanInterval <= 0 || p.Debounce < 0 || recordInterval <= 0 {
 		return nil, errf("갱신 간격은 0보다 커야 합니다")
 	}
 	if e := l.Ensure(); e != nil {
 		return nil, e
 	}
+	history, e := OpenHistory(l)
+	if e != nil {
+		return nil, e
+	}
+	_, _ = history.Record()
+	opened := false
+	defer func() {
+		if !opened {
+			history.Close()
+		}
+	}()
 	a, e := NewAnalyzer(l)
 	if e != nil {
 		return nil, e
@@ -86,14 +103,11 @@ func OpenMemoryWithPolicy(l Layout, p RefreshPolicy) (*MemoryService, error) {
 		a.Close()
 		return nil, e
 	}
-	files, e := NewMemoryFiles(l.Home)
-	if e != nil {
-		s.Engine.Close()
-		a.Close()
-		return nil, e
-	}
-	m := &MemoryService{layout: l, analyzer: a, files: files, snapshot: s, status: Status{PID: os.Getpid(), Generation: 1, Documents: len(s.Catalog.Documents), IndexedAt: time.Now().Unix()}, refresh: make(chan chan error), stop: make(chan struct{}), done: make(chan struct{})}
+	files := history.files
+	m := &MemoryService{history: history, historyDone: make(chan struct{}), layout: l, analyzer: a, files: files, snapshot: s, status: Status{PID: os.Getpid(), Generation: 1, Documents: len(s.Catalog.Documents), IndexedAt: time.Now().Unix()}, refresh: make(chan chan error), stop: make(chan struct{}), done: make(chan struct{})}
+	opened = true
 	go m.watch(p, before, s.Analyzed)
+	go m.recordHistory(recordInterval)
 	return m, nil
 }
 func (m *MemoryService) Execute(q Query, s Scope) (any, error) {
@@ -101,7 +115,13 @@ func (m *MemoryService) Execute(q Query, s Scope) (any, error) {
 	defer m.mu.RUnlock()
 	return m.snapshot.Execute(m.layout, q, s, m.analyzer)
 }
-func (m *MemoryService) Status() Status { m.mu.RLock(); defer m.mu.RUnlock(); return m.status }
+func (m *MemoryService) Status() Status {
+	m.mu.RLock()
+	s := m.status
+	m.mu.RUnlock()
+	s.History = m.history.Status()
+	return s
+}
 func (m *MemoryService) Guide(topic string) (Object, error) {
 	s, e := Guide(topic)
 	if e != nil {
@@ -202,6 +222,8 @@ func (m *MemoryService) watch(p RefreshPolicy, previous map[string]fileStamp, ca
 func (m *MemoryService) Close() {
 	m.closeOnce.Do(func() {
 		close(m.stop)
+		m.history.Close()
+		<-m.historyDone
 		<-m.done
 		m.mu.Lock()
 		defer m.mu.Unlock()
