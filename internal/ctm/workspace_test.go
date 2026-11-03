@@ -20,7 +20,7 @@ func TestCreateWorkspace(t *testing.T) {
 	equal(t, created["context_path"], contextPath)
 	content, err := os.ReadFile(contextPath)
 	check(t, err)
-	equal(t, string(content), "# Context\n\n이 문서는 워크스페이스의 시작점이자 핵심 기억을 찾아가기 위한 인덱스다.\n\n상세한 내용은 이 문서에 직접 작성하지 말고 별도 문서에 기록한 뒤 링크로 연결한다.\n\n모든 문서를 나열할 필요는 없다. 작업을 시작하거나 이어갈 때 알아야 할 중요한 맥락과 관련된 문서만 선별해 연결한다.\n")
+	equal(t, string(content), "# Context\n\n이 문서는 워크스페이스의 시작점이자 핵심 기억을 찾아가기 위한 인덱스다.\n\n상세한 내용은 이 문서에 직접 작성하지 말고 별도 문서에 기록한 뒤 링크로 연결한다.\n\n모든 문서를 나열할 필요는 없다. 작업을 시작하거나 이어갈 때 알아야 할 중요한 맥락과 관련된 문서만 선별해 연결한다.\n\n---\n\n")
 	if _, err := os.Stat(filepath.Join(l.Home, "workspaces", "alpha", "AGENTS.md")); !os.IsNotExist(err) {
 		t.Fatalf("create should not write agent instructions: %v", err)
 	}

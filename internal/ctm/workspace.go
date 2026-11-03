@@ -9,6 +9,9 @@ const contextTemplate = `# Context
 상세한 내용은 이 문서에 직접 작성하지 말고 별도 문서에 기록한 뒤 링크로 연결한다.
 
 모든 문서를 나열할 필요는 없다. 작업을 시작하거나 이어갈 때 알아야 할 중요한 맥락과 관련된 문서만 선별해 연결한다.
+
+---
+
 `
 
 // CreateWorkspace creates a workspace entry document without modifying existing memory.
