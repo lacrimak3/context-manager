@@ -10,7 +10,7 @@ import (
 )
 
 func TestPublicHelpAndCommandOptions(t *testing.T) {
-	expected := map[string]string{"ctm": "help version", "ctm web": "help home host port", "ctm setup": "help json", "ctm guide": "help json", "ctm info": "help json", "ctm refresh": "help json", "ctm read": "from help json scope", "ctm links": "from help json scope", "ctm backlinks": "from help json scope", "ctm resolve": "from help json scope", "ctm search": "all-terms content help json limit scope", "ctm list": "help json scope", "ctm check": "help json scope"}
+	expected := map[string]string{"ctm": "help version", "ctm web": "help home host port", "ctm setup": "help json", "ctm create": "help json", "ctm guide": "help json", "ctm info": "help json", "ctm refresh": "help json", "ctm read": "from help json scope", "ctm links": "from help json scope", "ctm backlinks": "from help json scope", "ctm resolve": "from help json scope", "ctm search": "all-terms content help json limit scope", "ctm list": "help json scope", "ctm check": "help json scope"}
 	expected["ctm history"] = "help json limit offset"
 	expected["ctm history show"] = "help json"
 	expected["ctm history restore"] = "help json"
@@ -49,7 +49,7 @@ func TestPublicHelpAndCommandOptions(t *testing.T) {
 	}
 }
 func TestUsageErrorsHaveNoSideEffects(t *testing.T) {
-	for _, args := range [][]string{{}, {"--host", "0.0.0.0"}, {"read", "note", "--home", "x"}, {"exit"}, {"quit"}, {"setup", "--scope", "alpha"}, {"guide", "--scope", "alpha"}, {"web", "--json"}, {"--scope", "alpha", "read", "note"}, {"--json", "guide"}, {"meta", "note"}, {"search", "x", "--limit", "0"}, {"search", "x", "--scope", "../bad"}} {
+	for _, args := range [][]string{{}, {"--host", "0.0.0.0"}, {"read", "note", "--home", "x"}, {"exit"}, {"quit"}, {"setup", "--scope", "alpha"}, {"create"}, {"create", "a", "b"}, {"create", "alpha", "--scope", "shared"}, {"guide", "--scope", "alpha"}, {"web", "--json"}, {"--scope", "alpha", "read", "note"}, {"--json", "guide"}, {"meta", "note"}, {"search", "x", "--limit", "0"}, {"search", "x", "--scope", "../bad"}} {
 		var out, stderr bytes.Buffer
 		code := Run(context.Background(), args, &out, &stderr)
 		if code != 2 || !strings.Contains(stderr.String(), "Usage:") {

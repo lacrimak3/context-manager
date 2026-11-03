@@ -330,6 +330,16 @@ func TestCLIProcessesAndEmbeddedAssets(t *testing.T) {
 	if webRead := api("read", url.Values{"path": {"workspaces/alpha/overview.md"}}); !reflect.DeepEqual(webRead, cliRead) {
 		t.Fatal("CLI and HTTP reads differ")
 	}
+	cliGuide := object(t, f.json(t, "guide"))["content"]
+	webGuide := object(t, api("guide", url.Values{"topic": {"usage"}}))["content"]
+	if cliGuide != webGuide {
+		t.Fatal("CLI guide and web usage guide differ")
+	}
+	for _, unwanted := range []string{"ctm web", "ctm create", "ctm history", "## 문서 이력", "## 웹"} {
+		if strings.Contains(cliGuide.(string), unwanted) {
+			t.Fatalf("quick guide contains external usage topic %q", unwanted)
+		}
+	}
 	historyPath := "workspaces/alpha/overview.md"
 	history := object(t, f.json(t, "history", historyPath))
 	if web := api("history", url.Values{"path": {historyPath}}); !reflect.DeepEqual(web, history) {
@@ -343,7 +353,7 @@ func TestCLIProcessesAndEmbeddedAssets(t *testing.T) {
 		t.Fatal(got)
 	}
 	pages := list(t, object(t, api("help", nil))["commands"])
-	if len(pages) != 17 {
+	if len(pages) != 18 {
 		t.Fatalf("help pages: %d", len(pages))
 	}
 	for _, page := range pages {
@@ -353,6 +363,16 @@ func TestCLIProcessesAndEmbeddedAssets(t *testing.T) {
 		if content != f.command(t, 0, args...) {
 			t.Fatalf("help differs: %s", command)
 		}
+	}
+	created := object(t, f.json(t, "create", "gamma"))
+	if created["workspace"] != "gamma" || created["context_path"] != filepath.Join(memory, "workspaces", "gamma", "context.md") {
+		t.Fatalf("create: %v", created)
+	}
+	if got := f.command(t, 0, "read", "workspaces/gamma/context.md", "--scope", "gamma"); !strings.Contains(got, "# Context") {
+		t.Fatalf("created context not readable: %s", got)
+	}
+	if got := f.command(t, 1, "create", "gamma"); !strings.Contains(got, "이름 중복") {
+		t.Fatalf("existing context replaced: %s", got)
 	}
 	writeFixture(t, memory, "shared/added.md", "# Added\nrebuildsentinel\n")
 	f.json(t, "refresh")

@@ -67,6 +67,8 @@ func (w *WebApplication) command(body []byte) (any, error) {
 		return w.Layout.Info(), nil
 	case "Setup":
 		return w.Layout.Setup()
+	case "Create":
+		return w.Memory.CreateWorkspace(r.Workspace)
 	}
 	return nil, errf("지원하지 않는 요청")
 }

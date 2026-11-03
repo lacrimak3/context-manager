@@ -2,7 +2,15 @@
 
 워크스페이스 기억을 검색하고 읽으며 연결된 문서를 탐색합니다.
 
-현재 작업 폴더에서 `ctm setup`을 실행하고 출력된 절차를 따르세요. `ctm guide`로 기본 사용법을 읽을 수 있습니다.
+CTM을 실행한 뒤, 다른 터미널에서 작업 폴더의 기억을 연결합니다.
+
+```sh
+ctm web
+```
+
+기본 웹 주소는 `http://127.0.0.1:7420`입니다. 서버를 실행한 터미널은 열어 두세요. 다른 터미널에서 `ctm setup`을 실행하고 출력된 절차를 따릅니다. 작업 중 필요한 핵심 명령은 `ctm guide`로 확인할 수 있습니다.
+
+워크스페이스 기억 폴더와 `context.md`를 만들 때는 `ctm create <워크스페이스 ID>`를 선택적으로 사용할 수 있습니다. 기존 문서는 덮어쓰지 않으며, 진입 지침 연결과 `context.md` 내용 작성은 `ctm setup` 절차를 따릅니다.
 
 ```sh
 ctm setup
@@ -13,8 +21,7 @@ ctm links --scope my-workspace "문서 이름"
 ctm backlinks --scope my-workspace "문서 이름"
 ```
 
-- [사용법](internal/ctm/system/guide.md)
-- [문서 연결](internal/ctm/system/links.md)
+- [사용법](docs/usage.md)
 - [개발 문서](docs/development.md)
 
 ## 개발

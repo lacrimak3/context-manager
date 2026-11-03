@@ -38,6 +38,16 @@ func Print(w io.Writer, kind string, v any, structured bool) error {
 	case "Setup":
 		_, e := fmt.Fprintln(w, object(v)["instructions"])
 		return e
+	case "Create":
+		x := object(v)
+		if _, e := fmt.Fprintf(w, "워크스페이스 기억: %s\n시작 문서: %s\n", text(x["path"]), text(x["context_path"])); e != nil {
+			return e
+		}
+		if warning := text(x["warning"]); warning != "" {
+			_, e := fmt.Fprintln(w, warning)
+			return e
+		}
+		return nil
 	case "History":
 		for _, item := range object(v)["items"].([]any) {
 			x := object(item)
@@ -153,6 +163,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 		query, document                bool
 	}{
 		{"setup", "setup", "워크스페이스 기억 설정 안내", "Setup", false, false}, {"info", "info", "기억 홈과 폴더 위치 확인", "Info", false, false}, {"guide", "guide [TOPIC]", "사용 안내 읽기", "Guide", false, false},
+		{"create", "create WORKSPACE_ID", "워크스페이스 기억과 context.md 생성", "Create", false, false},
 		{"read", "read DOCUMENT", "문서 또는 섹션 읽기", "Read", true, true}, {"links", "links DOCUMENT", "문서가 연결한 대상과 문맥 조회", "Links", true, true}, {"backlinks", "backlinks DOCUMENT", "문서를 연결한 다른 문서와 문맥 조회", "Backlinks", true, true}, {"resolve", "resolve DOCUMENT", "문서 이름이 가리키는 실제 대상 확인", "Resolve", true, true},
 		{"search", "search QUERY", "관련 문서 검색", "Search", true, false}, {"check", "check", "문서 속성과 연결 문제 확인", "Check", true, false}, {"list", "list", "선택한 범위의 문서 목록 조회", "List", true, false}, {"status", "status", "실행 상태 확인", "Status", false, false}, {"refresh", "refresh", "현재 기억 파일을 다시 읽기", "Refresh", false, false}, {"tokens", "tokens TEXT", "검색어 확인", "Tokens", false, false},
 	}
@@ -162,7 +173,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 		var scopeText, from string
 		limit := 10
 		cmd := &cobra.Command{Use: d.usage, Short: d.description, Hidden: d.name == "status" || d.name == "tokens", Args: cobra.NoArgs}
-		if d.document || d.name == "search" || d.name == "tokens" {
+		if d.document || d.name == "search" || d.name == "tokens" || d.name == "create" {
 			cmd.Args = cobra.ExactArgs(1)
 		}
 		if d.name == "guide" {
@@ -196,6 +207,9 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 				value = map[string]any{"content": s}
 			} else {
 				req := ctm.AppRequest{Kind: d.kind}
+				if d.kind == "Create" {
+					req.Workspace = args[0]
+				}
 				if d.query || d.kind == "Tokens" {
 					scope := ctm.DefaultScope()
 					if d.query {

@@ -34,7 +34,7 @@ GOBIN="$HOME/.local/bin" go install -trimpath ./cmd/ctm
 
 ## Assets and runtime files
 
-`internal/ctm/assets.go` embeds its adjacent `system/*.md` and `web/*` using `go:embed`. Guide/setup/link documents are read directly from embedded bytes; filesystem copies do not override them. The setup text remains an instruction recipe for the executing agent, who creates workspace memory and integrates guidance into an existing agent instruction document.
+`internal/ctm/assets.go` embeds its adjacent `system/*.md` and `web/*` using `go:embed`. Guide/setup/link documents are read directly from embedded bytes; filesystem copies do not override them. The setup text remains an instruction recipe for the executing agent, who may use `ctm create` to scaffold workspace memory and then maintains its context and integrates guidance into an existing agent instruction document.
 
 The installation's private system directory holds connection discovery, the lifetime lock, DuckDB extensions, and Kiwi models. The first explicit `ctm web` startup downloads missing models using Go and installs required DuckDB Markdown/YAML/FTS extensions through DuckDB; later startups reuse those files. `KIWI_MODEL_PATH` can select an existing model directory. Kiwi library selection follows standard native linker/loader configuration. Libraries, model archives, extension archives, databases, indexes, and user memory are not embedded as assets.
 
