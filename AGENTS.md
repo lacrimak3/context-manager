@@ -4,9 +4,8 @@ This workspace develops the Go `ctm` CLI. Use `workspace` for the unit of workin
 
 ## User-facing documentation
 
-사용자용 문서는 `README.md`, `docs/usage.md`, 명령 도움말(`-h`), 내장 안내(`guide`, `setup`, 문서 연결 안내), 생성되는 에이전트 지침과 예시다. `docs/development.md`는 개발 문서다.
+사용자용 문서는 CTM 안에서 보는 명령 도움말(`-h`), `ctm setup` 출력, `ctm guide` 안내, 웹 도움말과 그 안의 템플릿·예시다.
 
-- README와 연결된 사용법·개발 안내는 저장소에 유지한다. 조사·설계·결정 기록은 CTM에 둔다.
 - 문서는 현재 사용자가 해야 할 행동과 결과만 설명한다. 불필요한 배경, 구현 상세, 변경 이력, 반복 설명을 넣지 않는다. 내부 시스템 경로는 노출하지 않는다.
 - `ctm setup`이 출력하는 에이전트 템플릿은 처음 읽는 에이전트에게 필요한 최소 맥락과 진입 명령만 담는다. 기능을 추가할 때마다 상세 설명을 덧붙여 길게 늘리지 않는다.
 - 명령 문법·옵션·예시는 `-h`, 자세한 사용법은 외부 사용 문서에 둔다. 템플릿을 반복하는 별도 필수 가이드를 만들지 않는다.
@@ -24,6 +23,7 @@ Before creating or changing web layouts, navigation, controls, or UI copy, run `
 
 ## Implementation
 
+- Keep README-linked usage and development documents in the repository. Investigation, design, and decision records belong in CTM memory.
 - Implement the CLI in Go and use DuckDB 2.0 or later.
 - Ship one ctm executable with embedded system documents and web assets. Use libraries' normal installation and linking methods; native libraries and models may remain separate files. Keep generated databases, indexes, user memory, and caches outside the executable. Prepare ctm-owned support files automatically. Keep the approved setup wording unchanged when changing packaging.
 - Keep Markdown files and explicit settings as the source of truth. Derived query information must be rebuildable.
