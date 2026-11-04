@@ -8,7 +8,7 @@ The README and docs/usage.md are external user-facing documentation, available w
 
 Help output, bundled usage guides, setup instructions, generated agent instructions, examples, and other documentation shown to users must describe only the current version's behavior and usage.
 
-Keep agent entry templates short: include only workspace identity, memory locations, the startup reading command, and preservation of the generated Context introduction. Refer to `ctm guide` for workflow rules. Do not copy command catalogs, options, examples, task field schemas, or detailed procedures into agent entry instructions.
+Keep agent entry templates concise and self-contained for an agent with no conversation history. Explain CTM's purpose, workspace and shared memory locations, startup reading, when to retrieve and record memory, how to resume delegated work, and preservation of the generated Context introduction. Preserve enough context to act; do not optimize for a line count. Put command catalogs, options, examples, field schemas, and detailed procedures in `-h` or external documentation.
 
 Keep `ctm guide` short and limited to when to read and record memory, how to resume delegated work, and what to preserve. Put command syntax, flags, examples, and task field values in the relevant `-h` output; detailed walkthroughs belong in the README-linked external usage document. Apply this separation whenever adding a feature; do not lengthen the guide or agent template with its usage instructions.
 
@@ -44,6 +44,13 @@ Before creating or changing web layouts, navigation, controls, or UI copy, run `
 - Run formatting, linting, and meaningful behavior tests for implementation changes.
 
 ## CTM 사용법
-기억: `~/.ctm/data/workspaces/context-manager` · 공용: `~/.ctm/data/shared`.
-시작 시 `ctm guide`와 `ctm read --scope context-manager context.md`를 읽는다.
-`context.md`의 `# Context` 기본 안내·구분선은 보존하고 추가 내용은 아래에 둔다. 명령 사용법은 `ctm -h`.
+
+CTM은 세션 간 기억과 할 일을 저장·조회하는 도구다.
+- 워크스페이스: `context-manager` · 기억: `~/.ctm/data/workspaces/context-manager`
+- 공용 기억: `~/.ctm/data/shared` — 여러 워크스페이스에서 재사용할 내용
+- 시작할 때 `ctm guide`와 `ctm read --scope context-manager context.md`를 읽는다.
+- 이전 작업·결정·해결 방법이 필요하면 기존 기억을 먼저 조회한다.
+- 재사용할 발견과 결정은 해당 기억 폴더의 Markdown에 기록하고 관련 문서를 연결한다.
+- 시작·완료 시 이어갈 작업을 확인하되 현재 사용자 지시를 우선한다. 위임된 일만 이어가고, 중단 전에는 진행과 다음 행동을 남긴다.
+- `context.md`의 `# Context` 기본 안내와 구분선은 보존한다. 추가 맥락은 구분선 아래, 상세 기록은 별도 문서에 둔다.
+명령 사용법은 `ctm -h`와 `ctm <명령어> -h`로 확인한다.
