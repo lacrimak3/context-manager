@@ -40,6 +40,7 @@
             <div id="browser-menu" class="dropdown-menu" role="menu" aria-labelledby="browser-more" hidden>
               <button id="new-document" type="button" role="menuitem">새 문서</button>
               <button id="new-folder" type="button" role="menuitem">새 폴더</button>
+              <button id="tasks-open" type="button" role="menuitem" hidden>작업판</button>
               <button id="deleted-toggle" type="button" role="menuitem">삭제된 문서 보기</button>
               <hr role="separator">
               <button id="delete-folder" class="danger-text" type="button" role="menuitem">이 폴더 삭제</button>
@@ -49,6 +50,19 @@
         <p id="browser-error" class="inline-error" role="alert"></p>
         <div id="entries" class="entries" role="list" aria-label="문서 및 폴더"></div>
         <button id="more" class="load-more" type="button" hidden>더 보기<span data-icon="chevron-down"></span></button>
+      </div>
+    </section>
+    <section id="tasks-view" class="view" aria-label="작업판" hidden>
+      <div class="view-shell">
+        <div class="location-bar"><button id="tasks-back" class="icon-button" type="button" aria-label="워크스페이스 문서" title="워크스페이스 문서"><span data-icon="arrow-left"></span></button><span id="tasks-workspace" class="file-meta"></span></div>
+        <div class="collection-head">
+          <div class="collection-heading"><h1>작업판</h1><span id="tasks-count" class="count"></span></div>
+          <div class="collection-actions"><button id="tasks-new" class="primary-button" type="button">새 작업</button></div>
+        </div>
+        <p id="tasks-error" class="inline-error" role="alert"></p>
+        <div id="tasks-diagnostics" class="task-diagnostics"></div>
+        <section id="tasks-next" class="task-next" aria-label="다음 작업"></section>
+        <div id="tasks-board" class="task-board" aria-label="상태별 작업"></div>
       </div>
     </section>
     <section id="file-view" class="view" aria-label="문서 읽기" hidden>

@@ -55,6 +55,8 @@ func (w *WebApplication) command(body []byte) (any, error) {
 		return nil, e
 	}
 	switch r.Kind {
+	case "TaskCreate":
+		return w.Memory.CreateTask(r.Workspace, r.Title)
 	case "History":
 		return w.Memory.History(r.History)
 	case "Query":
@@ -115,7 +117,7 @@ func (w *WebApplication) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 		errorReply(out, 404, "not_found", "대상 없음")
 		return
 	}
-	if r.Method != "GET" && !(r.Method == "POST" && (op == "write" || op == "mkdir" || op == "delete" || op == "refresh" || op == "history-restore")) {
+	if r.Method != "GET" && !(r.Method == "POST" && (op == "write" || op == "mkdir" || op == "delete" || op == "refresh" || op == "history-restore" || op == "task-create")) {
 		errorReply(out, 405, "method_not_allowed", "지원하지 않는 요청")
 		return
 	}
@@ -192,6 +194,16 @@ func (w *WebApplication) api(r *http.Request, op string, body []byte) (any, erro
 		return v
 	}
 	if r.Method == "POST" {
+		if op == "task-create" {
+			var request struct {
+				Workspace string `json:"workspace"`
+				Title     string `json:"title"`
+			}
+			if e := json.Unmarshal(body, &request); e != nil {
+				return nil, e
+			}
+			return w.Memory.CreateTask(request.Workspace, request.Title)
+		}
 		if op == "refresh" {
 			return w.Memory.Refresh()
 		}
@@ -227,6 +239,12 @@ func (w *WebApplication) api(r *http.Request, op string, body []byte) (any, erro
 		return w.Memory.WriteDocument(doc.Path, doc.Content, doc.Version, doc.Create)
 	}
 	switch op {
+	case "tasks", "task-next":
+		kind := "TaskList"
+		if op == "task-next" {
+			kind = "TaskNext"
+		}
+		return w.Memory.Execute(Query{Kind: kind}, Scope{Workspaces: []string{get("workspace")}})
 	case "history", "history-show", "history-diff", "history-deleted":
 		operation := strings.TrimPrefix(op, "history-")
 		if op == "history" {

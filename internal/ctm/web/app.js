@@ -42,6 +42,7 @@ let searchTimer, statusTimer, searchReturnFocus, helpCatalog;
 let lastUrl = location.href;
 let newKind = "document", newParent = "", creating = false, deleting = false, deleteTarget = null, deleteFocus = null;
 let deletedMode = false, historyEntries = [], historyCursor = null;
+let taskWorkspace = "";
 let historyEpoch = 0, historyDetailEpoch = 0, historySource = false, historyExists = true;
 let historySelected = null, historyPage = null, historyDoc = null, restoring = false, restoreDraft = null, restoreFocus = null;
 const titles = {shared: "공용", workspaces: "워크스페이스"};
@@ -97,7 +98,7 @@ function address(changes, replace = false) {
   lastUrl = url.href;
 }
 function memoryAddress(path = null, anchor = null, replace = false) {
-  address({path: directory, file: path, anchor, view: null, topic: null, command: null}, replace);
+  address({path: directory, file: path, anchor, view: null, topic: null, command: null, board: taskWorkspace || null}, replace);
 }
 function dirty() { return editing && $("editor").value !== file?.content; }
 async function allowLeave() {
@@ -168,6 +169,7 @@ async function loadList(append = false) {
 }
 async function navigate(path, {fromPop = false, restoreScroll = false} = {}) {
   if (!(await allowLeave())) return;
+  taskWorkspace = "";
   ++readEpoch; ++helpEpoch; ++historyEpoch; ++historyDetailEpoch; directory = path; cursor = null;
   if (!path) deletedMode = false;
   $("browser-error").textContent = "";
@@ -428,6 +430,7 @@ async function openCommand(command, {fromPop = false} = {}) {
 async function leaveHelp() {
   const url = new URL(location.href);
   if (url.searchParams.get("file")) await openFile(url.searchParams.get("file"), url.searchParams.get("anchor"));
+  else if (taskWorkspace) await openTaskBoard(taskWorkspace);
   else await navigate(directory, {restoreScroll: true});
 }
 function closeSearch(restoreFocus = true) {
@@ -456,9 +459,57 @@ async function runSearch(append = false) {
   } finally { if (epoch === searchEpoch) $("search-results").setAttribute("aria-busy", "false"); }
 }
 function canCreateDocument(path) { return path === "shared" || path.startsWith("shared/") || /^workspaces\/[^/]+/.test(path); }
+function workspaceAt(path) { return /^workspaces\/([^/]+)(?:\/|$)/.exec(path)?.[1] || ""; }
+function taskRow(task, selected = false) {
+  const row = actionButton("", () => openFile(task.path), "task-row" + (selected ? " task-selected" : ""));
+  row.dataset.path = task.path;
+  const title = document.createElement("span"); title.className = "task-title"; title.textContent = task.title;
+  const meta = document.createElement("span"); meta.className = "task-meta";
+  const priority = {high: "높음", normal: "보통", low: "낮음"}[task.priority];
+  meta.textContent = priority + " · " + (task.execution === "auto" ? "자동 이어가기" : "직접 지정");
+  row.append(title, meta); return row;
+}
+async function openTaskBoard(workspace, {fromPop = false} = {}) {
+  if (!(await allowLeave())) return;
+  const epoch = ++readEpoch; ++helpEpoch; ++listEpoch; ++historyEpoch;
+  taskWorkspace = workspace; directory = "workspaces/" + workspace; deletedMode = false;
+  closeSearch(false); showView("tasks-view");
+  $("tasks-workspace").textContent = workspace; $("tasks-count").textContent = "";
+  $("tasks-error").textContent = ""; $("tasks-board").replaceChildren(); $("tasks-next").replaceChildren(); $("tasks-diagnostics").replaceChildren();
+  $("tasks-view").setAttribute("aria-busy", "true");
+  if (!fromPop) address({path: directory, view: "tasks", file: null, anchor: null, topic: null, command: null, board: workspace});
+  try {
+    const board = await api("tasks", {workspace});
+    if (epoch !== readEpoch) return;
+    $("tasks-count").textContent = board.items.length + "개";
+    for (const diagnostic of board.diagnostics) {
+      const row = actionButton(diagnostic.message, () => openFile(diagnostic.path), "text-button task-diagnostic");
+      $("tasks-diagnostics").append(row);
+    }
+    const heading = document.createElement("h2"); heading.textContent = "다음 작업";
+    $("tasks-next").append(heading);
+    if (board.next.task) $("tasks-next").append(taskRow(board.next.task, true));
+    const reason = document.createElement("p"); reason.className = "task-reason"; reason.textContent = board.next.reason;
+    $("tasks-next").append(reason);
+    for (const [status, label] of Object.entries({doing: "진행 중", todo: "할 일", blocked: "막힘", review: "검토", done: "완료"})) {
+      const items = board.items.filter(task => task.status === status);
+      if (!items.length) continue;
+      const section = document.createElement("section"); section.className = "task-group"; section.dataset.status = status;
+      const title = document.createElement("h2"); title.textContent = label;
+      const count = document.createElement("span"); count.className = "count"; count.textContent = items.length;
+      title.append(count); section.append(title);
+      for (const task of items) section.append(taskRow(task));
+      $("tasks-board").append(section);
+    }
+    if (!board.items.length && !board.diagnostics.length) empty($("tasks-board"), "기록된 작업 없음");
+  } catch (error) { if (epoch === readEpoch) $("tasks-error").textContent = error.message; }
+  finally { if (epoch === readEpoch) $("tasks-view").setAttribute("aria-busy", "false"); }
+}
 function mutableFolder(path) { return path.startsWith("shared/") || /^workspaces\/[^/]+/.test(path); }
 function updateActions() {
   $("browser-more").disabled = !directory;
+  $("tasks-open").hidden = !workspaceAt(directory);
+  $("tasks-open").disabled = deletedMode || !workspaceAt(directory);
   $("new-document").disabled = deletedMode || !canCreateDocument(directory);
   $("new-folder").disabled = deletedMode || !directory;
   $("delete-folder").disabled = deletedMode || !mutableFolder(directory);
@@ -495,25 +546,25 @@ async function newEntry(kind) {
   closeMenus();
   if (!directory || deletedMode || kind === "document" && !canCreateDocument(directory)) return;
   if (!(await allowLeave())) return;
-  newKind = kind; newParent = directory;
+  newKind = kind; newParent = kind === "task" ? "workspaces/" + taskWorkspace : directory;
   const folder = kind === "directory";
-  $("new-title").textContent = folder ? "새 폴더" : "새 문서";
-  $("new-label").textContent = folder ? "폴더 이름" : "문서 이름";
+  $("new-title").textContent = kind === "task" ? "새 작업" : folder ? "새 폴더" : "새 문서";
+  $("new-label").textContent = kind === "task" ? "작업 제목" : folder ? "폴더 이름" : "문서 이름";
   $("new-parent").textContent = newParent;
-  $("new-path").value = folder ? (directory === "workspaces" ? "새-워크스페이스" : "새 폴더") : "새 문서.md";
+  $("new-path").value = kind === "task" ? "" : folder ? (directory === "workspaces" ? "새-워크스페이스" : "새 폴더") : "새 문서.md";
   $("new-error").textContent = ""; $("new-dialog").showModal(); $("new-path").focus();
-  $("new-path").setSelectionRange(0, $("new-path").value.length - (folder ? 0 : 3));
+  if (kind !== "task") $("new-path").setSelectionRange(0, $("new-path").value.length - (folder ? 0 : 3));
 }
 async function createEntry(event) {
   event.preventDefault();
   if (creating) return;
   let name = $("new-path").value.trim();
-  if (!name || /[\/\\]/.test(name) || name.startsWith(".")) { $("new-error").textContent = "이름만 입력해 주세요."; return; }
+  if (!name || newKind !== "task" && (/[\/\\]/.test(name) || name.startsWith("."))) { $("new-error").textContent = newKind === "task" ? "작업 제목을 입력해 주세요." : "이름만 입력해 주세요."; return; }
   if (newKind === "document" && !/\.(md|markdown)$/.test(name)) name += ".md";
   const path = newParent + "/" + name;
   creating = true; $("new-submit").disabled = true; $("new-cancel").disabled = true; $("new-form").setAttribute("aria-busy", "true");
   try {
-    const result = await api(newKind === "directory" ? "mkdir" : "write", {}, newKind === "directory" ? {path} : {path, content: "", create: true});
+    const result = await api(newKind === "task" ? "task-create" : newKind === "directory" ? "mkdir" : "write", {}, newKind === "task" ? {workspace: workspaceAt(newParent), title: name} : newKind === "directory" ? {path} : {path, content: "", create: true});
     $("new-dialog").close(); deletedMode = false;
     if (newKind === "directory") {
       await navigate(result.path); $("browser-more").focus(); message("폴더를 만들었어요.");
@@ -570,6 +621,7 @@ async function restoreFromUrl() {
   if (view === "help") return openHelp({fromPop: true});
   if (view === "guide") return openGuide(url.searchParams.get("topic") || "usage", {fromPop: true});
   if (view === "command") return openCommand(url.searchParams.get("command") || "ctm", {fromPop: true});
+  if (view === "tasks") { await openTaskBoard(url.searchParams.get("board") || workspaceAt(url.searchParams.get("path") || ""), {fromPop: true}); lastUrl = location.href; return; }
   const path = url.searchParams.get("file");
   const parent = url.searchParams.get("path") || (path ? pathParent(path) : "");
   try { await navigate(parent, {fromPop: true}); }
@@ -577,6 +629,7 @@ async function restoreFromUrl() {
     if (!path || error.code !== "not_found") throw error;
     deletedMode = true; await navigate(parent, {fromPop: true});
   }
+  taskWorkspace = url.searchParams.get("board") || "";
   if (path) await openFile(path, url.searchParams.get("anchor"), {fromPop: true});
   lastUrl = location.href;
 }
@@ -584,6 +637,9 @@ function bind(id, action) { $(id).addEventListener("click", () => Promise.resolv
 bind("up", () => navigate(pathParent(directory)));
 bind("more", () => loadList(true)); bind("new-document", () => newEntry("document")); bind("new-folder", () => newEntry("directory"));
 bind("browser-more", () => toggleMenu("browser")); bind("file-more", () => toggleMenu("file"));
+bind("tasks-open", () => openTaskBoard(workspaceAt(directory)));
+bind("tasks-back", () => navigate("workspaces/" + taskWorkspace));
+bind("tasks-new", () => newEntry("task"));
 bind("deleted-toggle", async () => { closeMenus(); deletedMode = !deletedMode; await loadList(); $("browser-more").focus(); });
 bind("delete-folder", () => confirmDelete(directory, "directory")); bind("delete-document", () => confirmDelete(file?.path, "file"));
 bind("delete-cancel", closeDelete);
@@ -597,16 +653,17 @@ $("restore-form").addEventListener("submit", event => restoreHistory(event).catc
 $("restore-dialog").addEventListener("cancel", event => { event.preventDefault(); if (!restoring) closeRestore(); });
 $("history-diff-view").addEventListener("change", () => historyView(false)); $("history-source-view").addEventListener("change", () => historyView(true));
 $("history-before").addEventListener("change", () => loadHistoryDetail().catch(report));
-bind("back-file", () => navigate(directory, {restoreScroll: true}));
+bind("back-file", () => taskWorkspace ? openTaskBoard(taskWorkspace) : navigate(directory, {restoreScroll: true}));
 bind("content-tab", () => selectTab("content")); bind("raw-tab", () => selectTab("raw")); bind("links-tab", () => selectTab("links"));
 bind("edit", startEdit); bind("save", save); bind("cancel-edit", async () => { if (await allowLeave()) showTab("raw"); });
 bind("search-open", openSearch); bind("search-close", () => closeSearch()); bind("search-backdrop", () => closeSearch()); bind("search-more", () => runSearch(true));
 bind("help-open", () => openHelp()); bind("help-back", leaveHelp); bind("guide-back", () => openHelp({replace: true}));
-bind("new-cancel", () => { if (!creating) { $("new-dialog").close(); $("browser-more").focus(); } });
+bind("new-cancel", () => { if (!creating) { $("new-dialog").close(); $(newKind === "task" ? "tasks-new" : "browser-more").focus(); } });
 bind("refresh", async () => {
   if (!(await allowLeave())) return;
   if (!$("guide-view").hidden || !$("help-view").hidden) return restoreFromUrl();
   await api("refresh", {}, {});
+  if (!$("tasks-view").hidden) return openTaskBoard(taskWorkspace, {fromPop: true});
   if (!$("file-view").hidden && file) {
     const previousTab = tab;
     await openFile(file.path, null, {fromPop: true});

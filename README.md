@@ -19,6 +19,8 @@ ctm search --scope my-workspace,shared "찾을 내용" --content
 ctm read --scope my-workspace "문서 이름"
 ctm links --scope my-workspace "문서 이름"
 ctm backlinks --scope my-workspace "문서 이름"
+ctm task list --scope my-workspace
+ctm task next --scope my-workspace --json
 ```
 
 - [사용법](docs/usage.md)

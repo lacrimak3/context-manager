@@ -15,6 +15,10 @@ func TestPublicHelpAndCommandOptions(t *testing.T) {
 	expected["ctm history show"] = "help json"
 	expected["ctm history restore"] = "help json"
 	expected["ctm history diff"] = "help json"
+	expected["ctm task"] = "help"
+	for _, name := range []string{"add", "list", "show", "next"} {
+		expected["ctm task "+name] = "help json scope"
+	}
 	pages := HelpPages()
 	if len(pages) != len(expected) {
 		t.Fatalf("help pages: %d", len(pages))

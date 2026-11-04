@@ -353,7 +353,7 @@ func TestCLIProcessesAndEmbeddedAssets(t *testing.T) {
 		t.Fatal(got)
 	}
 	pages := list(t, object(t, api("help", nil))["commands"])
-	if len(pages) != 18 {
+	if len(pages) != 23 {
 		t.Fatalf("help pages: %d", len(pages))
 	}
 	for _, page := range pages {
@@ -374,6 +374,29 @@ func TestCLIProcessesAndEmbeddedAssets(t *testing.T) {
 	if got := f.command(t, 1, "create", "gamma"); !strings.Contains(got, "이름 중복") {
 		t.Fatalf("existing context replaced: %s", got)
 	}
+	for _, scope := range []string{"all", "shared", "alpha,shared", "alpha,beta"} {
+		f.command(t, 2, "task", "next", "--scope", scope)
+	}
+	createdTask := object(t, f.json(t, "task", "add", "검증할 작업", "--scope", "gamma"))
+	taskPath, taskContent := createdTask["path"].(string), createdTask["content"].(string)
+	taskList := object(t, f.json(t, "task", "list", "--scope", "gamma"))
+	taskID := object(t, list(t, taskList["items"])[0])["id"].(string)
+	if got := f.command(t, 0, "task", "show", taskID, "--scope", "gamma"); got != taskContent {
+		t.Fatalf("task source differs: %s", got)
+	}
+	if got := object(t, f.json(t, "task", "next", "--scope", "gamma"))["state"]; got != "none" {
+		t.Fatalf("new manual task selected automatically: %v", got)
+	}
+	taskContent = strings.Replace(taskContent, "execution: manual", "execution: auto", 1)
+	taskContent = strings.Replace(taskContent, "status: todo", "status: doing", 1)
+	writeFixture(t, memory, taskPath, taskContent)
+	f.json(t, "refresh")
+	if got := object(t, f.json(t, "task", "next", "--scope", "gamma"))["state"]; got != "resume" {
+		t.Fatalf("task not resumed: %v", got)
+	}
+	if web := api("tasks", url.Values{"workspace": {"gamma"}}); !reflect.DeepEqual(web, f.json(t, "task", "list", "--scope", "gamma")) {
+		t.Fatal("CLI and viewer task boards differ")
+	}
 	writeFixture(t, memory, "shared/added.md", "# Added\nrebuildsentinel\n")
 	f.json(t, "refresh")
 	hits := list(t, f.json(t, "search", "rebuildsentinel"))
@@ -383,6 +406,9 @@ func TestCLIProcessesAndEmbeddedAssets(t *testing.T) {
 	stop()
 	writeFixture(t, memory, historyPath, "# Changed after restart\n")
 	address, _, stop = f.start(t, memory)
+	if got := object(t, f.json(t, "task", "next", "--scope", "gamma"))["state"]; got != "resume" {
+		t.Fatalf("task lost after restart: %v", got)
+	}
 	history = object(t, f.json(t, "history", historyPath))
 	versions := list(t, history["items"])
 	if len(versions) != 2 {

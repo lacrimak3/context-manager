@@ -83,6 +83,8 @@ func requireResolved(r Resolution) error {
 }
 func (s *Snapshot) Execute(l Layout, q Query, scope Scope, a *Analyzer) (any, error) {
 	switch q.Kind {
+	case "TaskList", "TaskShow", "TaskNext":
+		return s.taskQuery(l, q, scope)
 	case "Tokens":
 		ts, e := a.Analyze(q.Text)
 		return Object{"tokens": ts}, e
@@ -102,6 +104,15 @@ func (s *Snapshot) Execute(l Layout, q Query, scope Scope, a *Analyzer) (any, er
 			}
 		}
 		ds = append(ds, s.Catalog.DuplicateAliases(scope)...)
+		workspaces := map[string]bool{}
+		for _, doc := range s.Catalog.Selected(scope) {
+			if doc.Workspace != nil {
+				workspaces[*doc.Workspace] = true
+			}
+		}
+		for workspace := range workspaces {
+			ds = append(ds, s.Catalog.Tasks(workspace).Diagnostics...)
+		}
 		sort.SliceStable(ds, func(i, j int) bool {
 			a, b := ds[i], ds[j]
 			if a.Path != b.Path {

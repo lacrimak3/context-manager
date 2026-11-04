@@ -47,6 +47,10 @@ Before creating or changing web layouts, navigation, controls, or UI copy, run `
 
 `context.md`가 없으면 `ctm create context-manager`로 생성한다. 자동 생성된 시작 안내와 구분선은 삭제하거나 바꾸지 않는다. 워크스페이스 맥락과 중요한 기억의 링크는 구분선 아래에 추가하고, 상세 기록은 별도 문서에 둔다.
 
+시작할 때 `ctm task next --scope context-manager --json`으로 이어갈 작업을 확인한다. 현재 사용자의 지시를 우선하고, 완료한 뒤 위임된 다음 작업을 확인한다. 독립적으로 이어갈 일은 `ctm task add --scope context-manager "작업 제목"`으로 기록하고, 반환된 문서에 목표·완료 조건·관련 기억·진행과 다음 행동을 작성한다. 사용자가 자동 수행을 위임한 작업만 `execution: auto`로 둔다.
+
+작업의 상태는 `todo`, `doing`, `blocked`, `review`, `done`으로 기록한다. 중단 전에는 다음 행동을, 완료 후에는 결과와 검증 근거를 남긴다. 파일을 직접 수정한 뒤 다음 작업을 조회하기 전에는 `ctm refresh`를 실행한다. 작업이 없거나 확인이 필요하면 임의로 일을 만들어 계속하지 않는다.
+
 조사·설계·결정·작업 기록은 워크스페이스 기억의 Markdown에 작성하고 관련 문서와 링크로 연결한다. 기존 기억을 먼저 확인해 같은 주제는 해당 문서를 갱신한다. 여러 워크스페이스에서 재사용하는 지식은 공용 기억에 둔다. 저장소에 `docs/research`나 `docs/design`을 다시 만들지 않는다. README, README에서 연결한 사용법·개발 안내와 배포되는 도움말은 저장소에서 유지한다.
 
 필요한 명령은 `ctm guide`, 문서 연결 문법은 `ctm guide links`로 확인한다. CTM을 조회할 수 없으면 위 기억 경로의 Markdown을 직접 읽고 편집한다.

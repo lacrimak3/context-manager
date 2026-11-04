@@ -16,6 +16,7 @@ import (
 type AppRequest struct {
 	Kind      string
 	Workspace string
+	Title     string
 	Query     Query
 	Scope     Scope
 	History   HistoryRequest
@@ -28,7 +29,7 @@ type Endpoint struct {
 
 func queryWire(q Query) any {
 	switch q.Kind {
-	case "Read", "Resolve", "Links", "Backlinks":
+	case "Read", "Resolve", "Links", "Backlinks", "TaskShow":
 		return Object{q.Kind: Object{"target": q.Target, "from": q.From}}
 	case "Search":
 		return Object{q.Kind: Object{"query": q.Text, "path_prefix": optional(q.PathPrefix), "content": q.Content, "limit": q.Limit, "all_terms": q.AllTerms}}
@@ -38,6 +39,9 @@ func queryWire(q Query) any {
 	return q.Kind
 }
 func requestWire(r AppRequest) any {
+	if r.Kind == "TaskCreate" {
+		return Object{"TaskCreate": Object{"workspace": r.Workspace, "title": r.Title}}
+	}
 	if r.Kind == "Create" {
 		return Object{"Create": Object{"workspace": r.Workspace}}
 	}
@@ -57,6 +61,16 @@ func decodeRequest(raw json.RawMessage) (AppRequest, error) {
 	var object map[string]json.RawMessage
 	if e := json.Unmarshal(raw, &object); e != nil {
 		return AppRequest{}, e
+	}
+	if data, ok := object["TaskCreate"]; ok && len(object) == 1 {
+		var r struct {
+			Workspace string `json:"workspace"`
+			Title     string `json:"title"`
+		}
+		if e := json.Unmarshal(data, &r); e != nil {
+			return AppRequest{}, e
+		}
+		return AppRequest{Kind: "TaskCreate", Workspace: r.Workspace, Title: r.Title}, nil
 	}
 	if data, ok := object["Create"]; ok && len(object) == 1 {
 		var r struct {
