@@ -8,7 +8,7 @@ The README and docs/usage.md are external user-facing documentation, available w
 
 Help output, bundled usage guides, setup instructions, generated agent instructions, examples, and other documentation shown to users must describe only the current version's behavior and usage.
 
-Keep agent entry templates concise and self-contained for an agent with no conversation history. Explain CTM's purpose, workspace and shared memory locations, startup reading, when to retrieve and record memory, how to resume delegated work, and preservation of the generated Context introduction. Preserve enough context to act; do not optimize for a line count. Put command catalogs, options, examples, field schemas, and detailed procedures in `-h` or external documentation.
+Keep agent entry templates concise and self-contained for an agent with no conversation history. State the purpose, memory locations, startup reading, retrieval/recording triggers, delegated task lookup, and Context preservation. Required actions must name the minimal runnable command, including `ctm task next --scope <WORKSPACE_ID>` for task lookup; avoid vague directions such as "check tasks". Do not expand the template with detailed usage, command catalogs, options, examples, or field schemas; keep those in `-h` or external documentation.
 
 Keep `ctm guide` short and limited to when to read and record memory, how to resume delegated work, and what to preserve. Put command syntax, flags, examples, and task field values in the relevant `-h` output; detailed walkthroughs belong in the README-linked external usage document. Apply this separation whenever adding a feature; do not lengthen the guide or agent template with its usage instructions.
 
@@ -51,6 +51,6 @@ CTM은 세션 간 기억과 할 일을 저장·조회하는 도구다.
 - 시작할 때 `ctm guide`와 `ctm read --scope context-manager context.md`를 읽는다.
 - 이전 작업·결정·해결 방법이 필요하면 기존 기억을 먼저 조회한다.
 - 재사용할 발견과 결정은 해당 기억 폴더의 Markdown에 기록하고 관련 문서를 연결한다.
-- 시작·완료 시 이어갈 작업을 확인하되 현재 사용자 지시를 우선한다. 위임된 일만 이어가고, 중단 전에는 진행과 다음 행동을 남긴다.
+- 시작·완료 시 `ctm task next --scope context-manager`로 이어갈 작업을 확인한다. 현재 사용자 지시를 우선하고 위임된 일만 이어간다. 중단 전에는 진행과 다음 행동을 남긴다.
 - `context.md`의 `# Context` 기본 안내와 구분선은 보존한다. 추가 맥락은 구분선 아래, 상세 기록은 별도 문서에 둔다.
 명령 사용법은 `ctm -h`와 `ctm <명령어> -h`로 확인한다.
