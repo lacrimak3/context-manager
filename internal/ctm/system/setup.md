@@ -38,12 +38,12 @@
 CTM은 세션 간 기억과 할 일을 저장·조회하는 도구다.
 - 워크스페이스: `<WORKSPACE_ID>` · 기억: `<WORKSPACE_MEMORY_PATH>`
 - 공용 기억: `<SHARED_MEMORY_PATH>` — 여러 워크스페이스에서 재사용할 내용
-- 시작할 때 `ctm guide`와 `ctm read --scope <WORKSPACE_ID> context.md`를 읽는다.
+- 시작할 때 `ctm read --scope <WORKSPACE_ID> context.md`를 읽는다.
 - 이전 작업·결정·해결 방법이 필요하면 기존 기억을 먼저 조회한다.
 - 재사용할 발견과 결정은 해당 기억 폴더의 Markdown에 기록하고 관련 문서를 연결한다.
 - 시작·완료 시 `ctm task next --scope <WORKSPACE_ID>`로 이어갈 작업을 확인한다. 현재 사용자 지시를 우선하고 위임된 일만 이어간다. 중단 전에는 진행과 다음 행동을 남긴다.
 - `context.md`의 `# Context` 기본 안내와 구분선은 보존한다. 추가 맥락은 구분선 아래, 상세 기록은 별도 문서에 둔다.
-명령 사용법은 `ctm -h`와 `ctm <명령어> -h`로 확인한다.
+명령 목록은 `ctm -h`, 개별 사용법은 `ctm <명령어> -h`, 문서 연결 문법은 `ctm guide links`로 확인한다.
 ```
 
 선택한 파일에 `## CTM 사용법`이 없으면 끝에 빈 줄을 두고 위 절을 추가한다. 이미 있으면 해당 제목과 본문을 갱신하고 다음 `#` 또는 `##` 제목부터는 유지한다. 다른 제목 아래에 기존 ctm 지침이 있으면 한 곳으로 정리하고 사용자 고유 지침은 유지한다.

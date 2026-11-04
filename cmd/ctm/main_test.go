@@ -224,7 +224,7 @@ func TestCLIProcessesAndEmbeddedAssets(t *testing.T) {
 	}
 	f := cliFixture{binary, isolated, env}
 	f.command(t, 0, "--help")
-	for _, topic := range []string{"usage", "links", "setup"} {
+	for _, topic := range []string{"links", "setup"} {
 		guide := object(t, f.json(t, "guide", topic))
 		if content, ok := guide["content"].(string); !ok || content == "" {
 			t.Fatal(guide)
@@ -330,14 +330,21 @@ func TestCLIProcessesAndEmbeddedAssets(t *testing.T) {
 	if webRead := api("read", url.Values{"path": {"workspaces/alpha/overview.md"}}); !reflect.DeepEqual(webRead, cliRead) {
 		t.Fatal("CLI and HTTP reads differ")
 	}
-	cliGuide := object(t, f.json(t, "guide"))["content"]
-	webGuide := object(t, api("guide", url.Values{"topic": {"usage"}}))["content"]
-	if cliGuide != webGuide {
-		t.Fatal("CLI guide and web usage guide differ")
+	cliGuides := object(t, f.json(t, "guide"))
+	if !reflect.DeepEqual(cliGuides, api("guide", nil)) {
+		t.Fatal("CLI and viewer guide indexes differ")
 	}
-	for _, unwanted := range []string{"ctm web", "ctm create", "ctm history", "## 문서 이력", "## 웹"} {
-		if strings.Contains(cliGuide.(string), unwanted) {
-			t.Fatalf("quick guide contains external usage topic %q", unwanted)
+	if _, exists := cliGuides["content"]; exists || len(list(t, cliGuides["topics"])) != 2 {
+		t.Fatal("guide should list the optional reference documents", cliGuides)
+	}
+	if index := f.command(t, 0, "guide"); !strings.Contains(index, "ctm guide links") || !strings.Contains(index, "ctm guide setup") {
+		t.Fatal(index)
+	}
+	for _, topic := range []string{"setup", "links"} {
+		cliContent := object(t, f.json(t, "guide", topic))["content"]
+		webContent := object(t, api("guide", url.Values{"topic": {topic}}))["content"]
+		if cliContent != webContent {
+			t.Fatalf("CLI and web guide differ: %s", topic)
 		}
 	}
 	historyPath := "workspaces/alpha/overview.md"

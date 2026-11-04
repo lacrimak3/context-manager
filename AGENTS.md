@@ -4,29 +4,19 @@ This workspace develops the Go `ctm` CLI. Use `workspace` for the unit of workin
 
 ## User-facing documentation
 
-The README and docs/usage.md are external user-facing documentation, available without starting ctm. Keep the README-linked docs/development.md in the repository as the build and development guide. Investigation, design, decision, and work records belong in CTM workspace memory. Runtime help and bundled guide/setup/link documents are also user-facing documentation; apply the following user-facing rules to those surfaces.
+사용자용 문서는 `README.md`, `docs/usage.md`, 명령 도움말(`-h`), 내장 안내(`guide`, `setup`, 문서 연결 안내), 생성되는 에이전트 지침과 예시다. `docs/development.md`는 개발 문서다.
 
-Help output, bundled usage guides, setup instructions, generated agent instructions, examples, and other documentation shown to users must describe only the current version's behavior and usage.
+- README와 연결된 사용법·개발 안내는 저장소에 유지한다. 조사·설계·결정 기록은 CTM에 둔다.
+- 문서는 현재 사용자가 해야 할 행동과 결과만 설명한다. 불필요한 배경, 구현 상세, 변경 이력, 반복 설명을 넣지 않는다. 내부 시스템 경로는 노출하지 않는다.
+- `ctm setup`이 출력하는 에이전트 템플릿은 처음 읽는 에이전트에게 필요한 최소 맥락과 진입 명령만 담는다. 기능을 추가할 때마다 상세 설명을 덧붙여 길게 늘리지 않는다.
+- 명령 문법·옵션·예시는 `-h`, 자세한 사용법은 외부 사용 문서에 둔다. 템플릿을 반복하는 별도 필수 가이드를 만들지 않는다.
+- 내장 참고 문서는 CTM이 준비되어 있다고 가정하며, 설치·시작 절차는 외부 문서에 둔다.
 
-Keep agent entry templates concise and self-contained for an agent with no conversation history. State the purpose, memory locations, startup reading, retrieval/recording triggers, delegated task lookup, and Context preservation. Required actions must name the minimal runnable command, including `ctm task next --scope <WORKSPACE_ID>` for task lookup; avoid vague directions such as "check tasks". Do not expand the template with detailed usage, command catalogs, options, examples, or field schemas; keep those in `-h` or external documentation.
+## Setup integration
 
-Keep `ctm guide` short and limited to when to read and record memory, how to resume delegated work, and what to preserve. Put command syntax, flags, examples, and task field values in the relevant `-h` output; detailed walkthroughs belong in the README-linked external usage document. Apply this separation whenever adding a feature; do not lengthen the guide or agent template with its usage instructions.
-
-Completion records must name the scope actually finished. Keep outstanding implementation work as separate tasks, distinguish it from optional extensions, and never describe a completed stage as the entire effort being finished.
-
-Explain directly what the commands do and how to use them. Keep comparisons with previous versions, migration narratives, implementation history, and phrases such as “the new implementation” out of user-facing documentation. Development notes in CTM workspace memory may record design history when useful.
-
-User-facing documents explain user tasks, command usage, and observable results. Keep development details such as runtimes, database engines, extensions, tokenizers, models, indexing algorithms, build architecture, and internal rebuilding out of help, bundled guides, and generated agent usage instructions. Put development information in repository development documents. Expose a technical detail to users only when they must act on it to complete their task.
-
-Do not expose the internal system directory in user guides, help, setup instructions, or normal command output. Users edit memory documents only; provide system documents through commands.
-
-Keep support files in the private system directory under the ctm installation home, not in the OS cache. The user's home is the memory root selected once at web startup: info.home must point there, with shared and workspaces beneath it. Do not expose the outer installation home or data/system container entries. An all-scope query must never include system files.
-
-Setup instructions address the executing agent directly. Follow the existing instruction document's sections and style when adding memory guidance; use its related section rather than generated HTML marker blocks. Refer to the setup-matt-pocock-skills workflow for exploration and integration into existing agent instructions.
-
-For ctm setup, prefer an existing AGENTS.md, then an existing CLAUDE.md. If neither exists, ask the user which file to create before writing it.
-
-Bundled usage guides assume ctm is installed and ready to run. Keep installation, startup, and detailed feature walkthroughs in external documentation rather than embedded `ctm guide`. Start workspace onboarding with `ctm setup`. Prepare ctm-owned support files automatically; do not add a separate `ctm install` command or require users to manage implementation dependencies during ordinary use.
+- 설정 안내는 실행하는 에이전트에게 직접 지시한다. 기존 문서의 관련 절과 스타일에 맞추고 HTML 표시 블록을 추가하지 않는다.
+- 기존 `AGENTS.md`, 다음으로 `CLAUDE.md`를 사용한다. 둘 다 없으면 어느 파일을 만들지 사용자에게 묻는다.
+- `context.md`의 자동 생성된 `# Context` 기본 안내와 구분선은 보존한다.
 
 ## UI design
 
@@ -40,6 +30,8 @@ Before creating or changing web layouts, navigation, controls, or UI copy, run `
 - Start the program only with the explicit ctm web command. Declare home, host, and port on web only. Keep the model, index, and web server in that process; ordinary argv commands reuse it through the shared API. Missing a subcommand is a usage error. Help is explicit, and there is no stdin command loop. Installation copies the executable without registering or starting a service. Keep parsing, transport, and memory operations separate.
 - The CLI queries and interprets memory, scaffolds a workspace with `ctm create`, and restores explicitly selected document versions. Agents follow `ctm setup` to populate memory documents and edit agent entry instructions.
 - Keep ctm system documents, shared memory, and workspace memory distinct.
+- Keep support files in the private system directory under the installation home, not the OS cache. The user-visible home and info.home are the memory root selected at web startup, with shared and workspaces beneath it. All-scope queries exclude system files.
+- Prepare ctm-owned support files automatically; do not add a separate ctm install command or require routine dependency management.
 - Record workspace selection in agent instructions and command arguments. Do not add per-workspace configuration files. If an application configuration file becomes necessary, use JSON or YAML.
 - Run formatting, linting, and meaningful behavior tests for implementation changes.
 
@@ -48,9 +40,9 @@ Before creating or changing web layouts, navigation, controls, or UI copy, run `
 CTM은 세션 간 기억과 할 일을 저장·조회하는 도구다.
 - 워크스페이스: `context-manager` · 기억: `~/.ctm/data/workspaces/context-manager`
 - 공용 기억: `~/.ctm/data/shared` — 여러 워크스페이스에서 재사용할 내용
-- 시작할 때 `ctm guide`와 `ctm read --scope context-manager context.md`를 읽는다.
+- 시작할 때 `ctm read --scope context-manager context.md`를 읽는다.
 - 이전 작업·결정·해결 방법이 필요하면 기존 기억을 먼저 조회한다.
 - 재사용할 발견과 결정은 해당 기억 폴더의 Markdown에 기록하고 관련 문서를 연결한다.
 - 시작·완료 시 `ctm task next --scope context-manager`로 이어갈 작업을 확인한다. 현재 사용자 지시를 우선하고 위임된 일만 이어간다. 중단 전에는 진행과 다음 행동을 남긴다.
 - `context.md`의 `# Context` 기본 안내와 구분선은 보존한다. 추가 맥락은 구분선 아래, 상세 기록은 별도 문서에 둔다.
-명령 사용법은 `ctm -h`와 `ctm <명령어> -h`로 확인한다.
+명령 목록은 `ctm -h`, 개별 사용법은 `ctm <명령어> -h`, 문서 연결 문법은 `ctm guide links`로 확인한다.

@@ -35,8 +35,16 @@ func Print(w io.Writer, kind string, v any, structured bool) error {
 	case "TaskCreate", "TaskList", "TaskShow", "TaskNext":
 		return printTasks(w, kind, v)
 	case "Guide":
-		_, e := fmt.Fprintln(w, object(v)["content"])
-		return e
+		if content, ok := object(v)["content"].(string); ok {
+			_, e := fmt.Fprintln(w, content)
+			return e
+		}
+		for _, topic := range object(v)["topics"].([]ctm.GuideTopic) {
+			if _, e := fmt.Fprintf(w, "ctm guide %s  %s\n", topic.Topic, topic.Title); e != nil {
+				return e
+			}
+		}
+		return nil
 	case "Setup":
 		_, e := fmt.Fprintln(w, object(v)["instructions"])
 		return e
@@ -164,7 +172,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 		name, usage, description, kind string
 		query, document                bool
 	}{
-		{"setup", "setup", "워크스페이스 기억 설정 안내", "Setup", false, false}, {"info", "info", "기억 홈과 폴더 위치 확인", "Info", false, false}, {"guide", "guide [TOPIC]", "사용 안내 읽기", "Guide", false, false},
+		{"setup", "setup", "워크스페이스 기억 설정 안내", "Setup", false, false}, {"info", "info", "기억 홈과 폴더 위치 확인", "Info", false, false}, {"guide", "guide [TOPIC]", "안내 문서 목록 또는 선택한 문서 읽기", "Guide", false, false},
 		{"create", "create WORKSPACE_ID", "워크스페이스 기억과 context.md 생성", "Create", false, false},
 		{"read", "read DOCUMENT", "문서 또는 섹션 읽기", "Read", true, true}, {"links", "links DOCUMENT", "문서가 연결한 대상과 문맥 조회", "Links", true, true}, {"backlinks", "backlinks DOCUMENT", "문서를 연결한 다른 문서와 문맥 조회", "Backlinks", true, true}, {"resolve", "resolve DOCUMENT", "문서 이름이 가리키는 실제 대상 확인", "Resolve", true, true},
 		{"search", "search QUERY", "관련 문서 검색", "Search", true, false}, {"check", "check", "문서 속성과 연결 문제 확인", "Check", true, false}, {"list", "list", "선택한 범위의 문서 목록 조회", "List", true, false}, {"status", "status", "실행 상태 확인", "Status", false, false}, {"refresh", "refresh", "현재 기억 파일을 다시 읽기", "Refresh", false, false}, {"tokens", "tokens TEXT", "검색어 확인", "Tokens", false, false},
@@ -180,6 +188,8 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 		}
 		if d.name == "guide" {
 			cmd.Args = cobra.MaximumNArgs(1)
+			cmd.Long = "인자 없이 실행하면 참고 문서 목록을 보여줍니다. 문서를 선택하면 그 내용을 읽습니다.\n\n문서: setup(워크스페이스 설정), links(Markdown·위키링크와 이름 해석)."
+			cmd.Example = "  ctm guide links"
 		}
 		cmd.Flags().BoolVar(&structured, "json", false, "JSON 결과 출력")
 		if d.query {
@@ -197,16 +207,17 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 			var value any
 			var err error
 			if d.kind == "Guide" {
-				topic := "usage"
-				if len(args) > 0 {
-					topic = args[0]
+				if len(args) == 0 {
+					value = map[string]any{"topics": ctm.GuideTopics()}
+				} else {
+					topic := args[0]
+					if topic != "setup" && topic != "links" {
+						return fmt.Errorf("안내 문서: setup, links")
+					}
+					s, e := ctm.Guide(topic)
+					err = e
+					value = map[string]any{"content": s}
 				}
-				if topic != "usage" && topic != "setup" && topic != "links" {
-					return fmt.Errorf("사용 안내 주제: usage, setup, links")
-				}
-				s, e := ctm.Guide(topic)
-				err = e
-				value = map[string]any{"content": s}
 			} else {
 				req := ctm.AppRequest{Kind: d.kind}
 				if d.kind == "Create" {

@@ -297,15 +297,20 @@ func (w *WebApplication) api(r *http.Request, op string, body []byte) (any, erro
 		}
 		return Object{"items": items, "next_cursor": next}, nil
 	case "guide":
-		titles := map[string]string{"usage": "사용법", "setup": "워크스페이스 설정", "links": "문서 연결"}
+		topics := GuideTopics()
 		if get("topic") == "" {
-			return Object{"topics": []Object{{"topic": "usage", "title": titles["usage"]}, {"topic": "setup", "title": titles["setup"]}, {"topic": "links", "title": titles["links"]}}}, nil
+			return Object{"topics": topics}, nil
 		}
 		v, e := w.Memory.Guide(get("topic"))
 		if e != nil {
 			return nil, e
 		}
-		v["title"] = titles[get("topic")]
+		for _, topic := range topics {
+			if topic.Topic == get("topic") {
+				v["title"] = topic.Title
+				break
+			}
+		}
 		return v, nil
 	case "help":
 		if get("command") == "" {

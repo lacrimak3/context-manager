@@ -619,7 +619,7 @@ async function restoreFromUrl() {
   closeSearch(false); closeThemeMenu();
   const url = new URL(location.href), view = url.searchParams.get("view");
   if (view === "help") return openHelp({fromPop: true});
-  if (view === "guide") return openGuide(url.searchParams.get("topic") || "usage", {fromPop: true});
+  if (view === "guide") return url.searchParams.get("topic") ? openGuide(url.searchParams.get("topic"), {fromPop: true}) : openHelp({fromPop: true});
   if (view === "command") return openCommand(url.searchParams.get("command") || "ctm", {fromPop: true});
   if (view === "tasks") { await openTaskBoard(url.searchParams.get("board") || workspaceAt(url.searchParams.get("path") || ""), {fromPop: true}); lastUrl = location.href; return; }
   const path = url.searchParams.get("file");
