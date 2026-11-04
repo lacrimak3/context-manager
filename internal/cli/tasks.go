@@ -13,6 +13,8 @@ func taskCommand(out io.Writer) *cobra.Command {
 	root := &cobra.Command{Use: "task", Short: "할 일을 기록하고 다음 작업 확인", Args: cobra.NoArgs, RunE: func(_ *cobra.Command, _ []string) error {
 		return fmt.Errorf("task add, list, show, next 중 하나를 지정하세요")
 	}}
+	root.Long = "워크스페이스의 Markdown 작업 문서를 만들고 읽습니다. --scope 또는 CTM_SCOPE에는 워크스페이스 하나를 지정합니다.\n\n작업 속성:\n  kind: task, 고유한 id, title을 작성합니다.\n  status: todo(할 일), doing(진행 중), blocked(막힘), review(검토), done(완료).\n  priority: high, normal, low. 생략하면 normal입니다.\n  execution: manual(기본값) 또는 auto(자동 이어가기를 위임한 작업).\n\n본문에는 목표, 완료 조건, 관련 기억, 진행과 다음 행동, 결과를 남깁니다. 일반 문서의 체크박스는 작업으로 분류하지 않습니다."
+	root.Example = "  ctm task add --scope my-workspace \"작업 제목\"\n  ctm task list --scope my-workspace\n  ctm task show --scope my-workspace task-ID\n  ctm task next --scope my-workspace --json"
 	definitions := []struct{ usage, short, kind string }{
 		{"add TITLE", "할 일 문서 생성", "TaskCreate"},
 		{"list", "워크스페이스 작업 목록", "TaskList"},
@@ -24,6 +26,12 @@ func taskCommand(out io.Writer) *cobra.Command {
 		var scopeText string
 		var structured bool
 		cmd := &cobra.Command{Use: d.usage, Short: d.short, Args: cobra.NoArgs}
+		if d.kind == "TaskCreate" {
+			cmd.Long = "워크스페이스의 tasks 폴더에 작업 문서를 만들고 경로를 출력합니다. 제목은 줄바꿈 없이 1자부터 200자까지 작성합니다. 새 작업은 todo / normal / manual입니다. 반환된 문서의 목표와 완료 조건을 채우고, 작업 속성과 본문은 Markdown에서 편집합니다. 속성 값은 ctm task -h로 확인합니다."
+		}
+		if d.kind == "TaskNext" {
+			cmd.Long = "execution: auto인 작업 중 진행 중인 일을 우선하고, 없으면 할 일을 우선순위와 ID 순서로 선택합니다. 원문과 문서 연결, 선택 이유를 반환하며 상태를 바꾸거나 에이전트를 실행하지 않습니다.\n\n진행 작업이 여러 개이거나 속성·ID에 문제가 있으면 선택을 멈춥니다. blocked, review, done과 manual 작업은 선택하지 않습니다. 파일을 직접 수정한 뒤에는 ctm refresh를 실행하세요."
+		}
 		if d.kind == "TaskShow" || d.kind == "TaskCreate" {
 			cmd.Args = cobra.ExactArgs(1)
 		}

@@ -80,7 +80,7 @@ const root = path.resolve(process.env.CTM_WEB_FIXTURE || ".test-home/web-check")
     assert.ok(helpLabels.every(label=>label.endsWith(" -h")));
     assert.ok(helpLabels.every(label=>!label.includes("ctm help")&&!label.includes("ctm meta")));
     await page.locator("#guide-list").getByRole("button",{name:"워크스페이스 설정",exact:true}).click();
-    await page.locator("#guide-content").getByText("직접 읽고 작성·수정",{exact:false}).waitFor();
+    await page.locator("#guide-content").getByText("워크스페이스 내용은 구분선 아래에 추가한다.",{exact:false}).waitFor();
     await page.getByRole("button",{name:"도움말 목록",exact:true}).click();
     await page.locator("#command-list").getByRole("button",{name:"ctm web -h",exact:true}).click();
     await page.waitForFunction(() => document.getElementById("guide-content").textContent.includes("7420"));

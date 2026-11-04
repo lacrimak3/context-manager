@@ -8,6 +8,12 @@ The README and docs/usage.md are external user-facing documentation, available w
 
 Help output, bundled usage guides, setup instructions, generated agent instructions, examples, and other documentation shown to users must describe only the current version's behavior and usage.
 
+Keep agent entry templates short: include only workspace identity, memory locations, the startup reading command, and preservation of the generated Context introduction. Refer to `ctm guide` for workflow rules. Do not copy command catalogs, options, examples, task field schemas, or detailed procedures into agent entry instructions.
+
+Keep `ctm guide` short and limited to when to read and record memory, how to resume delegated work, and what to preserve. Put command syntax, flags, examples, and task field values in the relevant `-h` output; detailed walkthroughs belong in the README-linked external usage document. Apply this separation whenever adding a feature; do not lengthen the guide or agent template with its usage instructions.
+
+Completion records must name the scope actually finished. Keep outstanding implementation work as separate tasks, distinguish it from optional extensions, and never describe a completed stage as the entire effort being finished.
+
 Explain directly what the commands do and how to use them. Keep comparisons with previous versions, migration narratives, implementation history, and phrases such as “the new implementation” out of user-facing documentation. Development notes in CTM workspace memory may record design history when useful.
 
 User-facing documents explain user tasks, command usage, and observable results. Keep development details such as runtimes, database engines, extensions, tokenizers, models, indexing algorithms, build architecture, and internal rebuilding out of help, bundled guides, and generated agent usage instructions. Put development information in repository development documents. Expose a technical detail to users only when they must act on it to complete their task.
@@ -38,19 +44,6 @@ Before creating or changing web layouts, navigation, controls, or UI copy, run `
 - Run formatting, linting, and meaningful behavior tests for implementation changes.
 
 ## CTM 사용법
-
-- 워크스페이스 ID: `context-manager`
-- 워크스페이스 기억: `~/.ctm/data/workspaces/context-manager`
-- 공용 기억: `~/.ctm/data/shared`
-
-작업을 시작할 때 `ctm read --scope context-manager "workspaces/context-manager/context.md"`로 기억의 진입 문서를 읽는다. 이전 결정, 설계 근거, 해결 방법이나 이어갈 작업이 필요하면 `ctm search --scope context-manager,shared "검색어" --content`로 관련 기억을 확인한다. 문서 관계는 `ctm links`와 `ctm backlinks`로 탐색한다.
-
-`context.md`가 없으면 `ctm create context-manager`로 생성한다. 자동 생성된 시작 안내와 구분선은 삭제하거나 바꾸지 않는다. 워크스페이스 맥락과 중요한 기억의 링크는 구분선 아래에 추가하고, 상세 기록은 별도 문서에 둔다.
-
-시작할 때 `ctm task next --scope context-manager --json`으로 이어갈 작업을 확인한다. 현재 사용자의 지시를 우선하고, 완료한 뒤 위임된 다음 작업을 확인한다. 독립적으로 이어갈 일은 `ctm task add --scope context-manager "작업 제목"`으로 기록하고, 반환된 문서에 목표·완료 조건·관련 기억·진행과 다음 행동을 작성한다. 사용자가 자동 수행을 위임한 작업만 `execution: auto`로 둔다.
-
-작업의 상태는 `todo`, `doing`, `blocked`, `review`, `done`으로 기록한다. 중단 전에는 다음 행동을, 완료 후에는 결과와 검증 근거를 남긴다. 파일을 직접 수정한 뒤 다음 작업을 조회하기 전에는 `ctm refresh`를 실행한다. 작업이 없거나 확인이 필요하면 임의로 일을 만들어 계속하지 않는다.
-
-조사·설계·결정·작업 기록은 워크스페이스 기억의 Markdown에 작성하고 관련 문서와 링크로 연결한다. 기존 기억을 먼저 확인해 같은 주제는 해당 문서를 갱신한다. 여러 워크스페이스에서 재사용하는 지식은 공용 기억에 둔다. 저장소에 `docs/research`나 `docs/design`을 다시 만들지 않는다. README, README에서 연결한 사용법·개발 안내와 배포되는 도움말은 저장소에서 유지한다.
-
-필요한 명령은 `ctm guide`, 문서 연결 문법은 `ctm guide links`로 확인한다. CTM을 조회할 수 없으면 위 기억 경로의 Markdown을 직접 읽고 편집한다.
+기억: `~/.ctm/data/workspaces/context-manager` · 공용: `~/.ctm/data/shared`.
+시작 시 `ctm guide`와 `ctm read --scope context-manager context.md`를 읽는다.
+`context.md`의 `# Context` 기본 안내·구분선은 보존하고 추가 내용은 아래에 둔다. 명령 사용법은 `ctm -h`.

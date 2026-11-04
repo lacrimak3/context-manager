@@ -67,7 +67,7 @@ func TestCreateRequestAndSetupInstructions(t *testing.T) {
 			t.Fatalf("setup missing %q", needle)
 		}
 	}
-	for _, needle := range []string{"ctm read --scope <WORKSPACE_ID>", "ctm search --scope <WORKSPACE_ID>,shared"} {
+	for _, needle := range []string{"ctm read --scope <WORKSPACE_ID>", "ctm guide", "-h", "# Context"} {
 		if !strings.Contains(entry, needle) {
 			t.Fatalf("agent instructions missing %q", needle)
 		}

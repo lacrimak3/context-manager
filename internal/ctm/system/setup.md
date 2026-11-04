@@ -34,38 +34,9 @@
 
 ```markdown
 ## CTM 사용법
-
-- 워크스페이스 ID: `<WORKSPACE_ID>`
-- 워크스페이스 기억: `<WORKSPACE_MEMORY_PATH>`
-- 공용 기억: `<SHARED_MEMORY_PATH>`
-
-작업을 시작할 때 아래 명령으로 워크스페이스의 `context.md`를 읽는다.
-
-`ctm read --scope <WORKSPACE_ID> "workspaces/<WORKSPACE_ID>/context.md"`
-
-`context.md`의 자동 생성된 `# Context` 제목과 `---` 구분선 사이의 기본 안내 및 구분선을 유지한다. 워크스페이스 맥락과 관련 문서 링크는 구분선 아래에서 관리하고, 상세 기록은 별도 문서에 둔다.
-
-시작할 때 `ctm task next --scope <WORKSPACE_ID> --json`으로 이어갈 작업을 확인한다. 사용자의 현재 지시를 우선하고, 그 일을 마치면 위임된 다음 작업을 확인한다. 작업이 없거나 확인이 필요하다고 나오면 임의로 일을 만들어 계속하지 않는다.
-
-독립적으로 이어갈 일은 `ctm task add --scope <WORKSPACE_ID> "작업 제목"`으로 기록한다. 생성된 문서에 목표, 완료 조건, 관련 기억, 진행과 다음 행동을 작성한다. 작은 단계는 작업 본문의 체크리스트로 기록한다. 작업 목록은 `ctm task list --scope <WORKSPACE_ID>`로 확인한다.
-
-새 작업의 `execution`은 `manual`이다. 사용자가 자동으로 이어서 수행하도록 위임한 작업만 `auto`로 바꾼다. 착수하면 `status: doing`, 입력이나 해결이 필요하면 `blocked`, 검토를 기다리면 `review`, 완료 조건을 확인하면 `done`으로 기록한다. 중단 전에는 다음 행동을, 완료 후에는 결과와 검증 근거를 남긴다. 파일을 직접 수정한 뒤 다음 작업을 조회하기 전에는 `ctm refresh`를 실행한다. 다음 작업 조회는 문서를 변경하거나 에이전트를 실행하지 않는다.
-
-기억은 Markdown 파일이다. 위 워크스페이스 기억 폴더와 공용 기억 폴더에서 파일을 직접 읽고 작성·수정할 수 있다.
-
-작업을 이어받거나 이전 결정, 해결 방법, 선호와 제약이 필요할 때 관련 기억을 조회한다. 이미 다룬 문제를 다시 조사할 때도 기존 기록을 먼저 확인한다.
-
-- 검색: `ctm search --scope <WORKSPACE_ID>,shared "검색어"`
-- 검색 결과의 본문 포함: `ctm search --scope <WORKSPACE_ID>,shared "검색어" --content`
-- 문서 읽기: `ctm read --scope <WORKSPACE_ID>,shared "문서 이름 또는 경로"`
-- 연결된 문서: `ctm links --scope <WORKSPACE_ID>,shared "문서"`
-- 이 문서를 참조하는 문서: `ctm backlinks --scope <WORKSPACE_ID>,shared "문서"`
-
-재사용할 결정과 발견이 생기거나 사용자가 기억해두라고 요청하면 Markdown으로 기록한다. 이 작업 맥락에 속하는 내용은 워크스페이스 기억 폴더에, 여러 워크스페이스에서 함께 사용할 내용은 공용 기억 폴더에 쓴다. 기존 기록을 확인해 같은 내용은 해당 문서에 반영한다.
-
-관련 문서가 있으면 관계를 설명하는 문장과 함께 위키링크 또는 Markdown 링크로 연결한다. 문서를 더 찾아볼 때는 검색 결과나 링크의 경로를 사용한다.
-
-추가 명령이 필요하면 `ctm guide`, 문서 연결 문법이 필요하면 `ctm guide links`를 조회한다.
+기억: `<WORKSPACE_MEMORY_PATH>` · 공용: `<SHARED_MEMORY_PATH>`.
+시작 시 `ctm guide`와 `ctm read --scope <WORKSPACE_ID> context.md`를 읽는다.
+`context.md`의 `# Context` 기본 안내·구분선은 보존하고 추가 내용은 아래에 둔다. 명령 사용법은 `ctm -h`.
 ```
 
 선택한 파일에 `## CTM 사용법`이 없으면 끝에 빈 줄을 두고 위 절을 추가한다. 이미 있으면 해당 제목과 본문을 갱신하고 다음 `#` 또는 `##` 제목부터는 유지한다. 다른 제목 아래에 기존 ctm 지침이 있으면 한 곳으로 정리하고 사용자 고유 지침은 유지한다.
