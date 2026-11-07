@@ -20,6 +20,7 @@ type AppRequest struct {
 	Query     Query
 	Scope     Scope
 	History   HistoryRequest
+	Handoff   HandoffRequest
 }
 type Endpoint struct {
 	URL      string `json:"url"`
@@ -39,6 +40,9 @@ func queryWire(q Query) any {
 	return q.Kind
 }
 func requestWire(r AppRequest) any {
+	if r.Kind == "HandoffSave" || r.Kind == "HandoffClose" {
+		return Object{r.Kind: r.Handoff}
+	}
 	if r.Kind == "TaskCreate" {
 		return Object{"TaskCreate": Object{"workspace": r.Workspace, "title": r.Title}}
 	}
@@ -61,6 +65,17 @@ func decodeRequest(raw json.RawMessage) (AppRequest, error) {
 	var object map[string]json.RawMessage
 	if e := json.Unmarshal(raw, &object); e != nil {
 		return AppRequest{}, e
+	}
+	for _, kind := range []string{"HandoffSave", "HandoffClose"} {
+		if data, ok := object[kind]; ok && len(object) == 1 {
+			var request HandoffRequest
+			decoder := json.NewDecoder(bytes.NewReader(data))
+			decoder.DisallowUnknownFields()
+			if err := decoder.Decode(&request); err != nil {
+				return AppRequest{}, err
+			}
+			return AppRequest{Kind: kind, Handoff: request}, nil
+		}
 	}
 	if data, ok := object["TaskCreate"]; ok && len(object) == 1 {
 		var r struct {

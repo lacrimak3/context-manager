@@ -269,6 +269,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 	}
 	root.AddCommand(historyCommand(out))
 	root.AddCommand(taskCommand(out))
+	root.AddCommand(handoffCommand(out))
 	root.InitDefaultHelpCmd()
 	return root
 }

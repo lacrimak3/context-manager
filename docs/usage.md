@@ -62,6 +62,19 @@ ctm read "workspaces/my-workspace/인증.md#오류 처리"
 
 각 명령의 옵션은 `ctm search -h`, `ctm read -h`처럼 확인합니다.
 
+## 다른 에이전트에게 넘기기
+
+하던 일을 중단하거나 다른 에이전트에게 넘길 때는 `ctm handoff -h`의 절차를 따릅니다. 작성할 항목과 그대로 실행할 수 있는 예시는 `ctm handoff save -h`에서 확인합니다. 여러 일은 각각의 문서로 남깁니다.
+
+저장하면 내용을 Markdown 문서로 남기고 `context.md`에 문서 링크와 다음 행동을 연결합니다.
+
+```sh
+ctm handoff -h
+ctm handoff save -h
+```
+
+처음 저장할 때는 `--data`에 여덟 항목을 채운 JSON을 전달합니다. 같은 기록을 고칠 때는 `ctm handoff save DOCUMENT`에 문서를 지정하고 여덟 항목을 모두 보냅니다. 더 이상 넘길 내용이 없으면 `ctm handoff close DOCUMENT --scope my-workspace`로 마칩니다. 문서는 보존하고 `context.md`에서 해당 링크를 제거합니다.
+
 ## 할 일 기록과 다음 작업
 
 워크스페이스 안에서 이어갈 일을 작업 문서로 기록합니다.

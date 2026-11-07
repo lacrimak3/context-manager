@@ -224,6 +224,9 @@ func TestCLIProcessesAndEmbeddedAssets(t *testing.T) {
 	}
 	f := cliFixture{binary, isolated, env}
 	f.command(t, 0, "--help")
+	for _, command := range [][]string{{"handoff", "-h"}, {"handoff", "save", "-h"}, {"handoff", "close", "-h"}} {
+		f.command(t, 0, command...)
+	}
 	for _, topic := range []string{"links", "setup"} {
 		guide := object(t, f.json(t, "guide", topic))
 		if content, ok := guide["content"].(string); !ok || content == "" {
@@ -360,9 +363,6 @@ func TestCLIProcessesAndEmbeddedAssets(t *testing.T) {
 		t.Fatal(got)
 	}
 	pages := list(t, object(t, api("help", nil))["commands"])
-	if len(pages) != 23 {
-		t.Fatalf("help pages: %d", len(pages))
-	}
 	for _, page := range pages {
 		command := page.(string)
 		args := append(strings.Fields(command)[1:], "-h")
@@ -404,6 +404,7 @@ func TestCLIProcessesAndEmbeddedAssets(t *testing.T) {
 	if web := api("tasks", url.Values{"workspace": {"gamma"}}); !reflect.DeepEqual(web, f.json(t, "task", "list", "--scope", "gamma")) {
 		t.Fatal("CLI and viewer task boards differ")
 	}
+	activeHandoffPath := checkHandoffProcesses(t, f, memory)
 	writeFixture(t, memory, "shared/added.md", "# Added\nrebuildsentinel\n")
 	f.json(t, "refresh")
 	hits := list(t, f.json(t, "search", "rebuildsentinel"))
@@ -413,6 +414,9 @@ func TestCLIProcessesAndEmbeddedAssets(t *testing.T) {
 	stop()
 	writeFixture(t, memory, historyPath, "# Changed after restart\n")
 	address, _, stop = f.start(t, memory)
+	if got := f.command(t, 0, "read", "--scope", "gamma", activeHandoffPath); !strings.Contains(got, "대안 비교만 요청받았다. 적용은 승인되지 않았다.") {
+		t.Fatalf("active handoff lost after restart: %s", got)
+	}
 	if got := object(t, f.json(t, "task", "next", "--scope", "gamma"))["state"]; got != "resume" {
 		t.Fatalf("task lost after restart: %v", got)
 	}

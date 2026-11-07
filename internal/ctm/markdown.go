@@ -17,16 +17,19 @@ import (
 )
 
 type Heading struct {
-	Title   string `json:"title"`
-	Slug    string `json:"slug"`
-	Level   int    `json:"level"`
-	Line    int    `json:"line"`
-	EndLine int    `json:"end_line"`
+	Title         string `json:"title"`
+	Slug          string `json:"slug"`
+	Level         int    `json:"level"`
+	Line          int    `json:"line"`
+	EndLine       int    `json:"end_line"`
+	syntaxEndLine int
 }
 type Parsed struct {
-	Headings []Heading
-	Body     string
-	Wiki     string
+	Headings   []Heading
+	Body       string
+	Wiki       string
+	listItems  map[int]int
+	appendSafe bool
 }
 
 func sourceLines(s string) []string {
@@ -90,10 +93,37 @@ func ParseMarkdown(s string) Parsed {
 	src := []byte(body)
 	root := headingParser().Parser().Parse(text.NewReader(src))
 	hs := []Heading{}
+	var listItems map[int]int
 	counts := map[string]int{}
+	appendSafe := true
+	if last := root.LastChild(); last != nil {
+		switch last.Kind() {
+		case ast.KindFencedCodeBlock:
+			end := 0
+			if last.Lines().Len() > 0 {
+				end = last.Lines().At(last.Lines().Len() - 1).Stop
+			} else if info := last.(*ast.FencedCodeBlock).Info; info != nil {
+				end = info.Segment.Stop
+			}
+			appendSafe = end > 0 && end < len(strings.TrimRight(body, " \t\r\n"))
+		case ast.KindHTMLBlock:
+			appendSafe = false
+		}
+	}
 	_ = ast.Walk(root, func(n ast.Node, enter bool) (ast.WalkStatus, error) {
 		if !enter {
 			return ast.WalkContinue, nil
+		}
+		if n.Kind() == ast.KindListItem {
+			first := n.FirstChild()
+			if first != nil && (first.Kind() == ast.KindTextBlock || first.Kind() == ast.KindParagraph) && first.Lines().Len() > 0 {
+				pos := first.Lines().At(0).Start
+				if listItems == nil {
+					listItems = map[int]int{}
+				}
+				line := strings.Count(body[:pos], "\n") + 1
+				listItems[line] = pos - strings.LastIndex(body[:pos], "\n") - 1
+			}
 		}
 		if h, ok := n.(*ast.Heading); ok {
 			title := headingText(h, src)
@@ -107,7 +137,17 @@ func ParseMarkdown(s string) Parsed {
 			if h.Lines().Len() > 0 {
 				pos = h.Lines().At(0).Start
 			}
-			hs = append(hs, Heading{title, id, h.Level, strings.Count(body[:pos], "\n") + 1, max(1, len(sourceLines(s)))})
+			line := strings.Count(body[:pos], "\n") + 1
+			syntaxEnd := line
+			if h.Lines().Len() > 0 {
+				last := h.Lines().At(h.Lines().Len() - 1)
+				syntaxEnd = strings.Count(body[:max(last.Start, last.Stop-1)], "\n") + 1
+				start := strings.LastIndex(body[:pos], "\n") + 1
+				if strings.TrimSpace(body[start:pos]) != strings.Repeat("#", h.Level) {
+					syntaxEnd++
+				}
+			}
+			hs = append(hs, Heading{title, id, h.Level, line, max(1, len(sourceLines(s))), syntaxEnd})
 		}
 		switch n.Kind() {
 		case ast.KindFencedCodeBlock, ast.KindCodeBlock, ast.KindHTMLBlock:
@@ -141,7 +181,7 @@ func ParseMarkdown(s string) Parsed {
 			}
 		}
 	}
-	return Parsed{hs, body, string(b)}
+	return Parsed{hs, body, string(b), listItems, appendSafe}
 }
 func headingText(n ast.Node, src []byte) string {
 	var b strings.Builder

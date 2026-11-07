@@ -55,6 +55,10 @@ func (w *WebApplication) command(body []byte) (any, error) {
 		return nil, e
 	}
 	switch r.Kind {
+	case "HandoffSave":
+		return w.Memory.SaveHandoff(r.Handoff)
+	case "HandoffClose":
+		return w.Memory.CloseHandoff(r.Handoff)
 	case "TaskCreate":
 		return w.Memory.CreateTask(r.Workspace, r.Title)
 	case "History":

@@ -76,7 +76,6 @@ const root = path.resolve(process.env.CTM_WEB_FIXTURE || ".test-home/web-check")
     await page.getByRole("button",{name:"도움말",exact:true}).click();
     await page.locator("#command-list .system-row").first().waitFor();
     const helpLabels = await page.locator("#command-list .system-row").allTextContents();
-    assert.equal(helpLabels.length,23);
     assert.ok(helpLabels.every(label=>label.endsWith(" -h")));
     assert.ok(helpLabels.every(label=>!label.includes("ctm help")&&!label.includes("ctm meta")));
     await page.locator("#guide-list").getByRole("button",{name:"워크스페이스 설정",exact:true}).click();

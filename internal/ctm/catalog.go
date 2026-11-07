@@ -59,6 +59,10 @@ type Document struct {
 	Plain        string    `json:"-"`
 	Body         string    `json:"-"`
 	Wiki         string    `json:"-"`
+	links        []Link
+	listItems    map[int]int
+	metadataErr  error
+	appendSafe   bool
 }
 type Diagnostic struct {
 	Kind       string   `json:"kind"`
@@ -123,7 +127,7 @@ func LoadCatalog(l Layout, e *Engine) (*Catalog, error) {
 			return err
 		}
 		rel = filepath.ToSlash(rel)
-		space, workspace := ownership(rel)
+		space, _ := ownership(rel)
 		if space == "unknown" {
 			return nil
 		}
@@ -134,82 +138,13 @@ func LoadCatalog(l Layout, e *Engine) (*Catalog, error) {
 		if !utf8.Valid(b) {
 			return errf("UTF-8 문서를 읽을 수 없습니다: %s", p)
 		}
-		source := string(b)
-		parsed := ParseMarkdown(source)
-		metadata, err := e.Metadata(source)
-		if err != nil {
-			c.Diagnostics = append(c.Diagnostics, Diagnostic{"invalid_frontmatter", rel, 1, err.Error(), []string{}})
-			metadata = Object{}
-		}
-		title, ok := metadata["title"].(string)
-		if !ok {
-			if len(parsed.Headings) > 0 {
-				title = parsed.Headings[0].Title
-			} else {
-				title = strings.TrimSuffix(filepath.Base(p), ext)
-			}
-		}
-		aliases := []string{}
-		valid := true
-		switch v := metadata["aliases"].(type) {
-		case string:
-			aliases = append(aliases, v)
-		case []any:
-			for _, a := range v {
-				s, ok := a.(string)
-				if !ok {
-					valid = false
-				}
-				aliases = append(aliases, s)
-			}
-		case nil:
-		default:
-			valid = false
-		}
-		if !valid {
-			aliases = []string{}
-			c.Diagnostics = append(c.Diagnostics, Diagnostic{"invalid_aliases", rel, 1, "aliases에는 문자열 또는 문자열 목록을 사용하세요", []string{}})
-		}
-		plain, err := e.Plain(source)
+		doc, diagnostics, err := parseDocument(l, e, rel, string(b))
 		if err != nil {
 			return err
 		}
-		for _, wiki := range []bool{false, true} {
-			input := parsed.Body
-			if wiki {
-				input = parsed.Wiki
-			}
-			values, err := e.Links(input, wiki)
-			if err != nil {
-				return err
-			}
-			for _, v := range values {
-				raw := str(v["url"])
-				labelKey := "text"
-				kind := "markdown"
-				var fragment *string
-				if wiki {
-					raw = str(v["target"])
-					labelKey = "alias"
-					kind = "wiki"
-					if f, ok := v["anchor"].(string); ok {
-						fragment = ptr(strings.TrimPrefix(f, "#"))
-					}
-				} else {
-					raw, fragment = splitFragment(raw)
-				}
-				line := integer(v["line_number"])
-				if line == 0 {
-					line = 1
-				}
-				var label *string
-				if s, ok := v[labelKey].(string); ok {
-					label = &s
-				}
-				c.Links = append(c.Links, Link{rel, raw, fragment, label, line, kind, excerpt(source, line, 1)})
-			}
-		}
-		c.Documents = append(c.Documents, &Document{rel, p, space, workspace, title, aliases, metadata, parsed.Headings, source, plain, parsed.Body, parsed.Wiki})
+		c.Diagnostics = append(c.Diagnostics, diagnostics...)
+		c.Links = append(c.Links, doc.links...)
+		c.Documents = append(c.Documents, doc)
 		return nil
 	})
 	if err != nil {
@@ -227,6 +162,113 @@ func LoadCatalog(l Layout, e *Engine) (*Catalog, error) {
 		return a.Target < b.Target
 	})
 	return c, nil
+}
+
+// parseDocument is the shared analysis path for catalog loads and fresh sources.
+func parseDocument(l Layout, e *Engine, path, source string) (*Document, []Diagnostic, error) {
+	parsed := ParseMarkdown(source)
+	diagnostics := []Diagnostic{}
+	metadata, err := e.Metadata(source)
+	metadataErr := err
+	if err != nil {
+		diagnostics = append(diagnostics, Diagnostic{"invalid_frontmatter", path, 1, err.Error(), []string{}})
+		metadata = Object{}
+	}
+	title, ok := metadata["title"].(string)
+	if !ok {
+		if len(parsed.Headings) > 0 {
+			title = parsed.Headings[0].Title
+		} else {
+			title = strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+		}
+	}
+	aliases := []string{}
+	valid := true
+	switch v := metadata["aliases"].(type) {
+	case string:
+		aliases = append(aliases, v)
+	case []any:
+		for _, a := range v {
+			s, ok := a.(string)
+			if !ok {
+				valid = false
+			}
+			aliases = append(aliases, s)
+		}
+	case nil:
+	default:
+		valid = false
+	}
+	if !valid {
+		aliases = []string{}
+		diagnostics = append(diagnostics, Diagnostic{"invalid_aliases", path, 1, "aliases에는 문자열 또는 문자열 목록을 사용하세요", []string{}})
+	}
+	plain, err := e.Plain(source)
+	if err != nil {
+		return nil, nil, err
+	}
+	links, err := documentLinks(e, path, source, parsed)
+	if err != nil {
+		return nil, nil, err
+	}
+	space, workspace := ownership(path)
+	return &Document{
+		Path: path, AbsolutePath: filepath.Join(l.Home, filepath.FromSlash(path)),
+		Space: space, Workspace: workspace, Title: title, Aliases: aliases,
+		Metadata: metadata, Headings: parsed.Headings, Source: source,
+		Plain: plain, Body: parsed.Body, Wiki: parsed.Wiki,
+		links: links, listItems: parsed.listItems, metadataErr: metadataErr,
+		appendSafe: parsed.appendSafe,
+	}, diagnostics, nil
+}
+
+// documentForSource reuses analysis only when it describes the current source.
+func (c *Catalog) documentForSource(l Layout, e *Engine, path, source string) (*Document, error) {
+	if doc := c.Document(path); doc != nil && doc.Source == source {
+		return doc, nil
+	}
+	doc, _, err := parseDocument(l, e, path, source)
+	return doc, err
+}
+
+func documentLinks(e *Engine, path, source string, parsed Parsed) ([]Link, error) {
+	links := []Link{}
+	for _, wiki := range []bool{false, true} {
+		input := parsed.Body
+		if wiki {
+			input = parsed.Wiki
+		}
+		values, err := e.Links(input, wiki)
+		if err != nil {
+			return nil, err
+		}
+		for _, v := range values {
+			raw := str(v["url"])
+			labelKey := "text"
+			kind := "markdown"
+			var fragment *string
+			if wiki {
+				raw = str(v["target"])
+				labelKey = "alias"
+				kind = "wiki"
+				if f, ok := v["anchor"].(string); ok {
+					fragment = ptr(strings.TrimPrefix(f, "#"))
+				}
+			} else {
+				raw, fragment = splitFragment(raw)
+			}
+			line := integer(v["line_number"])
+			if line == 0 {
+				line = 1
+			}
+			var label *string
+			if s, ok := v[labelKey].(string); ok {
+				label = &s
+			}
+			links = append(links, Link{path, raw, fragment, label, line, kind, excerpt(source, line, 1)})
+		}
+	}
+	return links, nil
 }
 func (c *Catalog) Document(path string) *Document {
 	for _, d := range c.Documents {
