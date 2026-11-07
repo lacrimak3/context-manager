@@ -224,9 +224,6 @@ func TestCLIProcessesAndEmbeddedAssets(t *testing.T) {
 	}
 	f := cliFixture{binary, isolated, env}
 	f.command(t, 0, "--help")
-	for _, command := range [][]string{{"handoff", "-h"}, {"handoff", "save", "-h"}, {"handoff", "close", "-h"}} {
-		f.command(t, 0, command...)
-	}
 	for _, topic := range []string{"links", "setup"} {
 		guide := object(t, f.json(t, "guide", topic))
 		if content, ok := guide["content"].(string); !ok || content == "" {
@@ -384,7 +381,7 @@ func TestCLIProcessesAndEmbeddedAssets(t *testing.T) {
 	for _, scope := range []string{"all", "shared", "alpha,shared", "alpha,beta"} {
 		f.command(t, 2, "task", "next", "--scope", scope)
 	}
-	createdTask := object(t, f.json(t, "task", "add", "검증할 작업", "--scope", "gamma"))
+	createdTask := object(t, f.json(t, "task", "add", "검증할 작업", "--scope", "gamma", "--data", `{"request":"동점 순서만 수정한다. 배포는 승인되지 않았다.","acceptance":["동점 순서를 유지한다."],"current":"수정할 함수를 확인했다.","next":"정렬 조건을 반영한다.","references":["[개요](../../alpha/overview.md)"]}`))
 	taskPath, taskContent := createdTask["path"].(string), createdTask["content"].(string)
 	taskList := object(t, f.json(t, "task", "list", "--scope", "gamma"))
 	taskID := object(t, list(t, taskList["items"])[0])["id"].(string)
@@ -394,17 +391,16 @@ func TestCLIProcessesAndEmbeddedAssets(t *testing.T) {
 	if got := object(t, f.json(t, "task", "next", "--scope", "gamma"))["state"]; got != "none" {
 		t.Fatalf("new manual task selected automatically: %v", got)
 	}
-	taskContent = strings.Replace(taskContent, "execution: manual", "execution: auto", 1)
-	taskContent = strings.Replace(taskContent, "status: todo", "status: doing", 1)
-	writeFixture(t, memory, taskPath, taskContent)
-	f.json(t, "refresh")
+	updatedTask := object(t, f.json(t, "task", "update", taskID, "--scope", "gamma", "--data", `{"status":"doing","execution":"auto","current":"정렬 조건을 반영했다.","next":"동점 경계 조건을 검증한다."}`))
+	if updatedTask["path"] != taskPath || !strings.Contains(updatedTask["content"].(string), "배포는 승인되지 않았다.") || !strings.Contains(updatedTask["content"].(string), "동점 경계 조건을 검증한다.") {
+		t.Fatalf("checkpoint lost task identity or context: %v", updatedTask)
+	}
 	if got := object(t, f.json(t, "task", "next", "--scope", "gamma"))["state"]; got != "resume" {
 		t.Fatalf("task not resumed: %v", got)
 	}
 	if web := api("tasks", url.Values{"workspace": {"gamma"}}); !reflect.DeepEqual(web, f.json(t, "task", "list", "--scope", "gamma")) {
 		t.Fatal("CLI and viewer task boards differ")
 	}
-	activeHandoffPath := checkHandoffProcesses(t, f, memory)
 	writeFixture(t, memory, "shared/added.md", "# Added\nrebuildsentinel\n")
 	f.json(t, "refresh")
 	hits := list(t, f.json(t, "search", "rebuildsentinel"))
@@ -414,11 +410,9 @@ func TestCLIProcessesAndEmbeddedAssets(t *testing.T) {
 	stop()
 	writeFixture(t, memory, historyPath, "# Changed after restart\n")
 	address, _, stop = f.start(t, memory)
-	if got := f.command(t, 0, "read", "--scope", "gamma", activeHandoffPath); !strings.Contains(got, "대안 비교만 요청받았다. 적용은 승인되지 않았다.") {
-		t.Fatalf("active handoff lost after restart: %s", got)
-	}
-	if got := object(t, f.json(t, "task", "next", "--scope", "gamma"))["state"]; got != "resume" {
-		t.Fatalf("task lost after restart: %v", got)
+	resumed := object(t, f.json(t, "task", "next", "--scope", "gamma"))
+	if resumed["state"] != "resume" || !strings.Contains(object(t, resumed["document"])["content"].(string), "동점 경계 조건을 검증한다.") {
+		t.Fatalf("task checkpoint lost after restart: %v", resumed)
 	}
 	history = object(t, f.json(t, "history", historyPath))
 	versions := list(t, history["items"])

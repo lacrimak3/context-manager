@@ -62,25 +62,13 @@ ctm read "workspaces/my-workspace/인증.md#오류 처리"
 
 각 명령의 옵션은 `ctm search -h`, `ctm read -h`처럼 확인합니다.
 
-## 다른 에이전트에게 넘기기
-
-하던 일을 중단하거나 다른 에이전트에게 넘길 때는 `ctm handoff -h`의 절차를 따릅니다. 작성할 항목과 그대로 실행할 수 있는 예시는 `ctm handoff save -h`에서 확인합니다. 여러 일은 각각의 문서로 남깁니다.
-
-저장하면 내용을 Markdown 문서로 남기고 `context.md`에 문서 링크와 다음 행동을 연결합니다.
-
-```sh
-ctm handoff -h
-ctm handoff save -h
-```
-
-처음 저장할 때는 `--data`에 여덟 항목을 채운 JSON을 전달합니다. 같은 기록을 고칠 때는 `ctm handoff save DOCUMENT`에 문서를 지정하고 여덟 항목을 모두 보냅니다. 더 이상 넘길 내용이 없으면 `ctm handoff close DOCUMENT --scope my-workspace`로 마칩니다. 문서는 보존하고 `context.md`에서 해당 링크를 제거합니다.
-
 ## 할 일 기록과 다음 작업
 
 워크스페이스 안에서 이어갈 일을 작업 문서로 기록합니다.
 
 ```sh
 ctm task add --scope my-workspace "검색 결과 문맥 확인"
+ctm task update --scope my-workspace task-ID --data '{"current":"수정 완료, 검증 전","next":"경계 조건을 검증한다"}'
 ctm task list --scope my-workspace
 ctm task show --scope my-workspace task-ID
 ctm task next --scope my-workspace --json
@@ -88,28 +76,15 @@ ctm task next --scope my-workspace --json
 
 `add`는 해당 워크스페이스의 `tasks/`에 Markdown 문서를 만들고 경로를 출력합니다. 반환된 문서에 목표, 완료 조건, 관련 기억, 진행과 다음 행동, 결과를 작성합니다. 제목이나 파일 이름을 바꿔도 `id`는 유지하세요. 작업 본문의 작은 단계는 체크리스트로 적을 수 있습니다.
 
-작업의 속성 예시는 다음과 같습니다.
+`add --data`로 내용을 채워 만들거나, `update ID --data`로 바꿀 항목만 전달해 갱신합니다. 나머지 내용은 유지됩니다. 작성할 항목과 예시는 `ctm task add -h`, `ctm task update -h`에서 확인합니다.
 
-```yaml
-kind: task
-id: task-example
-title: 검색 결과 문맥 확인
-status: todo
-priority: normal
-execution: manual
-```
+중단하기 전에는 같은 작업에 현재 상황과 다음 행동을 남깁니다. 결정과 이유, 막힌 점, 관련 자료도 함께 기록합니다. 이어받을 때는 목록에서 작업을 골라 `show`로 읽습니다. 여러 일을 묶으려면 작업 문서에서 하위 작업을 연결합니다.
 
-| 속성 | 값과 의미 |
-| --- | --- |
-| `status` | `todo` 할 일, `doing` 진행 중, `blocked` 해결이나 입력 필요, `review` 검토 대기, `done` 완료 |
-| `priority` | `high` 높음, `normal` 보통, `low` 낮음. 생략하면 `normal` |
-| `execution` | `manual` 직접 지정, `auto` 자동 이어가기. 생략하면 `manual` |
+자동 이어가기를 위임받은 작업은 `execution: auto`로 지정하고 `next`로 확인합니다. 진행 중인 작업을 먼저 이어가고, 없으면 할 일을 우선순위에 따라 고릅니다.
 
-자동으로 이어서 수행하도록 위임한 작업만 `execution: auto`로 바꿉니다. 현재 사용자의 지시를 우선하고, 완료 후 다음 위임 작업을 확인합니다. `next`는 자동 이어가기 작업 중 `doing`을 먼저 보여주고, 없으면 `todo`를 우선순위와 ID 순서로 선택합니다. 선택된 작업의 원문과 관련 문서 연결, 선택 이유를 함께 반환합니다. 작업 상태를 바꾸거나 에이전트를 실행하지는 않습니다.
+입력이 필요하면 `status: blocked`와 필요한 내용을, 검토를 기다리면 `status: review`를 남깁니다. 완료 조건을 확인하면 결과와 검증 근거를 적고 `status: done`으로 바꿉니다.
 
-자동 이어가기의 진행 작업이 여러 개이거나 작업 속성·ID에 문제가 있으면 선택을 멈추고 확인할 내용을 반환합니다. `blocked`, `review`, `done`과 수동 작업은 자동 선택하지 않습니다. 막혔을 때는 이유와 필요한 입력을, 중단하기 전에는 다음 행동을 남기고, 완료 조건을 확인한 뒤 결과와 검증 근거를 기록합니다.
-
-작업 명령의 `--scope`에는 워크스페이스 하나를 지정합니다. `CTM_SCOPE`로도 지정할 수 있으며, 공용 공간이나 전체 범위·여러 워크스페이스는 선택할 수 없습니다. 문서를 직접 편집한 뒤 결과가 갱신되지 않으면 `ctm refresh`를 실행합니다. 일반 문서의 체크박스는 작업 목록에 포함하지 않습니다.
+`--scope`나 `CTM_SCOPE`에 워크스페이스 하나를 지정합니다. 문서를 직접 고친 내용이 조회에 반영되지 않으면 `ctm refresh`를 실행합니다.
 
 웹에서는 워크스페이스 폴더의 **더보기 → 작업판**에서 상태별 작업과 다음 작업을 확인합니다. **새 작업**으로 문서를 만들고 목표와 완료 조건을 작성하세요. 작업을 열면 기존 문서 읽기·원문 편집·이력·연결 기능을 사용할 수 있습니다.
 

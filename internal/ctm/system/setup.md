@@ -41,7 +41,7 @@ CTM은 세션 간 기억과 할 일을 저장·조회하는 도구다.
 - 시작할 때 `ctm read --scope <WORKSPACE_ID> context.md`를 읽는다.
 - 이전 작업·결정·해결 방법이 필요하면 기존 기억을 먼저 조회한다.
 - 재사용할 발견과 결정은 해당 기억 폴더의 Markdown에 기록하고 관련 문서를 연결한다.
-- 시작·완료 시 `ctm task next --scope <WORKSPACE_ID>`로 이어갈 작업을 확인한다. 현재 사용자 지시를 우선하고 위임된 일만 이어간다. 작업을 중단하거나 다른 에이전트에게 넘길 때는 `ctm handoff -h`의 절차를 따른다.
+- 시작·완료 시 `ctm task next --scope <WORKSPACE_ID>`로 이어갈 작업을 확인한다. 현재 사용자 지시를 우선하고 위임된 일만 이어간다. 중단 전에는 현재 상황과 다음 행동을 작업 문서에 남긴다(`ctm task update -h`).
 - `context.md`의 `# Context` 기본 안내와 구분선은 보존한다. 추가 맥락은 구분선 아래, 상세 기록은 별도 문서에 둔다.
 명령 목록은 `ctm -h`, 개별 사용법은 `ctm <명령어> -h`, 문서 연결 문법은 `ctm guide links`로 확인한다.
 ```

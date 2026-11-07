@@ -55,12 +55,10 @@ func (w *WebApplication) command(body []byte) (any, error) {
 		return nil, e
 	}
 	switch r.Kind {
-	case "HandoffSave":
-		return w.Memory.SaveHandoff(r.Handoff)
-	case "HandoffClose":
-		return w.Memory.CloseHandoff(r.Handoff)
 	case "TaskCreate":
-		return w.Memory.CreateTask(r.Workspace, r.Title)
+		return w.Memory.CreateTask(r.Workspace, r.Title, r.Data)
+	case "TaskUpdate":
+		return w.Memory.UpdateTask(r.Workspace, r.Target, r.Data)
 	case "History":
 		return w.Memory.History(r.History)
 	case "Query":
@@ -206,7 +204,7 @@ func (w *WebApplication) api(r *http.Request, op string, body []byte) (any, erro
 			if e := json.Unmarshal(body, &request); e != nil {
 				return nil, e
 			}
-			return w.Memory.CreateTask(request.Workspace, request.Title)
+			return w.Memory.CreateTask(request.Workspace, request.Title, nil)
 		}
 		if op == "refresh" {
 			return w.Memory.Refresh()

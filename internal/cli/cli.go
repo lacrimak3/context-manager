@@ -32,7 +32,7 @@ func Print(w io.Writer, kind string, v any, structured bool) error {
 		return jsonPrint(w, v)
 	}
 	switch kind {
-	case "TaskCreate", "TaskList", "TaskShow", "TaskNext":
+	case "TaskCreate", "TaskUpdate", "TaskList", "TaskShow", "TaskNext":
 		return printTasks(w, kind, v)
 	case "Guide":
 		if content, ok := object(v)["content"].(string); ok {
@@ -269,7 +269,6 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 	}
 	root.AddCommand(historyCommand(out))
 	root.AddCommand(taskCommand(out))
-	root.AddCommand(handoffCommand(out))
 	root.InitDefaultHelpCmd()
 	return root
 }

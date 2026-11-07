@@ -135,9 +135,6 @@ func TestTaskCreationAndSharedHTTPContract(t *testing.T) {
 		t.Fatalf("unexpected task path: %v", result["path"])
 	}
 	content := result["content"].(string)
-	if !strings.Contains(content, "## 완료 조건") || !strings.Contains(content, "execution: manual") {
-		t.Fatal("new task omitted its context or defaulted to automatic execution")
-	}
 	board := execute(t, m, Query{Kind: "TaskList"}, "alpha").(TaskBoard)
 	equal(t, board.Items[0].Title, title)
 	equal(t, board.Next.State, "none")
@@ -178,7 +175,7 @@ func TestTaskCreationAndSharedHTTPContract(t *testing.T) {
 	equal(t, viewer, command["result"])
 	post("/api/viewer/task-create", Object{"workspace": "shared", "title": "금지"}, 400)
 	for _, title := range []string{"", "줄\n바꿈", strings.Repeat("가", 201)} {
-		if _, err := m.CreateTask("alpha", title); err == nil {
+		if _, err := m.CreateTask("alpha", title, nil); err == nil {
 			t.Fatalf("accepted invalid title %q", title)
 		}
 	}

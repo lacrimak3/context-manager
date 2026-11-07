@@ -60,7 +60,6 @@ type Document struct {
 	Body         string    `json:"-"`
 	Wiki         string    `json:"-"`
 	links        []Link
-	listItems    map[int]int
 	metadataErr  error
 	appendSafe   bool
 }
@@ -217,7 +216,7 @@ func parseDocument(l Layout, e *Engine, path, source string) (*Document, []Diagn
 		Space: space, Workspace: workspace, Title: title, Aliases: aliases,
 		Metadata: metadata, Headings: parsed.Headings, Source: source,
 		Plain: plain, Body: parsed.Body, Wiki: parsed.Wiki,
-		links: links, listItems: parsed.listItems, metadataErr: metadataErr,
+		links: links, metadataErr: metadataErr,
 		appendSafe: parsed.appendSafe,
 	}, diagnostics, nil
 }

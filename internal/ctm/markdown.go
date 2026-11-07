@@ -23,12 +23,12 @@ type Heading struct {
 	Line          int    `json:"line"`
 	EndLine       int    `json:"end_line"`
 	syntaxEndLine int
+	topLevel      bool
 }
 type Parsed struct {
 	Headings   []Heading
 	Body       string
 	Wiki       string
-	listItems  map[int]int
 	appendSafe bool
 }
 
@@ -93,7 +93,6 @@ func ParseMarkdown(s string) Parsed {
 	src := []byte(body)
 	root := headingParser().Parser().Parse(text.NewReader(src))
 	hs := []Heading{}
-	var listItems map[int]int
 	counts := map[string]int{}
 	appendSafe := true
 	if last := root.LastChild(); last != nil {
@@ -113,17 +112,6 @@ func ParseMarkdown(s string) Parsed {
 	_ = ast.Walk(root, func(n ast.Node, enter bool) (ast.WalkStatus, error) {
 		if !enter {
 			return ast.WalkContinue, nil
-		}
-		if n.Kind() == ast.KindListItem {
-			first := n.FirstChild()
-			if first != nil && (first.Kind() == ast.KindTextBlock || first.Kind() == ast.KindParagraph) && first.Lines().Len() > 0 {
-				pos := first.Lines().At(0).Start
-				if listItems == nil {
-					listItems = map[int]int{}
-				}
-				line := strings.Count(body[:pos], "\n") + 1
-				listItems[line] = pos - strings.LastIndex(body[:pos], "\n") - 1
-			}
 		}
 		if h, ok := n.(*ast.Heading); ok {
 			title := headingText(h, src)
@@ -147,7 +135,7 @@ func ParseMarkdown(s string) Parsed {
 					syntaxEnd++
 				}
 			}
-			hs = append(hs, Heading{title, id, h.Level, line, max(1, len(sourceLines(s))), syntaxEnd})
+			hs = append(hs, Heading{title, id, h.Level, line, max(1, len(sourceLines(s))), syntaxEnd, h.Parent() == root})
 		}
 		switch n.Kind() {
 		case ast.KindFencedCodeBlock, ast.KindCodeBlock, ast.KindHTMLBlock:
@@ -181,7 +169,7 @@ func ParseMarkdown(s string) Parsed {
 			}
 		}
 	}
-	return Parsed{hs, body, string(b), listItems, appendSafe}
+	return Parsed{hs, body, string(b), appendSafe}
 }
 func headingText(n ast.Node, src []byte) string {
 	var b strings.Builder

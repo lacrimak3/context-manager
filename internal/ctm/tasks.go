@@ -34,6 +34,12 @@ type TaskBoard struct {
 	Next        TaskChoice   `json:"next"`
 }
 
+var (
+	taskStatuses   = []string{"todo", "doing", "blocked", "review", "done"}
+	taskPriorities = []string{"high", "normal", "low"}
+	taskExecutions = []string{"manual", "auto"}
+)
+
 func TaskWorkspace(scope Scope) (string, error) {
 	if scope.All || scope.Shared || len(scope.Workspaces) != 1 {
 		return "", errf("--scope에 워크스페이스 하나를 지정하세요")
@@ -79,21 +85,21 @@ func (c *Catalog) Tasks(workspace string) TaskBoard {
 		if strings.TrimSpace(task.Title) == "" {
 			problems = append(problems, "작업 제목을 작성하세요")
 		}
-		if !contains([]string{"todo", "doing", "blocked", "review", "done"}, task.Status) {
+		if !contains(taskStatuses, task.Status) {
 			problems = append(problems, "status는 todo, doing, blocked, review, done 중 하나여야 합니다")
 		}
 		task.Priority = "normal"
 		if value, ok := d.Metadata["priority"]; ok {
 			task.Priority = str(value)
 		}
-		if !contains([]string{"high", "normal", "low"}, task.Priority) {
+		if !contains(taskPriorities, task.Priority) {
 			problems = append(problems, "priority는 high, normal, low 중 하나여야 합니다")
 		}
 		task.Execution = "manual"
 		if value, ok := d.Metadata["execution"]; ok {
 			task.Execution = str(value)
 		}
-		if !contains([]string{"manual", "auto"}, task.Execution) {
+		if !contains(taskExecutions, task.Execution) {
 			problems = append(problems, "execution은 manual 또는 auto여야 합니다")
 		}
 		for _, problem := range problems {
@@ -178,17 +184,9 @@ func (s *Snapshot) taskQuery(l Layout, q Query, scope Scope) (any, error) {
 	if q.Kind == "TaskNext" {
 		selected = board.Next.Task
 	} else {
-		for _, task := range board.Items {
-			if task.ID == q.Target || task.Path == q.Target {
-				if selected != nil {
-					return nil, errf("작업 id가 중복됩니다: %s", q.Target)
-				}
-				copy := task
-				selected = &copy
-			}
-		}
-		if selected == nil {
-			return nil, errf("작업을 찾을 수 없습니다: %s", q.Target)
+		selected, err = findTask(board.Items, q.Target)
+		if err != nil {
+			return nil, err
 		}
 	}
 	result := Object{"workspace": workspace, "task": selected, "document": nil}
@@ -215,13 +213,40 @@ func (s *Snapshot) taskQuery(l Layout, q Query, scope Scope) (any, error) {
 	return result, nil
 }
 
-func (m *MemoryService) CreateTask(workspace, title string) (any, error) {
+func findTask(tasks []Task, target string) (*Task, error) {
+	var selected *Task
+	for i := range tasks {
+		if tasks[i].ID == target || tasks[i].Path == target {
+			if selected != nil {
+				return nil, errf("작업 id가 중복됩니다: %s", target)
+			}
+			selected = &tasks[i]
+		}
+	}
+	if selected == nil {
+		return nil, errf("작업을 찾을 수 없습니다: %s", target)
+	}
+	return selected, nil
+}
+
+func (m *MemoryService) CreateTask(workspace, title string, raw json.RawMessage) (any, error) {
 	if err := ValidateWorkspace(workspace); err != nil {
 		return nil, err
 	}
 	title = strings.TrimSpace(title)
-	if title == "" || utf8.RuneCountInString(title) > 200 || strings.IndexFunc(title, unicode.IsControl) >= 0 {
-		return nil, errf("작업 제목은 줄바꿈 없이 1자부터 200자까지 작성하세요")
+	if err := validateTaskTitle(title); err != nil {
+		return nil, err
+	}
+	var input taskInput
+	if len(raw) > 0 {
+		var err error
+		input, err = decodeTaskInput(raw)
+		if err != nil {
+			return nil, err
+		}
+		if _, ok := input.metadata["title"]; ok {
+			return nil, errf("새 작업의 제목은 TITLE 인자로 지정하세요")
+		}
 	}
 	if _, err := m.files.List("workspaces/" + workspace); err != nil {
 		return nil, err
@@ -236,5 +261,21 @@ func (m *MemoryService) CreateTask(workspace, title string) (any, error) {
 		return nil, err
 	}
 	content := fmt.Sprintf("---\nkind: task\nid: %s\ntitle: %s\nstatus: todo\npriority: normal\nexecution: manual\n---\n\n# %s\n\n## 목표\n\n## 완료 조건\n\n## 관련 기억\n\n## 진행과 다음 행동\n\n## 결과\n", id, quoted, title)
+	if len(raw) > 0 {
+		parsed := ParseMarkdown(content)
+		content, err = editTaskSource(&Document{Source: content, Headings: parsed.Headings, appendSafe: parsed.appendSafe}, input)
+		if err != nil {
+			return nil, err
+		}
+	}
 	return m.WriteDocument("workspaces/"+workspace+"/tasks/"+id+".md", content, nil, true)
+}
+
+func validateTaskTitle(title string) error {
+	if strings.TrimSpace(title) == "" || utf8.RuneCountInString(title) > 200 || strings.IndexFunc(title, func(r rune) bool {
+		return unicode.IsControl(r) || r == '\u2028' || r == '\u2029'
+	}) >= 0 {
+		return errf("작업 제목은 줄바꿈 없이 1자부터 200자까지 작성하세요")
+	}
+	return nil
 }
