@@ -145,14 +145,15 @@ func TestMemoryQueriesSearchAndViews(t *testing.T) {
 	m := openTest(t, l)
 	scope := "alpha,shared"
 	for sc, count := range map[string]int{scope: 3, "alpha": 2, "shared": 1, "all": 4} {
-		equal(t, len(execute(t, m, Query{Kind: "List"}, sc).([]*Document)), count)
+		equal(t, len(execute(t, m, Query{Kind: "Ls"}, sc).([]*Document)), count)
 	}
 	read := execute(t, m, Query{Kind: "Read", Target: "설계#검색 규칙"}, scope).(Object)
 	equal(t, read["path"], "workspaces/alpha/design.md")
 	if strings.Contains(str(read["content"]), "## 다른 내용") || !strings.Contains(str(read["content"]), "### 예시") {
 		t.Fatal(read)
 	}
-	metadata := execute(t, m, Query{Kind: "Read", Target: "Architecture"}, scope).(Object)["metadata"].(Object)
+	var metadata Object
+	check(t, decodeJSON(execute(t, m, Query{Kind: "Read", Target: "Architecture"}, scope).(Object)["metadata"].(json.RawMessage), &metadata))
 	equal(t, metadata["owner"].(map[string]any)["name"], "agent")
 	links := execute(t, m, Query{Kind: "Links", Target: "overview"}, scope).([]Edge)
 	equal(t, len(links), 3)
@@ -201,7 +202,7 @@ func TestMemoryQueriesSearchAndViews(t *testing.T) {
 	if !found["invalid_frontmatter"] || !found["missing"] {
 		t.Fatal(diagnostics)
 	}
-	equal(t, len(execute(t, m, Query{Kind: "List"}, scope).([]*Document)), 4)
+	equal(t, len(execute(t, m, Query{Kind: "Ls"}, scope).([]*Document)), 4)
 }
 func TestIndexedQueriesUseStoredDocuments(t *testing.T) {
 	l := testLayout(t)
@@ -218,14 +219,15 @@ func TestIndexedQueriesUseStoredDocuments(t *testing.T) {
 	query := Query{Kind: "Read", Target: path + "#Goal"}
 	before, err := snapshot.Execute(l, query, scope, analyzer)
 	check(t, err)
-	attributes := before.(Object)["metadata"].(Object)
+	var attributes Object
+	check(t, decodeJSON(before.(Object)["metadata"].(json.RawMessage), &attributes))
 	equal(t, attributes["due"], "2026-11-12")
 	schedule := attributes["schedule"].(Object)
 	equal(t, schedule["starts"], []any{"2026-11-12T09:00:00+09:00"})
 	value, present := schedule["ends"]
 	equal(t, present, true)
 	equal(t, value, nil)
-	offset, err := snapshot.Engine.text("SELECT json_extract_string(attributes, '/schedule/starts/0') FROM documents WHERE path = ?", path)
+	offset, err := snapshot.Engine.text("SELECT variant_extract(attributes.schedule.starts, 1)::VARCHAR FROM documents WHERE path = ?", path)
 	check(t, err)
 	equal(t, offset, "2026-11-12T09:00:00+09:00")
 
@@ -241,7 +243,7 @@ func TestIndexedQueriesUseStoredDocuments(t *testing.T) {
 	}
 	equal(t, *hits[0].Line, 13)
 
-	check(t, snapshot.Engine.exec("UPDATE documents SET attributes = json_merge_patch(attributes, ?::JSON) WHERE path = ?", `{"status":"done"}`, path))
+	check(t, snapshot.Engine.exec("UPDATE documents SET attributes = json_merge_patch(attributes::JSON, ?::JSON)::VARIANT WHERE path = ?", `{"status":"done"}`, path))
 	board, err := snapshot.taskBoard("alpha")
 	check(t, err)
 	equal(t, len(board.Items), 1)

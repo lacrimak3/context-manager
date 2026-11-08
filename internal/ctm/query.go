@@ -15,6 +15,7 @@ type Query struct {
 	Content    bool
 	Limit      int
 	AllTerms   bool
+	Filter     string
 }
 type Snapshot struct {
 	Engine        *Engine
@@ -32,12 +33,15 @@ func BuildSnapshot(l Layout, a *Analyzer, previous *Snapshot) (s *Snapshot, err 
 			e.Close()
 		}
 	}()
+	if err := e.exec(indexSchema); err != nil {
+		return nil, err
+	}
 	c, err := LoadCatalog(l, e)
 	if err != nil {
 		return nil, err
 	}
 	s = &Snapshot{Engine: e, home: l.Home, documentCount: len(c.Documents)}
-	if err := e.exec("BEGIN TRANSACTION; " + indexSchema); err != nil {
+	if err := e.exec("BEGIN TRANSACTION"); err != nil {
 		return nil, err
 	}
 	edges := make(map[string][]Edge)
@@ -87,6 +91,9 @@ func requireResolved(r Resolution) error {
 	return errf("문서를 읽을 수 없습니다: %s (%s)", r.Target, r.Status)
 }
 func (s *Snapshot) Execute(l Layout, q Query, scope Scope, a *Analyzer) (any, error) {
+	if q.Filter != "" && q.Kind != "Search" {
+		return nil, errf("속성 필터는 search에서 지정하세요")
+	}
 	switch q.Kind {
 	case "TaskList", "TaskShow", "TaskNext":
 		return s.taskQuery(l, q, scope)
@@ -98,7 +105,7 @@ func (s *Snapshot) Execute(l Layout, q Query, scope Scope, a *Analyzer) (any, er
 			return nil, errf("결과 수는 1부터 1000까지 지정하세요")
 		}
 		return s.Search(q, scope, a)
-	case "List":
+	case "Ls":
 		where, args := scopeFilter(scope)
 		return s.documents(where, args...)
 	case "Check":

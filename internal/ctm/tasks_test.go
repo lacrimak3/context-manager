@@ -83,6 +83,8 @@ func TestTaskDefaultsAndDiagnostics(t *testing.T) {
 		{"invalid-status", taskSource("bad", "finished", "normal", "auto")},
 		{"invalid-execution", taskSource("bad", "todo", "normal", "true")},
 		{"invalid-priority", taskSource("bad", "todo", "urgent", "auto")},
+		{"null-priority", taskSource("bad", "todo", "null", "auto")},
+		{"null-execution", taskSource("bad", "todo", "normal", "null")},
 		{"invalid-yaml", "---\nkind: task\nid: [\n---\n# 오류\n"},
 	}
 	for _, tc := range cases {

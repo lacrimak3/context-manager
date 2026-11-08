@@ -13,7 +13,7 @@ import (
 const indexSchema = `
 CREATE TABLE documents (
 	path VARCHAR PRIMARY KEY, path_stem VARCHAR, file_key VARCHAR, stem_key VARCHAR,
-	space VARCHAR, workspace VARCHAR, title VARCHAR, aliases JSON, attributes JSON,
+	space VARCHAR, workspace VARCHAR, title VARCHAR, aliases JSON, attributes VARIANT,
 	headings JSON, line_count INTEGER, source VARCHAR, html VARCHAR, version VARCHAR,
 	metadata_error VARCHAR, append_safe BOOLEAN
 );
@@ -34,6 +34,19 @@ type storedHeading struct {
 	TopLevel      bool `json:"top_level"`
 }
 
+// indexSource parses attributes once, before Go reads any document properties.
+// Malformed frontmatter remains a document with an empty object and a diagnostic.
+func (e *Engine) indexSource(path, source string) (documentProperties, error) {
+	if err := e.exec(`INSERT INTO documents (path, source, attributes)
+        SELECT ?, ?, ctm_attributes(?)`, path, source, source); err != nil {
+		if err := e.exec(`INSERT INTO documents (path, source, attributes, metadata_error)
+            VALUES (?, ?, '{}'::JSON::VARIANT, ?)`, path, source, err.Error()); err != nil {
+			return documentProperties{}, err
+		}
+	}
+	return e.properties(`SELECT attributes, metadata_error FROM documents WHERE path = ?`, path)
+}
+
 func (e *Engine) indexDocument(d *Document, html string) error {
 	headings := make([]storedHeading, 0, len(d.Headings))
 	for _, h := range d.Headings {
@@ -43,24 +56,18 @@ func (e *Engine) indexDocument(d *Document, html string) error {
 	if err != nil {
 		return err
 	}
-	attributes, err := json.Marshal(d.Metadata)
-	if err != nil {
-		return err
-	}
 	sections, err := json.Marshal(headings)
 	if err != nil {
 		return err
 	}
-	var metadataError *string
-	if d.metadataErr != nil {
-		metadataError = ptr(d.metadataErr.Error())
-	}
 	base := path.Base(d.Path)
 	ext := path.Ext(base)
-	if err := e.exec("INSERT INTO documents VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-		d.Path, strings.TrimSuffix(d.Path, ext), normalizeName(base), normalizeName(strings.TrimSuffix(base, ext)),
-		d.Space, d.Workspace, d.Title, string(aliases), string(attributes), string(sections), d.lineCount,
-		d.Source, html, FileVersion(d.Source), metadataError, d.appendSafe); err != nil {
+	if err := e.exec(`UPDATE documents SET path_stem = ?, file_key = ?, stem_key = ?,
+        space = ?, workspace = ?, title = ?, aliases = ?, headings = ?, line_count = ?,
+        html = ?, version = ?, append_safe = ? WHERE path = ?`,
+		strings.TrimSuffix(d.Path, ext), normalizeName(base), normalizeName(strings.TrimSuffix(base, ext)),
+		d.Space, d.Workspace, d.Title, string(aliases), string(sections), d.lineCount,
+		html, FileVersion(d.Source), d.appendSafe, d.Path); err != nil {
 		return err
 	}
 	for _, alias := range d.Aliases {
@@ -108,7 +115,7 @@ func scopeFilter(scope Scope) (string, []any) {
 	return "(" + strings.Join(conditions, " OR ") + ")", args
 }
 
-const documentColumns = "d.path, d.space, d.workspace, d.title, d.aliases::VARCHAR, d.attributes::VARCHAR, d.headings::VARCHAR, d.line_count"
+const documentColumns = "d.path, d.space, d.workspace, d.title, d.aliases::VARCHAR, d.attributes::JSON::VARCHAR, d.headings::VARCHAR, d.line_count"
 
 func (s *Snapshot) scanDocument(row interface{ Scan(...any) error }, withContent bool) (*Document, error) {
 	d := &Document{}
@@ -125,9 +132,7 @@ func (s *Snapshot) scanDocument(row interface{ Scan(...any) error }, withContent
 	if err := decodeJSON([]byte(aliases), &d.Aliases); err != nil {
 		return nil, err
 	}
-	if err := decodeJSON([]byte(attributes), &d.Metadata); err != nil {
-		return nil, err
-	}
+	d.Metadata = json.RawMessage(attributes)
 	var sections []storedHeading
 	if err := decodeJSON([]byte(headings), &sections); err != nil {
 		return nil, err

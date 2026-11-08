@@ -47,18 +47,18 @@ func optional(s string) any {
 }
 
 type Document struct {
-	Path         string    `json:"path"`
-	AbsolutePath string    `json:"absolute_path"`
-	Space        string    `json:"space"`
-	Workspace    *string   `json:"workspace"`
-	Title        string    `json:"title"`
-	Aliases      []string  `json:"aliases"`
-	Metadata     Object    `json:"metadata"`
-	Headings     []Heading `json:"headings"`
-	Source       string    `json:"-"`
-	Plain        string    `json:"-"`
-	Body         string    `json:"-"`
-	Wiki         string    `json:"-"`
+	Path         string          `json:"path"`
+	AbsolutePath string          `json:"absolute_path"`
+	Space        string          `json:"space"`
+	Workspace    *string         `json:"workspace"`
+	Title        string          `json:"title"`
+	Aliases      []string        `json:"aliases"`
+	Metadata     json.RawMessage `json:"metadata"`
+	Headings     []Heading       `json:"headings"`
+	Source       string          `json:"-"`
+	Plain        string          `json:"-"`
+	Body         string          `json:"-"`
+	Wiki         string          `json:"-"`
 	links        []Link
 	metadataErr  error
 	appendSafe   bool
@@ -140,7 +140,11 @@ func LoadCatalog(l Layout, e *Engine) (*Catalog, error) {
 		if !utf8.Valid(b) {
 			return errf("UTF-8 문서를 읽을 수 없습니다: %s", p)
 		}
-		doc, diagnostics, err := parseDocument(l, e, rel, string(b))
+		properties, err := e.indexSource(rel, string(b))
+		if err != nil {
+			return err
+		}
+		doc, diagnostics, err := parseDocument(l, e, rel, string(b), properties)
 		if err != nil {
 			return err
 		}
@@ -167,42 +171,21 @@ func LoadCatalog(l Layout, e *Engine) (*Catalog, error) {
 }
 
 // parseDocument is the shared analysis path for catalog loads and fresh sources.
-func parseDocument(l Layout, e *Engine, path, source string) (*Document, []Diagnostic, error) {
+func parseDocument(l Layout, e *Engine, path, source string, properties documentProperties) (*Document, []Diagnostic, error) {
 	parsed := ParseMarkdown(source)
 	diagnostics := []Diagnostic{}
-	metadata, err := e.Metadata(source)
-	metadataErr := err
-	if err != nil {
-		diagnostics = append(diagnostics, Diagnostic{"invalid_frontmatter", path, 1, err.Error(), []string{}})
-		metadata = Object{}
+	if properties.metadataErr != nil {
+		diagnostics = append(diagnostics, Diagnostic{"invalid_frontmatter", path, 1, properties.metadataErr.Error(), []string{}})
 	}
-	title, ok := metadata["title"].(string)
-	if !ok {
-		if len(parsed.Headings) > 0 {
-			title = parsed.Headings[0].Title
-		} else {
-			title = strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
-		}
+	title := ""
+	if properties.title != nil {
+		title = *properties.title
+	} else if len(parsed.Headings) > 0 {
+		title = parsed.Headings[0].Title
+	} else {
+		title = strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 	}
-	aliases := []string{}
-	valid := true
-	switch v := metadata["aliases"].(type) {
-	case string:
-		aliases = append(aliases, v)
-	case []any:
-		for _, a := range v {
-			s, ok := a.(string)
-			if !ok {
-				valid = false
-			}
-			aliases = append(aliases, s)
-		}
-	case nil:
-	default:
-		valid = false
-	}
-	if !valid {
-		aliases = []string{}
+	if properties.invalidAliases {
 		diagnostics = append(diagnostics, Diagnostic{"invalid_aliases", path, 1, "aliases에는 문자열 또는 문자열 목록을 사용하세요", []string{}})
 	}
 	plain, err := e.Plain(source)
@@ -216,10 +199,10 @@ func parseDocument(l Layout, e *Engine, path, source string) (*Document, []Diagn
 	space, workspace := ownership(path)
 	return &Document{
 		Path: path, AbsolutePath: filepath.Join(l.Home, filepath.FromSlash(path)),
-		Space: space, Workspace: workspace, Title: title, Aliases: aliases,
-		Metadata: metadata, Headings: parsed.Headings, Source: source,
+		Space: space, Workspace: workspace, Title: title, Aliases: properties.aliases,
+		Headings: parsed.Headings, Source: source,
 		Plain: plain, Body: parsed.Body, Wiki: parsed.Wiki,
-		links: links, metadataErr: metadataErr,
+		links: links, metadataErr: properties.metadataErr,
 		appendSafe: parsed.appendSafe,
 		lineCount:  len(sourceLines(source)),
 	}, diagnostics, nil

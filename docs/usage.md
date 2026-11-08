@@ -32,6 +32,7 @@ ctm으로 에이전트가 함께 사용하는 기억을 검색하고 읽고, 연
 ```sh
 ctm search --scope my-workspace "한국어 English 검색어"
 ctm search --scope my-workspace "검색어" --content --limit 5
+ctm ls --scope my-workspace
 ctm read --scope my-workspace "문서 이름"
 ctm read "문서 이름#섹션" --from "workspaces/my-workspace/개요.md"
 ctm links --scope my-workspace "문서 이름"
@@ -44,11 +45,20 @@ ctm check --scope my-workspace
 
 `--json`은 구조화한 결과를 출력합니다. `ctm read "문서 이름" --json`은 본문과 문서 속성, 연결 정보를 함께 보여줍니다. 문서 조회의 `--from`은 상대경로와 문서 이름을 해석할 출발 문서를 지정합니다. 결과의 `path`는 홈 안의 경로이고 `absolute_path`는 실제 파일 경로입니다.
 
+## 문서 목록
+
+`ctm ls --scope 이름`은 해당 범위의 문서를 경로순으로 모두 나열합니다. 출력은 파이프로 가공할 수 있습니다.
+
+```sh
+ctm ls --scope my-workspace | rg 'tasks/'
+ctm ls --scope my-workspace --json | jq '.[] | select(.metadata.status == "todo")'
+```
+
 ## 검색 결과 읽기
 
-`ctm search --scope 이름 "검색어"`는 관련 문서의 경로와 제목을 보여줍니다. 한국어와 영어를 함께 입력할 수 있습니다. `--limit 5`는 결과를 다섯 개까지 보여줍니다.
+`ctm search --scope 이름 "검색어"`는 관련 문서의 경로와 제목을 관련도순으로 보여줍니다. 한국어와 영어를 함께 입력할 수 있습니다. 검색어 없이 `--filter` 조건만 지정하면 경로순으로 찾습니다. 기본 결과는 10개이며 `--limit 5`처럼 개수를 조절합니다.
 
-`--content`를 붙이면 결과의 해당 부분과 주변 문맥을 함께 읽을 수 있습니다. 문서 전체나 특정 섹션을 읽으려면 결과에 나온 경로를 `ctm read`에 전달합니다.
+`--content`를 붙이면 검색어가 나온 부분과 주변 문맥을 함께 읽을 수 있습니다. 조건만 검색하면 문서의 앞부분을 보여줍니다. 문서 전체나 특정 섹션을 읽으려면 결과에 나온 경로를 `ctm read`에 전달합니다.
 
 ```sh
 ctm search --scope my-workspace "인증 오류" --content --limit 5
@@ -61,6 +71,26 @@ ctm read "workspaces/my-workspace/인증.md#오류 처리"
 있어야 할 기억이 검색되지 않으면 `ctm refresh`를 한 번 실행한 뒤 다시 검색합니다.
 
 각 명령의 옵션은 `ctm search -h`, `ctm read -h`처럼 확인합니다.
+
+## 문서 속성으로 결과 좁히기
+
+`search`에 `--filter 'KEY=VALUE & KEY=VALUE'`를 붙이면 프론트매터 속성으로 문서를 좁힙니다. 검색어 없이 조건만 지정할 수도 있습니다. `&`는 모든 조건, `|`는 하나 이상 일치하는 문서를 찾습니다. 한 식에서는 `&`와 `|` 중 한 종류만 사용하고 식 전체를 작은따옴표로 감싸세요. `--limit`은 조건에 맞는 결과에 적용합니다.
+
+```sh
+ctm search --scope my-workspace --filter 'kind=task & status=todo'
+ctm search --scope my-workspace --filter 'status=todo | status=doing'
+ctm search --scope my-workspace "인증" --filter /owner/name=agent --limit 5
+ctm search --scope my-workspace --filter 'tags=["go","ctm"]'
+ctm search --scope my-workspace --filter 'version="2"'
+```
+
+키 이름은 그대로 지정합니다. `/`로 시작하면 객체 안의 키를 따라갑니다. 예를 들어 `owner: {name: agent}`는 `/owner/name=agent`로 찾습니다. 경로 안의 키에 `/`나 `~`가 들어 있으면 각각 `~1`, `~0`으로 적습니다. 예를 들어 `a/b`라는 키는 `/a~1b`로 지정합니다.
+
+값은 일반 문자열이나 JSON으로 적습니다. `count=2`, `enabled=true`, `owner=null`은 각각 숫자·불리언·null과 일치합니다. 문자열로 저장한 숫자나 불리언은 `'count="2"'`, `'enabled="true"'`처럼 JSON 큰따옴표를 포함합니다. 문자열은 대소문자를 구분하고, 정수 `2`와 소수 `2.0`도 구분합니다. 값 안에 `&`나 `|`가 있으면 `'title="A & B | C"'`처럼 큰따옴표로 감쌉니다. 객체는 전체 값이 일치해야 합니다.
+
+배열 조건은 `'tags=["go","ctm"]'`처럼 JSON 배열로 적습니다. 순서와 관계없이 지정한 값이 모두 있으면 일치하며 다른 항목이 더 있어도 됩니다. 같은 값을 여러 번 적어도 포함 여부만 확인하며, `'tags=[]'`는 빈 배열을 포함한 모든 배열과 일치합니다.
+
+해당 속성이 없는 문서는 결과에서 제외됩니다. `owner=null`은 `owner` 속성이 있고 값이 null인 문서만 찾습니다.
 
 ## 할 일 기록과 다음 작업
 

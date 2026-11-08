@@ -98,14 +98,14 @@ func (a *Analyzer) Analyze(s string) ([]string, error) {
 }
 
 type Hit struct {
-	Path         string  `json:"path"`
-	AbsolutePath string  `json:"absolute_path"`
-	Title        string  `json:"title"`
-	Space        string  `json:"space"`
-	Workspace    *string `json:"workspace"`
-	Score        float64 `json:"score"`
-	Line         *int    `json:"line,omitempty"`
-	Content      *string `json:"content,omitempty"`
+	Path         string   `json:"path"`
+	AbsolutePath string   `json:"absolute_path"`
+	Title        string   `json:"title"`
+	Space        string   `json:"space"`
+	Workspace    *string  `json:"workspace"`
+	Score        *float64 `json:"score,omitempty"`
+	Line         *int     `json:"line,omitempty"`
+	Content      *string  `json:"content,omitempty"`
 }
 
 func buildSearch(e *Engine, documents []*Document, a *Analyzer, previous *Snapshot) error {
@@ -146,32 +146,46 @@ func buildSearch(e *Engine, documents []*Document, a *Analyzer, previous *Snapsh
 }
 
 func (s *Snapshot) Search(q Query, scope Scope, a *Analyzer) ([]Hit, error) {
-	tokens, err := a.Analyze(q.Text)
+	where, scopeArgs, err := documentFilter(scope, q.Filter)
 	if err != nil {
 		return nil, err
 	}
-	if len(tokens) == 0 {
-		return nil, errf("검색할 수 있는 단어가 없습니다")
+	hasText := strings.TrimSpace(q.Text) != ""
+	if !hasText && strings.TrimSpace(q.Filter) == "" {
+		return nil, errf("검색어 또는 --filter 조건을 입력하세요")
+	}
+	var tokens []string
+	score, match, order, resultOrder := "NULL::DOUBLE", "true", "path", "r.path"
+	args := []any{}
+	if hasText {
+		tokens, err = a.Analyze(q.Text)
+		if err != nil {
+			return nil, err
+		}
+		if len(tokens) == 0 {
+			return nil, errf("검색할 수 있는 단어가 없습니다")
+		}
+		score = "fts_main_search_documents.match_bm25(d.path, ?, conjunctive := ?)"
+		match, order, resultOrder = "score IS NOT NULL", "score DESC, path", "r.score DESC, r.path"
+		args = append(args, strings.Join(tokens, " "), q.AllTerms)
 	}
 	hits := []Hit{}
 	if s.documentCount == 0 {
 		return hits, nil
 	}
-	where, scopeArgs := scopeFilter(scope)
-	args := []any{strings.Join(tokens, " "), q.AllTerms}
 	args = append(args, scopeArgs...)
 	args = append(args, q.PathPrefix, q.Limit)
 	query := `
-		WITH matches AS (
-			SELECT d.path, d.title, d.space, d.workspace,
-				fts_main_search_documents.match_bm25(d.path, ?, conjunctive := ?) AS score
-			FROM documents d
-			WHERE ` + where + ` AND starts_with(d.path, ?)
-		), ranked AS (
-			SELECT * FROM matches WHERE score IS NOT NULL ORDER BY score DESC, path LIMIT ?
-		)
-		SELECT r.path, r.title, r.space, r.workspace, r.score`
-	if q.Content {
+        WITH matches AS (
+            SELECT d.path, d.title, d.space, d.workspace, ` + score + ` AS score
+            FROM documents d WHERE ` + where + ` AND starts_with(d.path, ?)
+        ), ranked AS (
+            SELECT * FROM matches WHERE ` + match + ` ORDER BY ` + order + ` LIMIT ?
+        )
+        SELECT r.path, r.title, r.space, r.workspace, r.score`
+	if q.Content && !hasText {
+		query += ", 1, d.source FROM ranked r JOIN documents d USING (path)"
+	} else if q.Content {
 		terms, err := json.Marshal(tokens)
 		if err != nil {
 			return nil, err
@@ -185,7 +199,7 @@ func (s *Snapshot) Search(q Query, scope Scope, a *Analyzer) ([]Hit, error) {
 	} else {
 		query += " FROM ranked r"
 	}
-	rows, err := s.Engine.conn.QueryContext(context.Background(), query+" ORDER BY r.score DESC, r.path", args...)
+	rows, err := s.Engine.conn.QueryContext(context.Background(), query+" ORDER BY "+resultOrder, args...)
 	if err != nil {
 		return nil, err
 	}

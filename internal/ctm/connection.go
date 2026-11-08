@@ -34,7 +34,7 @@ func queryWire(q Query) any {
 	case "Read", "Resolve", "Links", "Backlinks", "TaskShow":
 		return Object{q.Kind: Object{"target": q.Target, "from": q.From}}
 	case "Search":
-		return Object{q.Kind: Object{"query": q.Text, "path_prefix": optional(q.PathPrefix), "content": q.Content, "limit": q.Limit, "all_terms": q.AllTerms}}
+		return Object{q.Kind: Object{"query": q.Text, "path_prefix": optional(q.PathPrefix), "content": q.Content, "limit": q.Limit, "all_terms": q.AllTerms, "filter": q.Filter}}
 	case "Tokens":
 		return Object{q.Kind: Object{"text": q.Text}}
 	}
@@ -144,11 +144,12 @@ func decodeRequest(raw json.RawMessage) (AppRequest, error) {
 			Content    bool    `json:"content"`
 			Limit      int     `json:"limit"`
 			AllTerms   bool    `json:"all_terms"`
+			Filter     string  `json:"filter"`
 		}
 		if e := json.Unmarshal(v, &q); e != nil {
 			return r, e
 		}
-		r.Query = Query{Kind: k, Target: q.Target, From: q.From, Text: q.Query, Content: q.Content, Limit: q.Limit, AllTerms: q.AllTerms}
+		r.Query = Query{Kind: k, Target: q.Target, From: q.From, Text: q.Query, Content: q.Content, Limit: q.Limit, AllTerms: q.AllTerms, Filter: q.Filter}
 		if k == "Tokens" {
 			r.Query.Text = q.Text
 		}

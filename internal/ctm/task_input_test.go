@@ -36,7 +36,8 @@ func TestTaskCheckpointPreservesContextAndExplicitDelegation(t *testing.T) {
 	if strings.Contains(strings.ReplaceAll(content, "\r\n", ""), "\n") {
 		t.Fatal("checkpoint introduced mixed line endings")
 	}
-	metadata := doc["metadata"].(Object)
+	var metadata Object
+	check(t, decodeJSON(doc["metadata"].(json.RawMessage), &metadata))
 	equal(t, metadata["id"], "resume")
 	equal(t, metadata["custom"], "keep")
 	next := func() Object { return execute(t, m, Query{Kind: "TaskNext"}, "alpha").(Object) }

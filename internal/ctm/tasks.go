@@ -1,6 +1,7 @@
 package ctm
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -64,7 +65,7 @@ func taskIDValid(id string) bool {
 	return true
 }
 
-func buildTaskBoard(workspace string, documents []*Document, diagnostics []Diagnostic) TaskBoard {
+func buildTaskBoard(workspace string, tasks []Task, diagnostics []Diagnostic) TaskBoard {
 	board := TaskBoard{Workspace: workspace, Items: []Task{}, Diagnostics: []Diagnostic{}}
 	invalid := map[string]bool{}
 	for _, diagnostic := range diagnostics {
@@ -73,11 +74,10 @@ func buildTaskBoard(workspace string, documents []*Document, diagnostics []Diagn
 			invalid[diagnostic.Path] = true
 		}
 	}
-	for _, d := range documents {
-		if invalid[d.Path] {
+	for _, task := range tasks {
+		if invalid[task.Path] {
 			continue
 		}
-		task := Task{ID: str(d.Metadata["id"]), Path: d.Path, Title: d.Title, Status: str(d.Metadata["status"])}
 		problems := []string{}
 		if !taskIDValid(task.ID) {
 			problems = append(problems, "id에는 문자, 숫자, '-'와 '_'를 사용하세요")
@@ -88,22 +88,14 @@ func buildTaskBoard(workspace string, documents []*Document, diagnostics []Diagn
 		if !contains(taskStatuses, task.Status) {
 			problems = append(problems, "status는 todo, doing, blocked, review, done 중 하나여야 합니다")
 		}
-		task.Priority = "normal"
-		if value, ok := d.Metadata["priority"]; ok {
-			task.Priority = str(value)
-		}
 		if !contains(taskPriorities, task.Priority) {
 			problems = append(problems, "priority는 high, normal, low 중 하나여야 합니다")
-		}
-		task.Execution = "manual"
-		if value, ok := d.Metadata["execution"]; ok {
-			task.Execution = str(value)
 		}
 		if !contains(taskExecutions, task.Execution) {
 			problems = append(problems, "execution은 manual 또는 auto여야 합니다")
 		}
 		for _, problem := range problems {
-			board.Diagnostics = append(board.Diagnostics, Diagnostic{"invalid_task", d.Path, 1, problem, []string{}})
+			board.Diagnostics = append(board.Diagnostics, Diagnostic{"invalid_task", task.Path, 1, problem, []string{}})
 		}
 		if len(problems) == 0 {
 			board.Items = append(board.Items, task)
@@ -172,7 +164,33 @@ func chooseTask(board TaskBoard) TaskChoice {
 }
 
 func (s *Snapshot) taskBoard(workspace string) (TaskBoard, error) {
-	documents, err := s.documents("d.workspace = ? AND json_extract_string(d.attributes, '/kind') = 'task'", workspace)
+	// Project only task fields. Non-string values remain invalid; defaults apply
+	// only when a key is absent, so an explicit null does not become a default.
+	rows, err := s.Engine.conn.QueryContext(context.Background(), `
+        SELECT d.path, d.title,
+            CASE WHEN variant_type(d.attributes.id) = 'VARCHAR' THEN d.attributes.id::VARCHAR ELSE '' END,
+            CASE WHEN variant_type(d.attributes.status) = 'VARCHAR' THEN d.attributes.status::VARCHAR ELSE '' END,
+            CASE WHEN NOT variant_exists(d.attributes, 'priority') THEN 'normal'
+                WHEN variant_type(d.attributes.priority) = 'VARCHAR' THEN d.attributes.priority::VARCHAR ELSE '' END,
+            CASE WHEN NOT variant_exists(d.attributes, 'execution') THEN 'manual'
+                WHEN variant_type(d.attributes.execution) = 'VARCHAR' THEN d.attributes.execution::VARCHAR ELSE '' END
+        FROM documents d WHERE d.workspace = ?
+            AND variant_type(d.attributes.kind) = 'VARCHAR' AND d.attributes.kind::VARCHAR = 'task'
+        ORDER BY d.path`, workspace)
+	if err != nil {
+		return TaskBoard{}, err
+	}
+	tasks := []Task{}
+	for rows.Next() {
+		var task Task
+		if err := rows.Scan(&task.Path, &task.Title, &task.ID, &task.Status, &task.Priority, &task.Execution); err != nil {
+			rows.Close()
+			return TaskBoard{}, err
+		}
+		tasks = append(tasks, task)
+	}
+	err = rows.Err()
+	rows.Close()
 	if err != nil {
 		return TaskBoard{}, err
 	}
@@ -180,7 +198,7 @@ func (s *Snapshot) taskBoard(workspace string) (TaskBoard, error) {
 	if err != nil {
 		return TaskBoard{}, err
 	}
-	return buildTaskBoard(workspace, documents, diagnostics), nil
+	return buildTaskBoard(workspace, tasks, diagnostics), nil
 }
 
 func (s *Snapshot) taskQuery(l Layout, q Query, scope Scope) (any, error) {

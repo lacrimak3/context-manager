@@ -24,7 +24,7 @@ func TestCreateWorkspace(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(l.Home, "workspaces", "alpha", "AGENTS.md")); !os.IsNotExist(err) {
 		t.Fatalf("create should not write agent instructions: %v", err)
 	}
-	equal(t, len(execute(t, m, Query{Kind: "List"}, "alpha").([]*Document)), 1)
+	equal(t, len(execute(t, m, Query{Kind: "Ls"}, "alpha").([]*Document)), 1)
 
 	custom := "# 사용자 컨텍스트\n"
 	check(t, os.WriteFile(contextPath, []byte(custom), 0644))

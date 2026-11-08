@@ -111,7 +111,7 @@ func Print(w io.Writer, kind string, v any, structured bool) error {
 	case "Read":
 		_, e := fmt.Fprint(w, text(object(v)["content"]))
 		return e
-	case "Search", "List":
+	case "Search", "Ls":
 		for _, item := range v.([]any) {
 			x := object(item)
 			if _, e := fmt.Fprintf(w, "%s  %s\n", text(x["path"]), text(x["title"])); e != nil {
@@ -175,15 +175,16 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 		{"setup", "setup", "워크스페이스 기억 설정 안내", "Setup", false, false}, {"info", "info", "기억 홈과 폴더 위치 확인", "Info", false, false}, {"guide", "guide [TOPIC]", "안내 문서 목록 또는 선택한 문서 읽기", "Guide", false, false},
 		{"create", "create WORKSPACE_ID", "워크스페이스 기억과 context.md 생성", "Create", false, false},
 		{"read", "read DOCUMENT", "문서 또는 섹션 읽기", "Read", true, true}, {"links", "links DOCUMENT", "문서가 연결한 대상과 문맥 조회", "Links", true, true}, {"backlinks", "backlinks DOCUMENT", "문서를 연결한 다른 문서와 문맥 조회", "Backlinks", true, true}, {"resolve", "resolve DOCUMENT", "문서 이름이 가리키는 실제 대상 확인", "Resolve", true, true},
-		{"search", "search QUERY", "관련 문서 검색", "Search", true, false}, {"check", "check", "문서 속성과 연결 문제 확인", "Check", true, false}, {"list", "list", "선택한 범위의 문서 목록 조회", "List", true, false}, {"status", "status", "실행 상태 확인", "Status", false, false}, {"refresh", "refresh", "현재 기억 파일을 다시 읽기", "Refresh", false, false}, {"tokens", "tokens TEXT", "검색어 확인", "Tokens", false, false},
+		{"search", "search [QUERY]", "관련 문서 검색", "Search", true, false}, {"check", "check", "문서 속성과 연결 문제 확인", "Check", true, false}, {"ls", "ls", "선택한 범위의 문서 목록 조회", "Ls", true, false}, {"status", "status", "실행 상태 확인", "Status", false, false}, {"refresh", "refresh", "현재 기억 파일을 다시 읽기", "Refresh", false, false}, {"tokens", "tokens TEXT", "검색어 확인", "Tokens", false, false},
 	}
 	for _, definition := range commands {
 		d := definition
 		var structured, content, allTerms bool
 		var scopeText, from string
+		var filter string
 		limit := 10
 		cmd := &cobra.Command{Use: d.usage, Short: d.description, Hidden: d.name == "status" || d.name == "tokens", Args: cobra.NoArgs}
-		if d.document || d.name == "search" || d.name == "tokens" || d.name == "create" {
+		if d.document || d.name == "tokens" || d.name == "create" {
 			cmd.Args = cobra.ExactArgs(1)
 		}
 		if d.name == "guide" {
@@ -202,6 +203,18 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 			cmd.Flags().BoolVar(&content, "content", false, "검색 결과의 본문과 주변 문맥 포함")
 			cmd.Flags().IntVar(&limit, "limit", 10, "최대 결과 수")
 			cmd.Flags().BoolVar(&allTerms, "all-terms", false, "입력한 모든 검색어를 포함하는 결과")
+			cmd.Args = cobra.MaximumNArgs(1)
+			cmd.Flags().StringVar(&filter, "filter", "", "속성 조건식 (조건을 & 또는 |로 연결)")
+			cmd.Long = d.description + ". 검색어 또는 --filter 조건을 지정하세요.\n\n" +
+				"필터 문법: --filter '키=값 & 키=값'\n" +
+				"&는 모든 조건, |는 하나 이상 일치입니다. 한 식에서 두 기호를 섞지 않습니다.\n" +
+				"배열은 순서와 무관하게 지정한 값을 모두 포함해야 합니다.\n" +
+				"값은 문자열 또는 JSON이며, 값 안의 기호는 \"A & B\"처럼 감쌉니다.\n\n" +
+				"문서 속성 → 필터 조건 예:\n" +
+				"  owner: {name: agent} → /owner/name=agent\n" +
+				"  tags: [go, ctm] → tags=[\"go\",\"ctm\"]"
+			cmd.Example = "  ctm search --scope my-workspace 인증 --filter status=todo --limit 5\n" +
+				"  ctm search --scope my-workspace --filter 'status=todo | status=doing'"
 		}
 		cmd.RunE = func(c *cobra.Command, args []string) error {
 			var value any
@@ -234,15 +247,24 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 							}
 						}
 					}
-					q := ctm.Query{Kind: d.kind, Limit: limit, Content: content, AllTerms: allTerms}
+					if c.Flags().Changed("filter") && strings.TrimSpace(filter) == "" {
+						return fmt.Errorf("--filter에 조건을 입력하세요")
+					}
+					if err := ctm.ValidateAttributeFilter(filter); err != nil {
+						return err
+					}
+					q := ctm.Query{Kind: d.kind, Limit: limit, Content: content, AllTerms: allTerms, Filter: filter}
 					if d.document {
 						q.Target = args[0]
 						if c.Flags().Changed("from") {
 							q.From = &from
 						}
 					}
-					if d.kind == "Search" || d.kind == "Tokens" {
+					if (d.kind == "Search" || d.kind == "Tokens") && len(args) > 0 {
 						q.Text = args[0]
+					}
+					if d.kind == "Search" && strings.TrimSpace(q.Text) == "" && strings.TrimSpace(filter) == "" {
+						return fmt.Errorf("검색어 또는 --filter 조건을 입력하세요")
 					}
 					if d.kind == "Search" && (limit < 1 || limit > 1000) {
 						return fmt.Errorf("결과 수는 1부터 1000까지 지정하세요")

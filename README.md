@@ -15,6 +15,7 @@ ctm web
 ```sh
 ctm setup
 ctm info
+ctm ls --scope my-workspace
 ctm search --scope my-workspace,shared "찾을 내용" --content
 ctm read --scope my-workspace "문서 이름"
 ctm links --scope my-workspace "문서 이름"

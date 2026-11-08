@@ -223,7 +223,13 @@ func TestCLIProcessesAndEmbeddedAssets(t *testing.T) {
 		env = environment(env, key, value)
 	}
 	f := cliFixture{binary, isolated, env}
-	f.command(t, 0, "--help")
+	help := f.command(t, 0, "--help")
+	if !strings.Contains(help, "  ls ") || strings.Contains(help, "  list ") {
+		t.Fatal(help)
+	}
+	f.command(t, 2, "list")
+	f.command(t, 2, "ls", "--filter", "status=todo")
+	f.command(t, 2, "search")
 	for _, topic := range []string{"links", "setup"} {
 		guide := object(t, f.json(t, "guide", topic))
 		if content, ok := guide["content"].(string); !ok || content == "" {
@@ -258,7 +264,7 @@ func TestCLIProcessesAndEmbeddedAssets(t *testing.T) {
 		f.env = environment(f.env, "KIWI_MODEL_PATH", model)
 	}
 	writeFixture(t, memory, "shared/preferences.md", "---\naliases: [선호]\n---\n# Preferences\n공용 기억을 참고한다.\n")
-	writeFixture(t, memory, "workspaces/alpha/design.md", "---\naliases: [설계, Architecture]\n---\n# Design\n## 검색 규칙\n기억을 검색한다. node.js C++ HTTPServer\n## Other\n끝\n")
+	writeFixture(t, memory, "workspaces/alpha/design.md", "---\naliases: [설계, Architecture]\nstatus: todo\nowner: {name: agent}\ntags: [go, ctm]\n---\n# Design\n## 검색 규칙\n기억을 검색한다. node.js C++ HTTPServer\n## Other\n끝\n")
 	writeFixture(t, memory, "workspaces/alpha/overview.md", "# Overview\n[[설계#검색 규칙|검색 기준]]\n[공용](../../shared/preferences.md)\n")
 	writeFixture(t, memory, "workspaces/beta/design.md", "# Beta\nexclusiveBeta\n")
 	writeFixture(t, memory, "system/private.md", "# Private\ninternalsentinel\n")
@@ -274,7 +280,7 @@ func TestCLIProcessesAndEmbeddedAssets(t *testing.T) {
 		t.Fatalf("setup home: %v", got)
 	}
 	for scope, count := range map[string]int{"alpha,shared": 3, "alpha": 2, "shared": 1, "all": 4} {
-		if got := len(list(t, f.json(t, "list", "--scope", scope))); got != count {
+		if got := len(list(t, f.json(t, "ls", "--scope", scope))); got != count {
 			t.Fatalf("scope %s: %d", scope, got)
 		}
 	}
@@ -293,6 +299,32 @@ func TestCLIProcessesAndEmbeddedAssets(t *testing.T) {
 		if len(list(t, f.json(t, "search", query, "--content"))) == 0 {
 			t.Fatalf("no results: %s", query)
 		}
+	}
+	for _, args := range [][]string{
+		{"search", "--filter", "status=todo & /owner/name=agent"},
+		{"search", "--filter", `tags=["ctm","go"]`},
+		{"search", "--filter", "status=todo", "--content", "--limit", "1"},
+		{"search", "C++", "--filter", `status=todo & tags=["go"]`, "--content", "--limit", "1"},
+		{"search", "C++", "--filter", "status=done | status=todo", "--limit", "1"},
+	} {
+		rows := list(t, f.json(t, args...))
+		if len(rows) != 1 || object(t, rows[0])["path"] != "workspaces/alpha/design.md" {
+			t.Fatalf("filtered CLI query %v: %#v", args, rows)
+		}
+		if args[1] == "--filter" {
+			if _, exists := object(t, rows[0])["score"]; exists {
+				t.Fatal("filter-only query returned a relevance score")
+			}
+		}
+	}
+	if len(list(t, f.json(t, "search", "--filter", "absent=null"))) != 0 {
+		t.Fatal("missing property matched null")
+	}
+	if rows := list(t, f.json(t, "search", "--scope", "alpha", "--filter", "status=done | status=todo")); len(rows) != 1 || object(t, rows[0])["path"] != "workspaces/alpha/design.md" {
+		t.Fatalf("OR filter crossed scope or lost matches: %#v", rows)
+	}
+	if message := f.command(t, 2, "search", "--filter", `status=todo | status=done & tags=["go"]`); !strings.Contains(message, "한 종류만") {
+		t.Fatal(message)
 	}
 	if len(list(t, f.json(t, "search", "exclusiveBeta"))) != 0 || len(list(t, f.json(t, "search", "exclusiveBeta", "--scope", "all"))) != 1 || len(list(t, f.json(t, "search", "internalsentinel", "--scope", "all"))) != 0 {
 		t.Fatal("scope isolation failed")

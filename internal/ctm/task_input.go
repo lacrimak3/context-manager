@@ -289,16 +289,20 @@ func (m *MemoryService) updateTaskLocked(workspace, target string, input taskInp
 		return "", err
 	}
 	if doc.Source != string(original) {
-		doc, _, err = parseDocument(m.layout, m.snapshot.Engine, path, string(original))
+		properties, err := m.snapshot.Engine.sourceProperties(string(original))
+		if err != nil {
+			return "", err
+		}
+		if properties.kind != "task" || properties.id != selected.ID {
+			return "", errf("작업 식별자가 바뀌었습니다. ctm refresh 후 다시 갱신하세요")
+		}
+		doc, _, err = parseDocument(m.layout, m.snapshot.Engine, path, string(original), properties)
 		if err != nil {
 			return "", err
 		}
 	}
 	if doc.metadataErr != nil {
 		return "", doc.metadataErr
-	}
-	if doc.Metadata["kind"] != "task" || doc.Metadata["id"] != selected.ID {
-		return "", errf("작업 식별자가 바뀌었습니다. ctm refresh 후 다시 갱신하세요")
 	}
 	content, err := editTaskSource(doc, input)
 	if err != nil {

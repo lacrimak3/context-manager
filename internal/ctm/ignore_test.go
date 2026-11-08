@@ -35,7 +35,7 @@ func TestIgnoreRulesAcrossRuntime(t *testing.T) {
 	for _, token := range []string{"alphaquicksentinel", "alphainboxsentinel", "scratchsentinel", "globalgitignoresentinel", "localgitignoresentinel"} {
 		equal(t, len(searchTest(t, m, token)), 1)
 	}
-	equal(t, len(execute(t, m, Query{Kind: "List"}, "all").([]*Document)), 8)
+	equal(t, len(execute(t, m, Query{Kind: "Ls"}, "all").([]*Document)), 8)
 	for _, path := range []string{"workspaces/alpha/inbox/note.md", "workspaces/alpha/scratchpad.md", "workspaces/beta/skip.draft.md", "shared/nested/scratch/entry.md"} {
 		page, err := m.history.List(path, 10, 0)
 		check(t, err)
