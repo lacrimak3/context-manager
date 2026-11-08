@@ -1,6 +1,9 @@
 package ctm
 
-import "embed"
+import (
+	"embed"
+	"strings"
+)
 
 //go:embed system/*.md web/*
 var assets embed.FS
@@ -13,14 +16,17 @@ type GuideTopic struct {
 }
 
 func GuideTopics() []GuideTopic {
-	return []GuideTopic{{"setup", "워크스페이스 설정"}, {"links", "문서 연결"}}
+	return []GuideTopic{{"setup", "워크스페이스 설정"}, {"links", "문서 연결"}, {"ignore", "변경 이력 제외"}}
 }
 
 func Guide(topic string) (string, error) {
-	name := map[string]string{"setup": "setup", "links": "links"}[topic]
-	if name == "" {
-		return "", errf("안내 문서: setup, links")
+	var topics []string
+	for _, guide := range GuideTopics() {
+		if topic == guide.Topic {
+			b, err := assets.ReadFile("system/" + guide.Topic + ".md")
+			return string(b), err
+		}
+		topics = append(topics, guide.Topic)
 	}
-	b, err := assets.ReadFile("system/" + name + ".md")
-	return string(b), err
+	return "", errf("안내 문서를 선택하세요 (%s)", strings.Join(topics, ", "))
 }

@@ -119,9 +119,16 @@ func (w *WebApplication) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 		errorReply(out, 404, "not_found", "대상 없음")
 		return
 	}
-	if r.Method != "GET" && !(r.Method == "POST" && (op == "write" || op == "mkdir" || op == "delete" || op == "refresh" || op == "history-restore" || op == "task-create")) {
+	if r.Method != "GET" && !(r.Method == "POST" && (op == "write" || op == "mkdir" || op == "delete" || op == "refresh" || op == "history-restore" || op == "task-create" || op == "ignore")) {
 		errorReply(out, 405, "method_not_allowed", "지원하지 않는 요청")
 		return
+	}
+	if op == "ignore" && r.Method == "POST" {
+		contentType, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";")
+		if strings.TrimSpace(contentType) != "application/json" {
+			errorReply(out, 415, "invalid_body", "JSON으로 요청해 주세요.")
+			return
+		}
 	}
 	if op == "asset" && r.Method == "GET" {
 		b, e := w.Memory.files.Asset(r.URL.Query().Get("path"))
@@ -155,6 +162,8 @@ func (w *WebApplication) fail(out http.ResponseWriter, op string, e error) {
 	switch {
 	case errors.Is(e, ErrProtectedPath):
 		status, code, label = 403, "protected_path", "이 위치에서는 생성하거나 삭제할 수 없어요."
+	case errors.Is(e, ErrInvalidIgnoreText):
+		code, label = "invalid_ignore_text", e.Error()
 	case errors.Is(e, ErrInvalidPath):
 		code, label = "invalid_path", "경로 오류"
 	case errors.Is(e, ErrNotFound):
@@ -163,6 +172,11 @@ func (w *WebApplication) fail(out http.ResponseWriter, op string, e error) {
 		status, code, label = 409, "already_exists", "이름 중복"
 	case errors.Is(e, ErrConflict):
 		status, code, label = 409, "conflict", "변경 충돌"
+		if op == "ignore" {
+			label = "다른 곳에서 규칙이 바뀌었어요. 설정을 다시 열어 확인해 주세요."
+		}
+	case op == "ignore":
+		code, label = "ignore_failed", "변경 이력 제외 설정을 처리하지 못했어요. 파일을 확인해 주세요."
 	case op == "read" || op == "resolve":
 		status, code, label = 404, "not_found", "문서 없음"
 	case op == "write":
@@ -176,6 +190,8 @@ func (w *WebApplication) fail(out http.ResponseWriter, op string, e error) {
 	}
 	if op == "history-restore" {
 		switch {
+		case errors.Is(e, ErrHistoryExcluded):
+			status, code, label = 409, "history_excluded", "이 문서를 복원하려면 변경 이력 제외를 해제해 주세요."
 		case errors.Is(e, ErrNotFound):
 			label = "기록을 찾을 수 없어요. 이력을 새로고침해 주세요."
 		default:
@@ -196,6 +212,20 @@ func (w *WebApplication) api(r *http.Request, op string, body []byte) (any, erro
 		return v
 	}
 	if r.Method == "POST" {
+		if op == "ignore" {
+			var request struct {
+				Workspace string  `json:"workspace"`
+				Text      *string `json:"text"`
+				Version   string  `json:"version"`
+			}
+			if e := json.Unmarshal(body, &request); e != nil {
+				return nil, e
+			}
+			if request.Text == nil {
+				return nil, errf("변경 이력 제외 설정 내용을 지정하세요")
+			}
+			return w.Memory.saveIgnore(request.Workspace, *request.Text, request.Version)
+		}
 		if op == "task-create" {
 			var request struct {
 				Workspace string `json:"workspace"`
@@ -298,6 +328,20 @@ func (w *WebApplication) api(r *http.Request, op string, body []byte) (any, erro
 			next = ptr(offset + limit)
 		}
 		return Object{"items": items, "next_cursor": next}, nil
+	case "ignore":
+		document, e := w.Memory.ignoreDocument(get("workspace"))
+		if e != nil {
+			return nil, e
+		}
+		entries, e := w.Memory.files.List("workspaces")
+		if e != nil && !errors.Is(e, ErrNotFound) {
+			return nil, e
+		}
+		workspaces := make([]string, 0, len(entries))
+		for _, entry := range entries {
+			workspaces = append(workspaces, strings.TrimPrefix(entry.Path, "workspaces/"))
+		}
+		return Object{"text": document.Text, "version": document.Version, "workspaces": workspaces}, nil
 	case "guide":
 		topics := GuideTopics()
 		if get("topic") == "" {

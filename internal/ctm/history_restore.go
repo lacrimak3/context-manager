@@ -2,9 +2,7 @@ package ctm
 
 import (
 	"bytes"
-	"fmt"
 	"os"
-	"strings"
 	"unicode/utf8"
 )
 
@@ -17,42 +15,8 @@ type HistoryRestore struct {
 	Warning          *string `json:"warning"`
 }
 
-// checkpoint records only this path on top of the latest committed tree.
-func (h *History) checkpoint(path string, content []byte, exists bool, message string) (revision string, err error) {
-	defer func() {
-		h.status.LastError = nil
-		if err != nil {
-			h.status.LastError = ptr(err.Error())
-		}
-	}()
-	head, err := h.head()
-	if err != nil {
-		return "", err
-	}
-	tree := head
-	if tree == "" {
-		tree = "--empty"
-	}
-	if _, err = h.run(nil, "read-tree", tree); err != nil {
-		return "", err
-	}
-	entry := "0 " + strings.Repeat("0", 40) + "\t" + path + "\x00"
-	if exists {
-		blob, e := h.run(content, "hash-object", "-w", "--stdin")
-		if e != nil {
-			return "", e
-		}
-		entry = fmt.Sprintf("100644 %s\t%s\x00", strings.TrimSpace(string(blob)), path)
-	}
-	if _, err = h.run([]byte(entry), "update-index", "-z", "--index-info"); err != nil {
-		return "", err
-	}
-	revision, _, err = h.commit(message)
-	return revision, err
-}
-
 // Restore serializes against snapshots and in-app writes, preserves the
-// current bytes before overwriting, and never rewinds the history branch.
+// current version before overwriting, and never rewinds the history branch.
 func (h *History) Restore(path, revision string) (HistoryRestore, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -87,7 +51,14 @@ func (h *History) Restore(path, revision string) (HistoryRestore, error) {
 		result.RecordedRevision, e = h.head()
 		return result, e
 	}
-	result.BeforeRevision, e = h.checkpoint(path, current, !missing, "문서 복원 전 기록")
+	excluded, e := h.historyExcluded(path)
+	if e != nil {
+		return result, e
+	}
+	if excluded {
+		return result, errf("%w. 제외 설정을 해제한 뒤 복원해 주세요", ErrHistoryExcluded)
+	}
+	result.BeforeRevision, _, e = h.capture(path, "문서 복원 전 기록")
 	if e != nil {
 		return result, e
 	}
@@ -96,7 +67,7 @@ func (h *History) Restore(path, revision string) (HistoryRestore, error) {
 		return result, e
 	}
 	result.Changed = true
-	result.RecordedRevision, e = h.checkpoint(path, content, true, "문서 복원")
+	result.RecordedRevision, _, e = h.capture(path, "문서 복원")
 	if e != nil {
 		result.Warning = ptr("문서는 복원했지만 복원 기록을 남기지 못했습니다. 다음 자동 기록 때 다시 시도합니다.")
 	}

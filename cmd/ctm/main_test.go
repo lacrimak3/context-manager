@@ -334,13 +334,15 @@ func TestCLIProcessesAndEmbeddedAssets(t *testing.T) {
 	if !reflect.DeepEqual(cliGuides, api("guide", nil)) {
 		t.Fatal("CLI and viewer guide indexes differ")
 	}
-	if _, exists := cliGuides["content"]; exists || len(list(t, cliGuides["topics"])) != 2 {
+	topics := []string{"setup", "links", "ignore"}
+	if _, exists := cliGuides["content"]; exists || len(list(t, cliGuides["topics"])) != len(topics) {
 		t.Fatal("guide should list the optional reference documents", cliGuides)
 	}
-	if index := f.command(t, 0, "guide"); !strings.Contains(index, "ctm guide links") || !strings.Contains(index, "ctm guide setup") {
-		t.Fatal(index)
-	}
-	for _, topic := range []string{"setup", "links"} {
+	index := f.command(t, 0, "guide")
+	for _, topic := range topics {
+		if !strings.Contains(index, "ctm guide "+topic) {
+			t.Fatal(index)
+		}
 		cliContent := object(t, f.json(t, "guide", topic))["content"]
 		webContent := object(t, api("guide", url.Values{"topic": {topic}}))["content"]
 		if cliContent != webContent {

@@ -6,8 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -62,7 +60,7 @@ type HistoryRequest struct {
 }
 
 // History owns a private Git repository. Its index and refs never touch a
-// document directory's own Git repository. Source bytes bypass Git filters.
+// document directory's own Git repository.
 type History struct {
 	mu     sync.Mutex
 	root   string
@@ -117,7 +115,10 @@ func (h *History) Close() { h.cancel() }
 func (h *History) run(input []byte, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(h.ctx, 30*time.Second)
 	defer cancel()
-	prefix := []string{"--no-pager", "--literal-pathspecs", "--git-dir=" + h.dir, "--work-tree=" + h.root, "-c", "core.hooksPath=" + filepath.Join(h.dir, "unused-hooks"), "-c", "core.autocrlf=false", "-c", "core.quotePath=false", "-c", "commit.gpgsign=false"}
+	prefix := []string{"--no-pager", "--git-dir=" + h.dir, "--work-tree=" + h.root, "-c", "core.hooksPath=" + filepath.Join(h.dir, "unused-hooks"), "-c", "core.autocrlf=false", "-c", "core.quotePath=false", "-c", "commit.gpgsign=false"}
+	if args[0] != "check-ignore" {
+		prefix = append(prefix, "--literal-pathspecs")
+	}
 	cmd := exec.CommandContext(ctx, h.git, append(prefix, args...)...)
 	cmd.Dir = h.root
 	for _, entry := range os.Environ() {
@@ -131,6 +132,10 @@ func (h *History) run(input []byte, args ...string) ([]byte, error) {
 	cmd.Stderr = &stderr
 	out, e := cmd.Output()
 	if e != nil {
+		var exit *exec.ExitError
+		if args[0] == "check-ignore" && errors.As(e, &exit) && exit.ExitCode() == 1 {
+			return nil, nil
+		}
 		return nil, errf("문서 이력 처리 실패 (%s): %w: %s", args[0], e, strings.TrimSpace(stderr.String()))
 	}
 	return out, nil
@@ -145,76 +150,125 @@ func (h *History) Status() HistoryStatus {
 	return h.status
 }
 
-// Record publishes a commit only after every admitted document was read.
-// Failed scans leave the preceding commit intact.
-func (h *History) Record() (changed bool, err error) {
+// Record publishes a commit only after staging succeeds.
+func (h *History) Record() (bool, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.files.mu.Lock()
+	defer h.files.mu.Unlock()
+	_, changed, err := h.capture("", "기억 자동 기록")
+	return changed, err
+}
+
+// capture stages either all memory documents or only the selected subtree.
+func (h *History) capture(scope, message string) (revision string, changed bool, err error) {
 	defer func() {
 		h.status.LastError = nil
 		if err != nil {
 			h.status.LastError = ptr(err.Error())
 		}
 	}()
-	var entries bytes.Buffer
-	count := 0
-	for _, space := range []string{"shared", "workspaces"} {
-		err = filepath.WalkDir(filepath.Join(h.root, space), func(p string, d fs.DirEntry, e error) error {
-			if e != nil {
-				return e
+	head, err := h.head()
+	if err != nil {
+		return "", false, err
+	}
+	tree := head
+	if tree == "" {
+		tree = "--empty"
+	}
+	if _, err := h.run(nil, "read-tree", tree); err != nil {
+		return "", false, err
+	}
+
+	paths := []string{scope}
+	if scope == "" {
+		paths = []string{"shared", "workspaces"}
+		for _, name := range paths {
+			info, err := os.Lstat(filepath.Join(h.root, name))
+			if err != nil {
+				return "", false, err
 			}
-			if strings.HasPrefix(d.Name(), ".") {
-				if d.IsDir() {
-					return filepath.SkipDir
-				}
-				return nil
+			if !info.IsDir() {
+				return "", false, ErrInvalidPath
 			}
-			if !d.Type().IsRegular() {
-				return nil
-			}
-			rel, e := filepath.Rel(h.root, p)
-			if e != nil {
-				return e
-			}
-			rel = filepath.ToSlash(rel)
-			if _, e = h.files.document(rel); e != nil {
-				if errors.Is(e, ErrInvalidPath) {
-					return nil
-				}
-				return e
-			}
-			b, e := os.ReadFile(p)
-			if e != nil {
-				return e
-			}
-			blob, e := h.run(b, "hash-object", "-w", "--stdin")
-			if e != nil {
-				return e
-			}
-			fmt.Fprintf(&entries, "100644 %s\t%s\x00", strings.TrimSpace(string(blob)), rel)
-			count++
-			return nil
-		})
-		if err != nil {
-			return false, err
 		}
 	}
-	head, err := h.head()
+	tracked, err := h.run(nil, append([]string{"ls-files", "-z", "--cached", "--"}, paths...)...)
+	if err != nil {
+		return "", false, err
+	}
+	untracked, err := h.run(nil, append([]string{"ls-files", "-z", "--others", "--exclude-standard", "--"}, paths...)...)
+	if err != nil {
+		return "", false, err
+	}
+	ignored, err := h.run(nil, append([]string{"ls-files", "-z", "--cached", "--ignored", "--exclude-standard", "--"}, paths...)...)
+	if err != nil {
+		return "", false, err
+	}
+	// Keep the last recorded version of paths now matched by Git ignore rules.
+	gitExcluded := make(map[string]bool)
+	for name := range strings.SplitSeq(string(ignored), "\x00") {
+		gitExcluded[name] = true
+	}
+
+	var add, remove strings.Builder
+	for _, group := range []struct {
+		files   []byte
+		tracked bool
+	}{{tracked, true}, {untracked, false}} {
+		for name := range strings.SplitSeq(string(group.files), "\x00") {
+			if name == "" || gitExcluded[name] {
+				continue
+			}
+			regular, err := h.regularDocument(name)
+			if err != nil {
+				return "", false, err
+			}
+			if regular {
+				add.WriteString(name)
+				add.WriteByte(0)
+			} else if group.tracked {
+				remove.WriteString(name)
+				remove.WriteByte(0)
+			}
+		}
+	}
+	if remove.Len() > 0 {
+		if _, err := h.run([]byte(remove.String()), "rm", "-q", "-f", "--cached", "--pathspec-from-file=-", "--pathspec-file-nul"); err != nil {
+			return "", false, err
+		}
+	}
+	if add.Len() > 0 {
+		if _, err := h.run([]byte(add.String()), "add", "--chmod=-x", "--pathspec-from-file=-", "--pathspec-file-nul"); err != nil {
+			return "", false, err
+		}
+	}
+	if add.Len() == 0 && remove.Len() == 0 {
+		return head, false, nil
+	}
+	return h.commit(message)
+}
+
+func (h *History) regularDocument(name string) (bool, error) {
+	p, err := h.files.document(name)
+	if errors.Is(err, ErrInvalidPath) {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}
-	if count == 0 && head == "" {
+	info, err := os.Lstat(p)
+	if os.IsNotExist(err) {
 		return false, nil
 	}
-	if _, err = h.run(nil, "read-tree", "--empty"); err != nil {
-		return false, err
-	}
-	if _, err = h.run(entries.Bytes(), "update-index", "-z", "--index-info"); err != nil {
-		return false, err
-	}
-	_, changed, err = h.commit("기억 자동 기록")
-	return changed, err
+	return err == nil && info.Mode().IsRegular(), err
 }
+
+func (h *History) historyExcluded(path string) (bool, error) {
+	out, err := h.run([]byte(path+"\x00"), "check-ignore", "--no-index", "-z", "--stdin")
+	return len(out) > 0, err
+}
+
 func (h *History) commit(message string) (revision string, changed bool, err error) {
 	head, err := h.head()
 	if err != nil {
@@ -278,17 +332,25 @@ func (h *History) revision(value string) (string, error) {
 	}
 	return full, nil
 }
-func (h *History) content(path, revision string) ([]byte, bool, error) {
+func (h *History) blob(path, revision string) (string, error) {
 	b, e := h.run(nil, "ls-tree", "-z", revision, "--", path)
 	if e != nil || len(b) == 0 {
-		return nil, false, e
+		return "", e
 	}
 	header, _, ok := strings.Cut(string(b), "\t")
 	fields := strings.Fields(header)
 	if !ok || len(fields) != 3 || fields[1] != "blob" || fields[0] != "100644" {
-		return nil, false, ErrInvalidPath
+		return "", ErrInvalidPath
 	}
-	b, e = h.run(nil, "cat-file", "blob", fields[2])
+	return fields[2], nil
+}
+
+func (h *History) content(path, revision string) ([]byte, bool, error) {
+	blob, e := h.blob(path, revision)
+	if e != nil || blob == "" {
+		return nil, false, e
+	}
+	b, e := h.run(nil, "cat-file", "blob", blob)
 	return b, e == nil, e
 }
 func (h *History) List(path string, limit, cursor int) (HistoryPage, error) {
@@ -311,15 +373,34 @@ func (h *History) List(path string, limit, cursor int) (HistoryPage, error) {
 	if e != nil {
 		return page, e
 	}
-	if head == "" {
-		page.Pending = !page.Deleted
-		return page, nil
+	blob := ""
+	if head != "" {
+		blob, e = h.blob(path, historyRef)
+		if e != nil {
+			return page, e
+		}
 	}
-	saved, exists, e := h.content(path, historyRef)
+	excluded, e := h.historyExcluded(path)
 	if e != nil {
 		return page, e
 	}
-	page.Pending = exists == page.Deleted || !bytes.Equal(current, saved)
+	if !excluded {
+		switch {
+		case page.Deleted:
+			page.Pending = blob != ""
+		case blob == "":
+			page.Pending = true
+		default:
+			staged, e := h.run(current, "hash-object", "--path="+path, "--stdin")
+			if e != nil {
+				return page, e
+			}
+			page.Pending = strings.TrimSpace(string(staged)) != blob
+		}
+	}
+	if head == "" {
+		return page, nil
+	}
 	b, e := h.run(nil, "log", "--format=%H %ct", "--no-renames", "--max-count="+strconv.Itoa(limit+1), "--skip="+strconv.Itoa(cursor), historyRef, "--", path)
 	if e != nil {
 		return page, e

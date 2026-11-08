@@ -24,8 +24,7 @@ const tasks = path.join(root, "data", "workspaces", "context-manager", "tasks");
   try {
     await page.goto(base + "/?path=workspaces%2Fcontext-manager");
     await page.locator("#entries .file-row").first().waitFor();
-    await page.locator("#browser-more").click();
-    await page.getByRole("menuitem", {name: "작업판", exact: true}).click();
+    await page.getByRole("button", {name: "작업판 열기", exact: true}).click();
     await page.locator("#tasks-view[aria-busy=false]").waitFor();
     assert.equal(await page.locator(".task-group").count(), 5);
     assert.match(await page.locator("#tasks-next").innerText(), /중단한 작업/);
@@ -93,8 +92,8 @@ const tasks = path.join(root, "data", "workspaces", "context-manager", "tasks");
       await page.screenshot({path: path.join(root, "task-board-" + width + ".jpg"), type: "jpeg", quality: 65, fullPage: true});
     }
     await page.goto(base + "/?path=shared");
-    await page.locator("#browser-more").click();
-    assert.equal(await page.getByRole("menuitem", {name: "작업판", exact: true}).count(), 0);
+    await page.locator("#entries[aria-busy=false]").waitFor();
+    assert.equal(await page.getByRole("button", {name: "작업판 열기", exact: true}).count(), 0);
     assert.deepEqual(errors, []);
     console.log("Task browser checks passed: selection, creation, editing, navigation, validation, keyboard, and mobile/dark layouts.");
   } finally {

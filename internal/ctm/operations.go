@@ -1,13 +1,9 @@
 package ctm
 
 import (
-	"bytes"
 	"errors"
-	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 )
 
 var ErrProtectedPath = errors.New("이 위치에서는 생성하거나 삭제할 수 없습니다")
@@ -70,48 +66,6 @@ func (f *MemoryFiles) deleteTarget(name string) (string, string, error) {
 	return p, "file", nil
 }
 
-// checkpointSelection updates only the selected path and its descendants.
-func (h *History) checkpointSelection(path string, documents map[string][]byte, message string) (err error) {
-	defer func() {
-		h.status.LastError = nil
-		if err != nil {
-			h.status.LastError = ptr(err.Error())
-		}
-	}()
-	head, err := h.head()
-	if err != nil {
-		return err
-	}
-	tree := head
-	if tree == "" {
-		tree = "--empty"
-	}
-	if _, err = h.run(nil, "read-tree", tree); err != nil {
-		return err
-	}
-	tracked, err := h.run(nil, "ls-files", "-z", "--", path)
-	if err != nil {
-		return err
-	}
-	var entries bytes.Buffer
-	for _, name := range strings.Split(string(tracked), "\x00") {
-		if name != "" {
-			fmt.Fprintf(&entries, "0 %s\t%s\x00", strings.Repeat("0", 40), name)
-		}
-	}
-	for name, content := range documents {
-		blob, e := h.run(content, "hash-object", "-w", "--stdin")
-		if e != nil {
-			return e
-		}
-		fmt.Fprintf(&entries, "100644 %s\t%s\x00", strings.TrimSpace(string(blob)), name)
-	}
-	if _, err = h.run(entries.Bytes(), "update-index", "-z", "--index-info"); err != nil {
-		return err
-	}
-	_, _, err = h.commit(message)
-	return err
-}
 func (h *History) Delete(path string) (FileMutation, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -123,38 +77,7 @@ func (h *History) Delete(path string) (FileMutation, error) {
 		return result, e
 	}
 	result.Type = kind
-	documents := map[string][]byte{}
-	e = filepath.WalkDir(p, func(current string, entry fs.DirEntry, e error) error {
-		if e != nil {
-			return e
-		}
-		if strings.HasPrefix(entry.Name(), ".") {
-			if entry.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !entry.Type().IsRegular() {
-			return nil
-		}
-		rel, e := filepath.Rel(h.root, current)
-		if e != nil {
-			return e
-		}
-		rel = filepath.ToSlash(rel)
-		if _, e = h.files.document(rel); e != nil {
-			if errors.Is(e, ErrInvalidPath) {
-				return nil
-			}
-			return e
-		}
-		documents[rel], e = os.ReadFile(current)
-		return e
-	})
-	if e != nil {
-		return result, e
-	}
-	if e = h.checkpointSelection(path, documents, "삭제 전 기록"); e != nil {
+	if _, _, e = h.capture(path, "삭제 전 기록"); e != nil {
 		return result, e
 	}
 	// Revalidate confinement before removal; nested symlinks are not followed.
@@ -170,7 +93,7 @@ func (h *History) Delete(path string) (FileMutation, error) {
 	if e != nil {
 		return result, e
 	}
-	if e = h.checkpointSelection(path, nil, "문서 삭제"); e != nil {
+	if _, _, e = h.capture(path, "문서 삭제"); e != nil {
 		result.Warning = ptr("삭제했지만 이력을 갱신하지 못했어요. 다음 자동 기록 때 다시 시도해요.")
 	}
 	return result, nil

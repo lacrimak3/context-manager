@@ -21,7 +21,7 @@ func historyTest(t *testing.T, l Layout) *History {
 	t.Cleanup(h.Close)
 	return h
 }
-func TestHistoryRecordsRawDocumentsAndPersists(t *testing.T) {
+func TestHistoryStagesMarkdownAndPersists(t *testing.T) {
 	l := testLayout(t)
 	name := "workspaces/alpha/설계 [초안]\n기록.md"
 	writeTest(t, l, name, "# 첫 기록\r\n원문\r\n")
@@ -47,7 +47,7 @@ func TestHistoryRecordsRawDocumentsAndPersists(t *testing.T) {
 	first := page.Items[0].Revision
 	doc, e := h.Read(name, first[:10])
 	check(t, e)
-	equal(t, doc.Content, "# 첫 기록\r\n원문\r\n")
+	equal(t, doc.Content, "# 첫 기록\n원문\n")
 	diff, e := h.Diff(name, "", first)
 	check(t, e)
 	if !strings.Contains(diff.Diff, "+# 첫 기록") {

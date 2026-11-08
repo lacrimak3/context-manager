@@ -188,7 +188,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 		}
 		if d.name == "guide" {
 			cmd.Args = cobra.MaximumNArgs(1)
-			cmd.Long = "인자 없이 실행하면 참고 문서 목록을 보여줍니다. 문서를 선택하면 그 내용을 읽습니다.\n\n문서: setup(워크스페이스 설정), links(Markdown·위키링크와 이름 해석)."
+			cmd.Long = "인자 없이 실행하면 참고 문서 목록을 보여줍니다. 문서를 선택하면 그 내용을 읽습니다."
 			cmd.Example = "  ctm guide links"
 		}
 		cmd.Flags().BoolVar(&structured, "json", false, "JSON 결과 출력")
@@ -211,9 +211,6 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 					value = map[string]any{"topics": ctm.GuideTopics()}
 				} else {
 					topic := args[0]
-					if topic != "setup" && topic != "links" {
-						return fmt.Errorf("안내 문서: setup, links")
-					}
 					s, e := ctm.Guide(topic)
 					err = e
 					value = map[string]any{"content": s}

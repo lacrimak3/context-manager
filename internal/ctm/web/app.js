@@ -7,6 +7,8 @@ const ICONS = {
   book: ["M4 3h6a3 3 0 0 1 3 3v15a4 4 0 0 0-4-2H4z", "M13 6a3 3 0 0 1 3-3h5v16h-4a4 4 0 0 0-4 2"],
   edit: ["m16 3 5 5-12 12-6 1 1-6z", "m14 5 5 5"],
   search: ["m21 21-4.35-4.35", "M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0"],
+  filter: ["M4 6h16l-6 7v5l-4 2v-7z"],
+  board: ["M4 5h16v14H4z", "M9 5v14", "M15 5v14"],
   refresh: ["M20 11a8 8 0 0 0-14.9-4", "M4 4v5h5", "M4 13a8 8 0 0 0 14.9 4", "M20 20v-5h-5"],
   "arrow-left": ["m12 19-7-7 7-7", "M5 12h14"],
   "chevron-right": ["m9 18 6-6-6-6"],
@@ -378,6 +380,69 @@ async function save() {
     renderDocument(result); showTab("raw"); message("저장 완료");
   } finally { saving = false; $("save").disabled = false; }
 }
+let ignoreEpoch = 0, ignoreSaving = false, ignoreWorkspace = "", ignoreVersion = "", ignoreOriginal = "";
+async function loadIgnore(workspace) {
+  const epoch = ++ignoreEpoch, form = $("ignore-form"), scope = $("ignore-scope"), editor = $("ignore-text");
+  form.setAttribute("aria-busy", "true");
+  scope.disabled = true; editor.disabled = true; $("ignore-save").disabled = true;
+  $("ignore-error").textContent = "";
+  try {
+    const result = await api("ignore", {workspace});
+    if (epoch !== ignoreEpoch) return;
+    scope.replaceChildren(new Option("전역", ""), ...result.workspaces.map(name => new Option(name, name)));
+    scope.value = ignoreWorkspace = workspace;
+    editor.value = result.text;
+    ignoreOriginal = editor.value;
+    ignoreVersion = result.version;
+    editor.disabled = false; $("ignore-save").disabled = false;
+  } catch (error) {
+    if (epoch === ignoreEpoch) {
+      scope.value = ignoreWorkspace;
+      $("ignore-error").textContent = error.message;
+    }
+  } finally {
+    if (epoch === ignoreEpoch) {
+      scope.disabled = false; form.setAttribute("aria-busy", "false");
+    }
+  }
+}
+async function openIgnore() {
+  closeMenus(); closeSearch(false); closeThemeMenu();
+  ignoreWorkspace = ""; ignoreVersion = ""; ignoreOriginal = "";
+  $("ignore-text").value = "";
+  $("ignore-dialog").showModal();
+  await loadIgnore(workspaceAt(directory));
+  if ($("ignore-dialog").open) $("ignore-scope").focus();
+}
+function closeIgnore() {
+  if (ignoreSaving) return;
+  ++ignoreEpoch;
+  $("ignore-dialog").close();
+  $("ignore-open").focus();
+}
+async function saveIgnore(event) {
+  event.preventDefault();
+  if (ignoreSaving || !ignoreVersion) return;
+  const form = $("ignore-form"), scope = $("ignore-scope"), editor = $("ignore-text"), save = $("ignore-save");
+  ignoreSaving = true;
+  form.setAttribute("aria-busy", "true");
+  scope.disabled = editor.disabled = save.disabled = $("ignore-cancel").disabled = true;
+  $("ignore-error").textContent = "";
+  try {
+    const result = await api("ignore", {}, {workspace: ignoreWorkspace, text: editor.value, version: ignoreVersion});
+    ignoreVersion = result.version;
+    ignoreOriginal = editor.value;
+  } catch (error) {
+    $("ignore-error").textContent = error.message;
+    return;
+  } finally {
+    ignoreSaving = false;
+    scope.disabled = editor.disabled = save.disabled = $("ignore-cancel").disabled = false;
+    form.setAttribute("aria-busy", "false");
+  }
+  closeIgnore();
+  message("변경 이력 제외 설정을 저장했어요.");
+}
 function renderRelations(edges, listId, countId, incoming) {
   const list = $(listId); list.replaceChildren(); $(countId).textContent = edges.length + "개";
   for (const edge of edges) {
@@ -637,8 +702,14 @@ function bind(id, action) { $(id).addEventListener("click", () => Promise.resolv
 bind("up", () => navigate(pathParent(directory)));
 bind("more", () => loadList(true)); bind("new-document", () => newEntry("document")); bind("new-folder", () => newEntry("directory"));
 bind("browser-more", () => toggleMenu("browser")); bind("file-more", () => toggleMenu("file"));
-bind("tasks-open", () => openTaskBoard(workspaceAt(directory)));
-bind("tasks-back", () => navigate("workspaces/" + taskWorkspace));
+bind("tasks-open", async () => {
+  await openTaskBoard(workspaceAt(directory));
+  if (!$("tasks-view").hidden) $("tasks-back").focus();
+});
+bind("tasks-back", async () => {
+  await navigate("workspaces/" + taskWorkspace);
+  if (!$("browser-view").hidden) $("tasks-open").focus();
+});
 bind("tasks-new", () => newEntry("task"));
 bind("deleted-toggle", async () => { closeMenus(); deletedMode = !deletedMode; await loadList(); $("browser-more").focus(); });
 bind("delete-folder", () => confirmDelete(directory, "directory")); bind("delete-document", () => confirmDelete(file?.path, "file"));
@@ -658,6 +729,18 @@ bind("content-tab", () => selectTab("content")); bind("raw-tab", () => selectTab
 bind("edit", startEdit); bind("save", save); bind("cancel-edit", async () => { if (await allowLeave()) showTab("raw"); });
 bind("search-open", openSearch); bind("search-close", () => closeSearch()); bind("search-backdrop", () => closeSearch()); bind("search-more", () => runSearch(true));
 bind("help-open", () => openHelp()); bind("help-back", leaveHelp); bind("guide-back", () => openHelp({replace: true}));
+bind("ignore-open", openIgnore); bind("ignore-cancel", closeIgnore);
+$("ignore-dialog").addEventListener("cancel", event => { event.preventDefault(); closeIgnore(); });
+$("ignore-form").addEventListener("submit", event => saveIgnore(event).catch(report));
+$("ignore-scope").addEventListener("change", () => {
+  const scope = $("ignore-scope");
+  if ($("ignore-text").value !== ignoreOriginal) {
+    scope.value = ignoreWorkspace;
+    $("ignore-error").textContent = "범위를 바꾸려면 편집한 규칙을 저장하거나 닫아 주세요.";
+    return;
+  }
+  loadIgnore(scope.value).catch(report);
+});
 bind("new-cancel", () => { if (!creating) { $("new-dialog").close(); $(newKind === "task" ? "tasks-new" : "browser-more").focus(); } });
 bind("refresh", async () => {
   if (!(await allowLeave())) return;
@@ -697,7 +780,7 @@ document.addEventListener("pointerdown", event => { if (!event.target.closest(".
 document.addEventListener("keydown", event => {
   const key = event.key, input = ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName);
   if ((event.ctrlKey || event.metaKey) && key.toLowerCase() === "s" && editing) { event.preventDefault(); save().catch(report); return; }
-  if ($("new-dialog").open || $("discard-dialog").open || $("restore-dialog").open || $("delete-dialog").open) return;
+  if ($("new-dialog").open || $("discard-dialog").open || $("restore-dialog").open || $("delete-dialog").open || $("ignore-dialog").open) return;
   if (menuKeys(event)) return;
   if ((event.ctrlKey || event.metaKey) && key.toLowerCase() === "k") { event.preventDefault(); openSearch(); return; }
   if (key === "Escape") {

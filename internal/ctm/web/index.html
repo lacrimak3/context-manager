@@ -35,15 +35,18 @@
         </div>
         <div class="collection-head">
           <div class="collection-heading"><h1 id="folder-title">기억</h1><span id="list-count" class="count"></span></div>
-          <div class="collection-actions actions-menu">
-            <button id="browser-more" class="icon-button" type="button" aria-label="더보기" aria-haspopup="menu" aria-expanded="false" aria-controls="browser-menu" disabled><span data-icon="more"></span></button>
-            <div id="browser-menu" class="dropdown-menu" role="menu" aria-labelledby="browser-more" hidden>
-              <button id="new-document" type="button" role="menuitem">새 문서</button>
-              <button id="new-folder" type="button" role="menuitem">새 폴더</button>
-              <button id="tasks-open" type="button" role="menuitem" hidden>작업판</button>
-              <button id="deleted-toggle" type="button" role="menuitem">삭제된 문서 보기</button>
-              <hr role="separator">
-              <button id="delete-folder" class="danger-text" type="button" role="menuitem">이 폴더 삭제</button>
+          <div class="collection-actions">
+            <button id="tasks-open" class="icon-button" type="button" aria-label="작업판 열기" title="작업판" hidden><span data-icon="board"></span></button>
+            <button id="ignore-open" class="icon-button" type="button" aria-label="변경 이력 제외" title="변경 이력 제외" aria-haspopup="dialog" aria-controls="ignore-dialog"><span data-icon="filter"></span></button>
+            <div class="actions-menu">
+              <button id="browser-more" class="icon-button" type="button" aria-label="더보기" title="더보기" aria-haspopup="menu" aria-expanded="false" aria-controls="browser-menu" disabled><span data-icon="more"></span></button>
+              <div id="browser-menu" class="dropdown-menu" role="menu" aria-labelledby="browser-more" hidden>
+                <button id="new-document" type="button" role="menuitem">새 문서</button>
+                <button id="new-folder" type="button" role="menuitem">새 폴더</button>
+                <button id="deleted-toggle" type="button" role="menuitem">삭제된 문서 보기</button>
+                <hr role="separator">
+                <button id="delete-folder" class="danger-text" type="button" role="menuitem">이 폴더 삭제</button>
+              </div>
             </div>
           </div>
         </div>
@@ -153,6 +156,21 @@
       <button id="search-more" class="load-more" type="button" hidden>더 보기<span data-icon="chevron-down"></span></button>
     </div>
   </div>
+  <dialog id="ignore-dialog" class="form-dialog ignore-dialog" aria-labelledby="ignore-title">
+    <form id="ignore-form">
+      <h2 id="ignore-title">변경 이력 제외</h2>
+      <label for="ignore-scope">적용 범위</label>
+      <select id="ignore-scope"><option value="">전역</option></select>
+      <label for="ignore-text">기록하지 않을 파일·폴더</label>
+      <textarea id="ignore-text" rows="5" spellcheck="false" autocomplete="off" placeholder="한 줄에 하나씩 입력" aria-describedby="ignore-help"></textarea>
+      <a id="ignore-help" href="/?view=guide&amp;topic=ignore" target="_blank" rel="noopener">변경 이력 제외 도움말</a>
+      <p id="ignore-error" class="inline-error" role="alert"></p>
+      <div class="dialog-actions">
+        <button id="ignore-cancel" class="quiet-button" type="button">닫기</button>
+        <button id="ignore-save" class="primary-button" type="submit" disabled>저장</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="restore-dialog" class="form-dialog" aria-labelledby="restore-title" aria-describedby="restore-description">
     <form id="restore-form">
       <h2 id="restore-title">이 버전으로 복원할까요?</h2>
