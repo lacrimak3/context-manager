@@ -264,7 +264,11 @@ func (m *MemoryService) UpdateTask(workspace, target string, raw json.RawMessage
 func (m *MemoryService) updateTaskLocked(workspace, target string, input taskInput) (string, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	selected, err := findTask(m.snapshot.Catalog.Tasks(workspace).Items, target)
+	board, err := m.snapshot.taskBoard(workspace)
+	if err != nil {
+		return "", err
+	}
+	selected, err := findTask(board.Items, target)
 	if err != nil {
 		return "", err
 	}
@@ -280,9 +284,15 @@ func (m *MemoryService) updateTaskLocked(workspace, target string, input taskInp
 	if !utf8.Valid(original) {
 		return "", errf("UTF-8 문서를 읽을 수 없습니다: %s", path)
 	}
-	doc, err := m.snapshot.Catalog.documentForSource(m.layout, m.snapshot.Engine, path, string(original))
+	doc, err := m.snapshot.document(path)
 	if err != nil {
 		return "", err
+	}
+	if doc.Source != string(original) {
+		doc, _, err = parseDocument(m.layout, m.snapshot.Engine, path, string(original))
+		if err != nil {
+			return "", err
+		}
 	}
 	if doc.metadataErr != nil {
 		return "", doc.metadataErr

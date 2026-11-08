@@ -98,15 +98,15 @@ func openMemory(l Layout, p RefreshPolicy, recordInterval time.Duration) (*Memor
 		a.Close()
 		return nil, e
 	}
-	s, e := BuildSnapshot(l, a, AnalysisCache{})
+	s, e := BuildSnapshot(l, a, nil)
 	if e != nil {
 		a.Close()
 		return nil, e
 	}
 	files := history.files
-	m := &MemoryService{history: history, historyDone: make(chan struct{}), layout: l, analyzer: a, files: files, snapshot: s, status: Status{PID: os.Getpid(), Generation: 1, Documents: len(s.Catalog.Documents), IndexedAt: time.Now().Unix()}, refresh: make(chan chan error), stop: make(chan struct{}), done: make(chan struct{})}
+	m := &MemoryService{history: history, historyDone: make(chan struct{}), layout: l, analyzer: a, files: files, snapshot: s, status: Status{PID: os.Getpid(), Generation: 1, Documents: s.documentCount, IndexedAt: time.Now().Unix()}, refresh: make(chan chan error), stop: make(chan struct{}), done: make(chan struct{})}
 	opened = true
-	go m.watch(p, before, s.Analyzed)
+	go m.watch(p, before, s)
 	go m.recordHistory(recordInterval)
 	return m, nil
 }
@@ -155,7 +155,7 @@ func (m *MemoryService) WriteDocument(path, content string, version *string, cre
 	}
 	return m.Execute(Query{Kind: "Read", Target: path}, Scope{All: true})
 }
-func (m *MemoryService) watch(p RefreshPolicy, previous map[string]fileStamp, cache AnalysisCache) {
+func (m *MemoryService) watch(p RefreshPolicy, previous map[string]fileStamp, indexed *Snapshot) {
 	defer close(m.done)
 	ticker := time.NewTicker(p.ScanInterval)
 	defer ticker.Stop()
@@ -195,7 +195,7 @@ func (m *MemoryService) watch(p RefreshPolicy, previous map[string]fileStamp, ca
 			current, err = stamp(m.layout)
 		}
 		if err == nil {
-			next, err = BuildSnapshot(m.layout, m.analyzer, cache)
+			next, err = BuildSnapshot(m.layout, m.analyzer, indexed)
 		}
 		m.mu.Lock()
 		if err != nil {
@@ -204,11 +204,11 @@ func (m *MemoryService) watch(p RefreshPolicy, previous map[string]fileStamp, ca
 			old := m.snapshot
 			m.snapshot = next
 			m.status.Generation++
-			m.status.Documents = len(next.Catalog.Documents)
+			m.status.Documents = next.documentCount
 			m.status.IndexedAt = time.Now().Unix()
 			m.status.LastError = nil
 			old.Engine.Close()
-			cache = next.Analyzed
+			indexed = next
 			previous = current
 			lastFull = time.Now()
 		}

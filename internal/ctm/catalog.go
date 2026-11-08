@@ -62,6 +62,9 @@ type Document struct {
 	links        []Link
 	metadataErr  error
 	appendSafe   bool
+	lineCount    int
+	html         string
+	version      string
 }
 type Diagnostic struct {
 	Kind       string   `json:"kind"`
@@ -218,16 +221,8 @@ func parseDocument(l Layout, e *Engine, path, source string) (*Document, []Diagn
 		Plain: plain, Body: parsed.Body, Wiki: parsed.Wiki,
 		links: links, metadataErr: metadataErr,
 		appendSafe: parsed.appendSafe,
+		lineCount:  len(sourceLines(source)),
 	}, diagnostics, nil
-}
-
-// documentForSource reuses analysis only when it describes the current source.
-func (c *Catalog) documentForSource(l Layout, e *Engine, path, source string) (*Document, error) {
-	if doc := c.Document(path); doc != nil && doc.Source == source {
-		return doc, nil
-	}
-	doc, _, err := parseDocument(l, e, path, source)
-	return doc, err
 }
 
 func documentLinks(e *Engine, path, source string, parsed Parsed) ([]Link, error) {
@@ -276,40 +271,4 @@ func (c *Catalog) Document(path string) *Document {
 		}
 	}
 	return nil
-}
-func (s Scope) Includes(d *Document) bool {
-	return s.All || (s.Shared && d.Space == "shared") || (d.Workspace != nil && contains(s.Workspaces, *d.Workspace))
-}
-func (c *Catalog) Selected(s Scope) []*Document {
-	out := []*Document{}
-	for _, d := range c.Documents {
-		if s.Includes(d) {
-			out = append(out, d)
-		}
-	}
-	return out
-}
-func (c *Catalog) DuplicateAliases(s Scope) []Diagnostic {
-	names := map[string][]string{}
-	for _, d := range c.Selected(s) {
-		owner := "shared"
-		if d.Workspace != nil {
-			owner = *d.Workspace
-		}
-		for _, a := range d.Aliases {
-			k := owner + "\x00" + normalizeName(a)
-			if !contains(names[k], d.Path) {
-				names[k] = append(names[k], d.Path)
-			}
-		}
-	}
-	out := []Diagnostic{}
-	for k, ps := range names {
-		if len(ps) > 1 {
-			sort.Strings(ps)
-			_, alias, _ := strings.Cut(k, "\x00")
-			out = append(out, Diagnostic{"duplicate_alias", ps[0], 1, "중복 별칭: " + alias, ps})
-		}
-	}
-	return out
 }

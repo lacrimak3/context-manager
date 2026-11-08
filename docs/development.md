@@ -47,9 +47,10 @@ The executable entry point is in `cmd/ctm`, argument parsing and terminal output
 - `config`, `assets`: storage locations, scopes, embedded documents, and setup output.
 - `engine`: one dedicated in-memory DuckDB connection per snapshot and extension-backed parsing/rendering.
 - `markdown`, `catalog`, `resolve`: source positions, heading boundaries, code masking, metadata, extracted links, and shared name/path/section resolution.
-- `search`: one reusable Kiwi model, mixed-language normalization, token occurrence counts, FTS/BM25 queries, and cached per-line terms for snippets.
-- `query`, `view`: complete derived snapshots, resolved relationships, retrieval, and HTML built from the same document snapshot.
-- `tasks`, `task_input`: task metadata validation, workspace task lists, context-preserving reads, next-task selection, creation, and structured partial updates. CLI and viewer use the same operations; task Markdown remains the source of truth. JSON input changes only the supplied metadata and body sections. Updates select an existing task by ID or path within one workspace, read its latest source under the confined file lock, and reuse the catalog's heading analysis. Unrelated sections and user metadata are preserved. Refresh runs after the write lock is released.
+- `index`: DuckDB tables for document source and properties, aliases, headings, rendered HTML, links, diagnostics, and search data.
+- `search`: one reusable Kiwi model, mixed-language normalization, FTS/BM25, and indexed line terms for snippets.
+- `query`, `view`: snapshot construction, rendering during indexing, and retrieval from the published database.
+- `tasks`, `task_input`: task metadata validation, workspace task lists, next-task selection, creation, and structured partial updates. CLI and viewer use the same operations. Task Markdown is the source of truth. Updates read the selected file under the confined file lock and reuse indexed headings when they match that source. Refresh runs after the write lock is released.
 - `service`: model and snapshot lifetime, background refresh, status, and explicit refresh.
 - `files`: confined Markdown listing/creation/writes, optimistic version checks, atomic saves, and attachment reads.
 - `operations`: directory creation and confined file/folder deletion, with targeted before/after document history.
@@ -67,7 +68,9 @@ A lifetime file lock prevents duplicate instances. A private connection record c
 
 A goroutine scans file metadata every second, debounces changes for 300 ms, and rebuilds every 60 seconds even if metadata is unchanged. Explicit refresh waits for a completed rebuild. A builder uses its own DuckDB connection while queries retain the preceding snapshot. A successful build publishes the complete snapshot under a lock and closes the old connection after active readers finish. Failed builds retain the last good snapshot and record the error. Only the current snapshot is retained between builds.
 
-The model is loaded once. Analysis calls are serialized by a mutex; indexing submits document and line work separately so queries can interleave. Unchanged source documents reuse processed terms and per-line terms. The in-memory database and all derived information are rebuilt from Markdown after restart. Queries and documents use identical normalization: NFKC, lowercase technical identifiers and components, and Korean content morphemes. Scope and folder filtering happen before result limits. Search ties are ordered by path. Read text, HTML, relationships, and snippets come from the same source snapshot.
+The model is loaded once. Analysis calls are serialized by a mutex. During a rebuild, documents with the same path and source reuse the previous database's document and line terms. The Go parsing catalog is temporary, and the published snapshot serves document, link, diagnostic, task, and search reads from DuckDB. The in-memory database can be rebuilt from Markdown. Queries and documents use identical normalization for NFKC, lowercase technical identifiers and components, and Korean content morphemes. Scope and folder filtering happen before result limits. Search ties are ordered by path.
+
+When adding a feature that works with documents, first check whether it can use or derive what it needs from the parsed data already stored in DuckDB. Parse the relevant source only when the feature needs information the snapshot does not provide.
 
 ## Verification
 

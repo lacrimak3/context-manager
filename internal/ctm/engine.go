@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -77,19 +78,67 @@ func (e *Engine) Metadata(source string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	v := map[string]any{}
 	if strings.TrimSpace(raw) == "" {
-		return v, nil
+		return Object{}, nil
 	}
-	s, err := e.text("SELECT CAST(yaml_to_json(yaml(?)) AS VARCHAR)", raw)
+	// Keep the original text of timestamps that yaml_to_json can normalize.
+	s, err := e.text(`
+		WITH RECURSIVE parsed AS (SELECT yaml(?) AS src),
+		doc AS (SELECT src, yaml_to_json(src) AS attributes FROM parsed),
+		nodes AS (
+			SELECT n.* FROM doc, LATERAL json_tree(doc.attributes) n
+		), timestamp_paths AS (
+			SELECT parent, [key] AS path, fullkey FROM nodes
+			WHERE type = 'VARCHAR' AND regexp_matches(json_extract_string(atom, '$'),
+				'^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2}')
+			UNION ALL
+			SELECT n.parent, CASE WHEN n.key IS NULL THEN p.path ELSE list_prepend(n.key, p.path) END, p.fullkey
+			FROM timestamp_paths p JOIN nodes n ON p.parent = n.id
+		), timestamps AS (
+			SELECT list(struct_pack(path := p.path, value := TRY(yaml_value(doc.src, p.fullkey)))) AS items
+			FROM timestamp_paths p CROSS JOIN doc WHERE p.parent IS NULL
+		)
+		SELECT json_object('attributes', doc.attributes, 'timestamps', timestamps.items)::VARCHAR
+		FROM doc CROSS JOIN timestamps`, raw)
 	if err != nil {
 		return nil, err
 	}
-	err = decodeJSON([]byte(s), &v)
-	if err == nil && v == nil {
-		err = errf("프론트매터는 YAML 객체여야 합니다")
+	var result struct {
+		Attributes Object
+		Timestamps []struct {
+			Path  []string
+			Value *string
+		}
 	}
-	return v, err
+	if err := decodeJSON([]byte(s), &result); err != nil {
+		return nil, err
+	}
+	if result.Attributes == nil {
+		return nil, errf("프론트매터는 YAML 객체여야 합니다")
+	}
+	for _, timestamp := range result.Timestamps {
+		if timestamp.Value != nil {
+			setMetadataValue(result.Attributes, timestamp.Path, *timestamp.Value)
+		}
+	}
+	return result.Attributes, nil
+}
+
+func setMetadataValue(value any, path []string, replacement string) any {
+	if len(path) == 0 {
+		return replacement
+	}
+	switch value := value.(type) {
+	case map[string]any:
+		if entry, ok := value[path[0]]; ok {
+			value[path[0]] = setMetadataValue(entry, path[1:], replacement)
+		}
+	case []any:
+		if i, err := strconv.Atoi(path[0]); err == nil && i >= 0 && i < len(value) {
+			value[i] = setMetadataValue(value[i], path[1:], replacement)
+		}
+	}
+	return value
 }
 func (e *Engine) Plain(s string) (string, error) { return e.text("SELECT md_to_text(?)", s) }
 func (e *Engine) HTML(s string) (string, error)  { return e.text("SELECT md_to_html(?)", s) }

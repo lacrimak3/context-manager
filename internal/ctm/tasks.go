@@ -64,17 +64,17 @@ func taskIDValid(id string) bool {
 	return true
 }
 
-func (c *Catalog) Tasks(workspace string) TaskBoard {
+func buildTaskBoard(workspace string, documents []*Document, diagnostics []Diagnostic) TaskBoard {
 	board := TaskBoard{Workspace: workspace, Items: []Task{}, Diagnostics: []Diagnostic{}}
 	invalid := map[string]bool{}
-	for _, diagnostic := range c.Diagnostics {
+	for _, diagnostic := range diagnostics {
 		if diagnostic.Kind == "invalid_frontmatter" && strings.HasPrefix(diagnostic.Path, "workspaces/"+workspace+"/tasks/") {
 			board.Diagnostics = append(board.Diagnostics, Diagnostic{"invalid_task", diagnostic.Path, diagnostic.Line, "작업 문서의 속성을 읽을 수 없습니다", []string{}})
 			invalid[diagnostic.Path] = true
 		}
 	}
-	for _, d := range c.Documents {
-		if d.Workspace == nil || *d.Workspace != workspace || d.Metadata["kind"] != "task" || invalid[d.Path] {
+	for _, d := range documents {
+		if invalid[d.Path] {
 			continue
 		}
 		task := Task{ID: str(d.Metadata["id"]), Path: d.Path, Title: d.Title, Status: str(d.Metadata["status"])}
@@ -171,12 +171,27 @@ func chooseTask(board TaskBoard) TaskChoice {
 	return choice
 }
 
+func (s *Snapshot) taskBoard(workspace string) (TaskBoard, error) {
+	documents, err := s.documents("d.workspace = ? AND json_extract_string(d.attributes, '/kind') = 'task'", workspace)
+	if err != nil {
+		return TaskBoard{}, err
+	}
+	diagnostics, err := s.diagnostics("x.kind = 'invalid_frontmatter' AND starts_with(d.path, ?)", "workspaces/"+workspace+"/tasks/")
+	if err != nil {
+		return TaskBoard{}, err
+	}
+	return buildTaskBoard(workspace, documents, diagnostics), nil
+}
+
 func (s *Snapshot) taskQuery(l Layout, q Query, scope Scope) (any, error) {
 	workspace, err := TaskWorkspace(scope)
 	if err != nil {
 		return nil, err
 	}
-	board := s.Catalog.Tasks(workspace)
+	board, err := s.taskBoard(workspace)
+	if err != nil {
+		return nil, err
+	}
 	if q.Kind == "TaskList" {
 		return board, nil
 	}

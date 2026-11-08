@@ -2,7 +2,10 @@ package ctm
 
 import (
 	"context"
+	"encoding/json"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"unicode"
@@ -94,12 +97,6 @@ func (a *Analyzer) Analyze(s string) ([]string, error) {
 	return out, nil
 }
 
-type AnalyzedDocument struct {
-	Source string
-	Tokens string
-	Lines  []map[string]bool
-}
-type AnalysisCache map[string]*AnalyzedDocument
 type Hit struct {
 	Path         string  `json:"path"`
 	AbsolutePath string  `json:"absolute_path"`
@@ -111,43 +108,43 @@ type Hit struct {
 	Content      *string `json:"content,omitempty"`
 }
 
-func buildSearch(e *Engine, c *Catalog, a *Analyzer, cache AnalysisCache) (AnalysisCache, error) {
-	if err := e.exec("CREATE TABLE search_documents(path VARCHAR PRIMARY KEY, space VARCHAR, workspace VARCHAR, tokens VARCHAR); CREATE INDEX search_workspace ON search_documents(workspace)"); err != nil {
-		return nil, err
-	}
-	out := AnalysisCache{}
-	for _, d := range c.Documents {
-		x := cache[d.Path]
-		if x == nil || x.Source != d.Source {
-			tokens, err := a.Analyze(d.Title + "\n" + strings.Join(d.Aliases, " ") + "\n" + d.Plain)
+func buildSearch(e *Engine, documents []*Document, a *Analyzer, previous *Snapshot) error {
+	for _, d := range documents {
+		tokens, lines, err := previous.previousTerms(d.Path, d.Source)
+		if err != nil {
+			return err
+		}
+		if lines == "" {
+			terms, err := a.Analyze(d.Title + "\n" + strings.Join(d.Aliases, " ") + "\n" + d.Plain)
 			if err != nil {
-				return nil, err
+				return err
 			}
-			x = &AnalyzedDocument{Source: d.Source, Tokens: strings.Join(tokens, " ")}
+			tokens = strings.Join(terms, " ")
+			lineTerms := [][]string{}
 			for _, line := range sourceLines(d.Source) {
-				ts, err := a.Analyze(line)
+				terms, err := a.Analyze(line)
 				if err != nil {
-					return nil, err
+					return err
 				}
-				m := map[string]bool{}
-				for _, t := range ts {
-					m[t] = true
-				}
-				x.Lines = append(x.Lines, m)
+				slices.Sort(terms)
+				lineTerms = append(lineTerms, slices.Compact(terms))
 			}
+			data, err := json.Marshal(lineTerms)
+			if err != nil {
+				return err
+			}
+			lines = string(data)
 		}
-		out[d.Path] = x
-		if err := e.exec("INSERT INTO search_documents VALUES (?,?,?,?)", d.Path, d.Space, d.Workspace, x.Tokens); err != nil {
-			return nil, err
+		if err := e.exec("INSERT INTO search_documents VALUES (?, ?, CAST(?::JSON AS VARCHAR[][]))", d.Path, tokens, lines); err != nil {
+			return err
 		}
 	}
-	if len(out) > 0 {
-		if err := e.exec("PRAGMA create_fts_index('search_documents','path','tokens',stemmer='none',stopwords='none',ignore='\\s+',strip_accents=false,lower=false)"); err != nil {
-			return nil, err
-		}
+	if len(documents) > 0 {
+		return e.exec("PRAGMA create_fts_index('search_documents','path','tokens',stemmer='none',stopwords='none',ignore='\\s+',strip_accents=false,lower=false)")
 	}
-	return out, nil
+	return nil
 }
+
 func (s *Snapshot) Search(q Query, scope Scope, a *Analyzer) ([]Hit, error) {
 	tokens, err := a.Analyze(q.Text)
 	if err != nil {
@@ -157,49 +154,57 @@ func (s *Snapshot) Search(q Query, scope Scope, a *Analyzer) ([]Hit, error) {
 		return nil, errf("검색할 수 있는 단어가 없습니다")
 	}
 	hits := []Hit{}
-	if len(s.Analyzed) == 0 {
+	if s.documentCount == 0 {
 		return hits, nil
 	}
-	conditions := []string{"false"}
-	if scope.All {
-		conditions = append(conditions, "true")
+	where, scopeArgs := scopeFilter(scope)
+	args := []any{strings.Join(tokens, " "), q.AllTerms}
+	args = append(args, scopeArgs...)
+	args = append(args, q.PathPrefix, q.Limit)
+	query := `
+		WITH matches AS (
+			SELECT d.path, d.title, d.space, d.workspace,
+				fts_main_search_documents.match_bm25(d.path, ?, conjunctive := ?) AS score
+			FROM documents d
+			WHERE ` + where + ` AND starts_with(d.path, ?)
+		), ranked AS (
+			SELECT * FROM matches WHERE score IS NOT NULL ORDER BY score DESC, path LIMIT ?
+		)
+		SELECT r.path, r.title, r.space, r.workspace, r.score`
+	if q.Content {
+		terms, err := json.Marshal(tokens)
+		if err != nil {
+			return nil, err
+		}
+		query += `,
+			coalesce(list_position(list_transform(f.line_terms,
+				lambda terms: list_has_any(terms, CAST(?::JSON AS VARCHAR[]))), true), 1),
+			d.source
+			FROM ranked r JOIN search_documents f USING (path) JOIN documents d USING (path)`
+		args = append(args, string(terms))
+	} else {
+		query += " FROM ranked r"
 	}
-	if scope.Shared {
-		conditions = append(conditions, "space='shared'")
-	}
-	for _, w := range scope.Workspaces {
-		conditions = append(conditions, "workspace='"+quote(w)+"'")
-	}
-	rows, err := s.Engine.conn.QueryContext(context.Background(), "SELECT path, score FROM (SELECT path, fts_main_search_documents.match_bm25(path, ?, conjunctive := ?) AS score FROM search_documents WHERE ("+strings.Join(conditions, " OR ")+") AND starts_with(path, ?)) WHERE score IS NOT NULL ORDER BY score DESC, path LIMIT ?", strings.Join(tokens, " "), q.AllTerms, q.PathPrefix, q.Limit)
+	rows, err := s.Engine.conn.QueryContext(context.Background(), query+" ORDER BY r.score DESC, r.path", args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var p string
-		var score float64
-		if err := rows.Scan(&p, &score); err != nil {
+		var hit Hit
+		var source string
+		var line int
+		fields := []any{&hit.Path, &hit.Title, &hit.Space, &hit.Workspace, &hit.Score}
+		if q.Content {
+			fields = append(fields, &line, &source)
+		}
+		if err := rows.Scan(fields...); err != nil {
 			return nil, err
 		}
-		d := s.Catalog.Document(p)
-		hit := Hit{Path: p, AbsolutePath: d.AbsolutePath, Title: d.Title, Space: d.Space, Workspace: d.Workspace, Score: score}
+		hit.AbsolutePath = filepath.Join(s.home, filepath.FromSlash(hit.Path))
 		if q.Content {
-			line := 1
-			found := false
-			for i, terms := range s.Analyzed[p].Lines {
-				for _, t := range tokens {
-					if terms[t] {
-						line = i + 1
-						found = true
-						break
-					}
-				}
-				if found {
-					break
-				}
-			}
-			hit.Line = &line
-			hit.Content = ptr(excerpt(d.Source, line, 3))
+			hit.Line = ptr(line)
+			hit.Content = ptr(excerpt(source, line, 3))
 		}
 		hits = append(hits, hit)
 	}

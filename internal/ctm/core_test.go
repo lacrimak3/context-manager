@@ -116,7 +116,6 @@ func TestScopesResolutionAndMarkdown(t *testing.T) {
 		c.Documents = append(c.Documents, &Document{Path: f.p, AbsolutePath: "/memory/" + f.p, Space: space, Workspace: w, Aliases: []string{f.a}, Source: f.s, Headings: ParseMarkdown(f.s).Headings})
 	}
 	l := Layout{Home: "/memory"}
-	equal(t, len(c.Selected(s)), 4)
 	r := Resolve(c, l, s, "설계#검색 기준", nil, "wiki", nil)
 	equal(t, r.Status, "resolved")
 	equal(t, *r.Path, "workspaces/alpha/design.md")
@@ -204,6 +203,59 @@ func TestMemoryQueriesSearchAndViews(t *testing.T) {
 	}
 	equal(t, len(execute(t, m, Query{Kind: "List"}, scope).([]*Document)), 4)
 }
+func TestIndexedQueriesUseStoredDocuments(t *testing.T) {
+	l := testLayout(t)
+	const path = "workspaces/alpha/tasks/example.md"
+	const source = "---\nkind: task\nid: indexed-task\nstatus: doing\ndue: 2026-11-12\nschedule:\n  starts: [2026-11-12T09:00:00+09:00]\n  ends: null\n---\n# Example\n\n## Goal\nIndexed sentence.\n"
+	writeTest(t, l, path, source)
+	analyzer, err := NewAnalyzer(l)
+	check(t, err)
+	defer analyzer.Close()
+	snapshot, err := BuildSnapshot(l, analyzer, nil)
+	check(t, err)
+	defer snapshot.Engine.Close()
+	scope := Scope{Workspaces: []string{"alpha"}}
+	query := Query{Kind: "Read", Target: path + "#Goal"}
+	before, err := snapshot.Execute(l, query, scope, analyzer)
+	check(t, err)
+	attributes := before.(Object)["metadata"].(Object)
+	equal(t, attributes["due"], "2026-11-12")
+	schedule := attributes["schedule"].(Object)
+	equal(t, schedule["starts"], []any{"2026-11-12T09:00:00+09:00"})
+	value, present := schedule["ends"]
+	equal(t, present, true)
+	equal(t, value, nil)
+	offset, err := snapshot.Engine.text("SELECT json_extract_string(attributes, '/schedule/starts/0') FROM documents WHERE path = ?", path)
+	check(t, err)
+	equal(t, offset, "2026-11-12T09:00:00+09:00")
+
+	check(t, os.Remove(filepath.Join(l.Home, filepath.FromSlash(path))))
+	result, err := snapshot.Execute(l, query, scope, analyzer)
+	check(t, err)
+	equal(t, result, before)
+	hits, err := snapshot.Search(Query{Text: "sentence", Limit: 1, Content: true}, scope, analyzer)
+	check(t, err)
+	equal(t, len(hits), 1)
+	if hits[0].Line == nil {
+		t.Fatal("search hit has no indexed line")
+	}
+	equal(t, *hits[0].Line, 13)
+
+	check(t, snapshot.Engine.exec("UPDATE documents SET attributes = json_merge_patch(attributes, ?::JSON) WHERE path = ?", `{"status":"done"}`, path))
+	board, err := snapshot.taskBoard("alpha")
+	check(t, err)
+	equal(t, len(board.Items), 1)
+	equal(t, board.Items[0].Status, "done")
+
+	writeTest(t, l, path, source)
+	rebuilt, err := BuildSnapshot(l, analyzer, nil)
+	check(t, err)
+	defer rebuilt.Engine.Close()
+	result, err = rebuilt.Execute(l, query, scope, analyzer)
+	check(t, err)
+	equal(t, result, before)
+}
+
 func TestRefreshRecoveryAndPeriodicDetection(t *testing.T) {
 	l := testLayout(t)
 	writeTest(t, l, "shared/source.md", "# Source\nalphasentinel\n[[Destination]]\n")

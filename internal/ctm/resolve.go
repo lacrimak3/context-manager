@@ -56,7 +56,31 @@ func percentDecode(s string) string {
 	return string(out)
 }
 
+type documentLookup interface {
+	matchingPath(string) ([]*Document, error)
+	matchingName(string) ([]*Document, error)
+}
+
+func (c *Catalog) matchingPath(target string) ([]*Document, error) {
+	docs := []*Document{}
+	for _, d := range c.Documents {
+		if d.Path == target || (path.Ext(target) == "" && strings.TrimSuffix(d.Path, path.Ext(d.Path)) == target) {
+			docs = append(docs, d)
+		}
+	}
+	return docs, nil
+}
+
+func (c *Catalog) matchingName(string) ([]*Document, error) {
+	return c.Documents, nil
+}
+
 func Resolve(c *Catalog, l Layout, s Scope, argument string, from *Document, kind string, fragment *string) Resolution {
+	r, _ := resolve(c, l, s, argument, from, kind, fragment)
+	return r
+}
+
+func resolve(documents documentLookup, l Layout, s Scope, argument string, from *Document, kind string, fragment *string) (Resolution, error) {
 	t := strings.TrimSpace(argument)
 	if strings.HasPrefix(t, "![[") {
 		t = t[1:]
@@ -69,7 +93,7 @@ func Resolve(c *Catalog, l Layout, s Scope, argument string, from *Document, kin
 	target = percentDecode(target)
 	if !utf8.ValidString(target) {
 		r.Status = "invalid_encoding"
-		return r
+		return r, nil
 	}
 	if fragment == nil {
 		fragment = inline
@@ -80,13 +104,13 @@ func Resolve(c *Catalog, l Layout, s Scope, argument string, from *Document, kin
 	}
 	if strings.HasPrefix(target, "//") || scheme.MatchString(target) {
 		r.Status = "external"
-		return r
+		return r, nil
 	}
 	if target == "" {
 		if from != nil {
-			return finishResolution(from, r)
+			return finishResolution(from, r), nil
 		}
-		return r
+		return r, nil
 	}
 	relative := strings.HasPrefix(target, "./") || strings.HasPrefix(target, "../")
 	if relative || strings.ContainsAny(target, "/\\") || kind == "markdown" {
@@ -98,16 +122,14 @@ func Resolve(c *Catalog, l Layout, s Scope, argument string, from *Document, kin
 		p := path.Clean(path.Join(base, strings.TrimLeft(target, "/")))
 		if p == ".." || strings.HasPrefix(p, "../") {
 			r.Status = "outside_data"
-			return r
+			return r, nil
 		}
-		docs := []*Document{}
-		for _, d := range c.Documents {
-			if d.Path == p || (path.Ext(p) == "" && strings.TrimSuffix(d.Path, path.Ext(d.Path)) == p) {
-				docs = append(docs, d)
-			}
+		docs, err := documents.matchingPath(p)
+		if err != nil {
+			return r, err
 		}
 		if len(docs) > 0 {
-			return chooseResolution(docs, r)
+			return chooseResolution(docs, r), nil
 		}
 		if ext := path.Ext(p); ext != "" && ext != ".md" && ext != ".markdown" {
 			r.Status = "missing_attachment"
@@ -118,21 +140,25 @@ func Resolve(c *Catalog, l Layout, s Scope, argument string, from *Document, kin
 			r.Path = &p
 			r.AbsolutePath = &abs
 		}
-		return r
+		return r, nil
+	}
+	candidates, err := documents.matchingName(target)
+	if err != nil {
+		return r, err
 	}
 	if from != nil {
 		docs := []*Document{}
-		for _, d := range c.Documents {
+		for _, d := range candidates {
 			if path.Dir(d.Path) == path.Dir(from.Path) {
 				docs = append(docs, d)
 			}
 		}
 		if x, ok := namedResolution(docs, target, r); ok {
-			return x
+			return x, nil
 		}
 	}
 	docs := []*Document{}
-	for _, d := range c.Documents {
+	for _, d := range candidates {
 		if d.Workspace != nil {
 			if from != nil {
 				if from.Workspace != nil && *d.Workspace == *from.Workspace {
@@ -144,18 +170,18 @@ func Resolve(c *Catalog, l Layout, s Scope, argument string, from *Document, kin
 		}
 	}
 	if x, ok := namedResolution(docs, target, r); ok {
-		return x
+		return x, nil
 	}
 	docs = nil
-	for _, d := range c.Documents {
+	for _, d := range candidates {
 		if d.Space == "shared" && (from != nil || s.Shared || s.All) {
 			docs = append(docs, d)
 		}
 	}
 	if x, ok := namedResolution(docs, target, r); ok {
-		return x
+		return x, nil
 	}
-	return r
+	return r, nil
 }
 func namedResolution(docs []*Document, target string, r Resolution) (Resolution, bool) {
 	key := normalizeName(target)
@@ -198,7 +224,11 @@ func finishResolution(d *Document, r Resolution) Resolution {
 	r.AbsolutePath = ptr(d.AbsolutePath)
 	r.Status = "resolved"
 	r.Line = ptr(1)
-	r.EndLine = ptr(max(1, len(sourceLines(d.Source))))
+	lines := d.lineCount
+	if lines == 0 {
+		lines = len(sourceLines(d.Source))
+	}
+	r.EndLine = ptr(max(1, lines))
 	if r.Fragment != nil && *r.Fragment != "" {
 		for _, h := range d.Headings {
 			if h.Slug == *r.Fragment || h.Slug == Slug(*r.Fragment) {
