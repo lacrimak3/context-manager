@@ -1,3 +1,4 @@
+// Package cli defines the ctm commands and renders their results.
 package cli
 
 import (
@@ -9,7 +10,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 
@@ -17,325 +17,405 @@ import (
 	"github.com/spf13/cobra"
 )
 
+// runtimeError marks failures of a valid command, which need no usage text.
 type runtimeError struct{ error }
 
-func jsonPrint(w io.Writer, v any) error {
-	e := json.NewEncoder(w)
-	e.SetIndent("", "  ")
-	e.SetEscapeHTML(false)
-	return e.Encode(v)
+type app struct {
+	out  io.Writer
+	home string
 }
-func object(v any) map[string]any { x, _ := v.(map[string]any); return x }
-func text(v any) string           { s, _ := v.(string); return s }
-func Print(w io.Writer, kind string, v any, structured bool) error {
+
+func (a *app) open() (ctm.Home, error) {
+	h, err := ctm.Discover(a.home)
+	if err == nil {
+		err = h.Open()
+	}
+	if err != nil {
+		return h, runtimeError{err}
+	}
+	return h, nil
+}
+
+func (a *app) print(structured bool, value any, text func()) error {
 	if structured {
-		return jsonPrint(w, v)
+		encoder := json.NewEncoder(a.out)
+		encoder.SetIndent("", "  ")
+		encoder.SetEscapeHTML(false)
+		return encoder.Encode(value)
 	}
-	switch kind {
-	case "TaskCreate", "TaskUpdate", "TaskList", "TaskShow", "TaskNext":
-		return printTasks(w, kind, v)
-	case "Guide":
-		if content, ok := object(v)["content"].(string); ok {
-			_, e := fmt.Fprintln(w, content)
-			return e
-		}
-		for _, topic := range object(v)["topics"].([]ctm.GuideTopic) {
-			if _, e := fmt.Fprintf(w, "ctm guide %s  %s\n", topic.Topic, topic.Title); e != nil {
-				return e
-			}
-		}
-		return nil
-	case "Setup":
-		_, e := fmt.Fprintln(w, object(v)["instructions"])
-		return e
-	case "Create":
-		x := object(v)
-		if _, e := fmt.Fprintf(w, "워크스페이스 기억: %s\n시작 문서: %s\n", text(x["path"]), text(x["context_path"])); e != nil {
-			return e
-		}
-		if warning := text(x["warning"]); warning != "" {
-			_, e := fmt.Fprintln(w, warning)
-			return e
-		}
-		return nil
-	case "History":
-		for _, item := range object(v)["items"].([]any) {
-			x := object(item)
-			revision := text(x["revision"])
-			if len(revision) > 10 {
-				revision = revision[:10]
-			}
-			at, _ := strconv.ParseInt(fmt.Sprint(x["recorded_at"]), 10, 64)
-			if _, e := fmt.Fprintf(w, "%s  %s  %s\n", revision, time.Unix(at, 0).Local().Format("2006-01-02 15:04:05"), text(x["change"])); e != nil {
-				return e
-			}
-		}
-		if len(object(v)["items"].([]any)) == 0 {
-			if _, e := fmt.Fprintln(w, "기록된 이력 없음"); e != nil {
-				return e
-			}
-		}
-		if next := object(v)["next_cursor"]; next != nil {
-			if _, e := fmt.Fprintf(w, "다음 기록: --offset %v\n", next); e != nil {
-				return e
-			}
-		}
-		if object(v)["pending"] == true {
-			_, e := fmt.Fprintln(w, "아직 기록되지 않은 변경 있음")
-			return e
-		}
-		return nil
-	case "HistoryRestore":
-		label := "복원했습니다"
-		if object(v)["changed"] == false {
-			label = "이미 같은 내용입니다"
-		}
-		if _, e := fmt.Fprintf(w, "%s: %s\n", label, text(object(v)["path"])); e != nil {
-			return e
-		}
-		if warning := text(object(v)["warning"]); warning != "" {
-			_, e := fmt.Fprintln(w, warning)
-			return e
-		}
-		return nil
-	case "HistoryShow":
-		if object(v)["exists"] == false {
-			_, e := fmt.Fprintln(w, "이 시점에는 문서가 없습니다")
-			return e
-		}
-		_, e := fmt.Fprint(w, text(object(v)["content"]))
-		return e
-	case "HistoryDiff":
-		_, e := fmt.Fprint(w, text(object(v)["diff"]))
-		return e
-	case "Read":
-		_, e := fmt.Fprint(w, text(object(v)["content"]))
-		return e
-	case "Search", "Ls":
-		for _, item := range v.([]any) {
-			x := object(item)
-			if _, e := fmt.Fprintf(w, "%s  %s\n", text(x["path"]), text(x["title"])); e != nil {
-				return e
-			}
-			if content, ok := x["content"].(string); ok {
-				if _, e := fmt.Fprintf(w, "%s:%v\n%s\n\n", text(x["path"]), x["line"], content); e != nil {
-					return e
-				}
-			}
-		}
-		return nil
-	case "Links", "Backlinks":
-		for _, item := range v.([]any) {
-			x := object(item)
-			r := object(x["resolution"])
-			target := text(r["path"])
-			if target == "" {
-				target = text(x["target"])
-			}
-			if _, e := fmt.Fprintf(w, "%s:%v → %s [%s]\n%s\n\n", text(x["source"]), x["line"], target, text(r["status"]), text(x["context"])); e != nil {
-				return e
-			}
-		}
-		return nil
-	}
-	return jsonPrint(w, v)
+	text()
+	return nil
 }
+
+func (a *app) line(format string, args ...any) { fmt.Fprintf(a.out, format+"\n", args...) }
+
+func scopeText(cmd *cobra.Command) string {
+	if value, _ := cmd.Flags().GetString("scope"); cmd.Flags().Changed("scope") {
+		return value
+	}
+	return os.Getenv("CTM_SCOPE")
+}
+
+func space(cmd *cobra.Command) (string, error) { return ctm.ParseSpace(scopeText(cmd)) }
+
+func workspace(cmd *cobra.Command) (string, error) {
+	id, err := space(cmd)
+	if err == nil && id == "" {
+		err = fmt.Errorf("--scope에 워크스페이스를 지정하세요")
+	}
+	return id, err
+}
+
+func run(err error) error {
+	var re runtimeError
+	if err == nil || errors.As(err, &re) {
+		return err
+	}
+	return runtimeError{err}
+}
+
+func when(unix int64) string {
+	if unix == 0 {
+		return "없음"
+	}
+	return time.Unix(unix, 0).Format("2006-01-02")
+}
+
+var layerLabel = map[string]string{ctm.LayerNotes: "노트", ctm.LayerMemos: "메모·미확인", ctm.LayerTasks: "작업"}
+var kindLabel = map[string]string{"added": "추가", "modified": "수정", "deleted": "삭제"}
+
 func NewCommand(out, stderr io.Writer) *cobra.Command {
-	root := &cobra.Command{Use: "ctm", Short: "워크스페이스 기억을 검색하고 연결된 문서를 읽습니다", Version: ctm.Version, SilenceUsage: true, SilenceErrors: true, RunE: func(_ *cobra.Command, _ []string) error { return fmt.Errorf("실행할 명령을 지정하세요") }}
+	a := &app{out: out}
+	root := &cobra.Command{Use: "ctm", Short: "에이전트의 기억, 작업, 스킬을 한 곳에서 관리합니다", Version: ctm.Version, SilenceUsage: true, SilenceErrors: true,
+		RunE: func(*cobra.Command, []string) error { return fmt.Errorf("실행할 명령을 지정하세요") }}
 	root.SetOut(out)
 	root.SetErr(stderr)
 	root.SetVersionTemplate("ctm {{.Version}}\n")
 	root.CompletionOptions.DisableDefaultCmd = true
-	root.InitDefaultHelpFlag()
+	root.PersistentFlags().StringVar(&a.home, "home", "", "기억 홈 (기본: CTM_HOME 또는 ~/.ctm/home)")
 	root.Flags().BoolP("version", "V", false, "버전 출력")
-	root.InitDefaultVersionFlag()
-	var home, host string
-	var port int
-	web := &cobra.Command{Use: "web", Short: "웹 실행", Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error {
-		if net.ParseIP(host) == nil || port < 0 || port > 65535 {
-			return fmt.Errorf("수신 주소와 포트를 확인하세요")
+	withScope := func(cmd *cobra.Command, usage string) *cobra.Command {
+		cmd.Flags().String("scope", "", usage)
+		return cmd
+	}
+	withJSON := func(cmd *cobra.Command) *bool {
+		return cmd.Flags().Bool("json", false, "JSON 결과 출력")
+	}
+	const one = "워크스페이스 이름 (기본: CTM_SCOPE)"
+	const oneOrShared = "워크스페이스 이름 또는 shared (기본: CTM_SCOPE)"
+
+	start := withScope(&cobra.Command{Use: "start", Short: "세션을 시작할 때 읽을 작업과 기억 색인", Args: cobra.NoArgs,
+		Long: "이어갈 작업, 승인된 노트의 한 줄 설명, 정리나 검토가 필요한지, 기억 사용법을 보여줍니다. 노트 본문은 설명을 보고 필요한 것만 ctm read로 읽습니다."}, one)
+	startJSON := withJSON(start)
+	start.RunE = func(cmd *cobra.Command, _ []string) error {
+		id, err := workspace(cmd)
+		if err != nil {
+			return err
 		}
-		l, e := ctm.Discover(home)
-		if e == nil {
-			e = ctm.Serve(c.Context(), l, host, port, HelpPages(), func(s string) { fmt.Fprintln(out, s) })
+		h, err := a.open()
+		if err != nil {
+			return err
 		}
-		if e != nil {
-			return runtimeError{e}
+		summary, err := h.Start(id)
+		if err != nil {
+			return run(err)
 		}
+		guide := ctm.Guide("start", id)
+		return a.print(*startJSON, struct {
+			*ctm.Summary
+			Guide string `json:"guide"`
+		}{summary, guide}, func() {
+			a.start(summary)
+			a.line("\n%s", strings.TrimSpace(guide))
+		})
+	}
+
+	memo := withScope(&cobra.Command{Use: "memo TEXT", Short: "다시 찾을 사실이나 결정을 메모로 남기기", Args: cobra.ExactArgs(1),
+		Long: "코드나 git 기록에서 보이지 않는 사실, 결정과 그 이유를 짧게 남깁니다. 내용에는 사실, 그것을 어떻게 아는지, 함정을 적습니다. 메모는 추가만 되고, 정리할 때 노트로 올라가거나 지워집니다.\n\n" +
+			"진행 중인 일의 상태는 메모가 아니라 ctm task에 남깁니다. 반복되는 절차나 항상 지킬 규칙은 메모로 남기지 말고 스킬, 자동 검사, AGENTS.md 변경을 사용자에게 제안합니다. 여러 워크스페이스에 해당하는 내용은 --scope shared로 남깁니다.",
+		Example: `  ctm memo --scope my-workspace --source "사용자 발언" "staging DB는 매일 03:00에 초기화된다. 03:00 전후의 통합 테스트는 실패한다."`}, oneOrShared)
+	source := memo.Flags().String("source", "", "근거: 파일 경로, 커밋, URL, 사용자 발언 등")
+	memo.RunE = func(cmd *cobra.Command, args []string) error {
+		id, err := space(cmd)
+		if err != nil {
+			return err
+		}
+		h, err := a.open()
+		if err != nil {
+			return err
+		}
+		doc, err := h.Memo(id, args[0], *source)
+		if err != nil {
+			return run(err)
+		}
+		a.line("%s", doc.Path)
 		return nil
-	}}
-	web.Flags().StringVar(&home, "home", "", "기억 홈")
+	}
+
+	search := withScope(&cobra.Command{Use: "search QUERY", Short: "노트, 메모, 작업에서 찾기", Args: cobra.ExactArgs(1),
+		Long:    "띄어 쓴 단어마다 포함 여부로 찾고, 많이 맞는 문서를 먼저 보여줍니다. 조사나 어미를 뺀 낱말로 찾으면 잘 맞습니다. 결과의 경로를 ctm read로 읽습니다.",
+		Example: "  ctm search --scope my-workspace \"staging 초기화\""}, "워크스페이스 이름(공용 포함), shared, all 또는 쉼표로 연결한 범위 (기본: CTM_SCOPE, 없으면 all)")
+	searchJSON := withJSON(search)
+	layers := search.Flags().StringSlice("layer", nil, "찾을 종류: notes, memos, tasks")
+	limit := search.Flags().Int("limit", 10, "최대 결과 수")
+	allTerms := search.Flags().Bool("all-terms", false, "모든 단어를 포함한 문서만")
+	search.RunE = func(cmd *cobra.Command, args []string) error {
+		scope, err := queryScope(cmd)
+		if err != nil {
+			return err
+		}
+		h, err := a.open()
+		if err != nil {
+			return err
+		}
+		hits, err := h.Search(args[0], scope, *layers, *limit, *allTerms)
+		if err != nil {
+			return run(err)
+		}
+		return a.print(*searchJSON, hits, func() {
+			for _, hit := range hits {
+				a.line("%s  [%s] %s", hit.Path, layerLabel[hit.Layer], hit.Title)
+				if hit.Snippet != "" && hit.Snippet != hit.Title {
+					a.line("  %d: %s", hit.Line, hit.Snippet)
+				}
+			}
+			if len(hits) == 0 {
+				a.line("찾은 문서 없음")
+			}
+		})
+	}
+
+	read := withScope(&cobra.Command{Use: "read PATH", Short: "문서 읽기", Args: cobra.ExactArgs(1),
+		Long: "ctm start나 ctm search가 보여준 경로의 문서를 읽습니다. 노트와 메모는 승인된 내용이 나오고, 읽은 사실이 기록됩니다."}, "경로를 해석할 워크스페이스 (기본: CTM_SCOPE)")
+	readJSON := withJSON(read)
+	read.RunE = func(cmd *cobra.Command, args []string) error {
+		id, _ := ctm.ParseSpace(scopeText(cmd))
+		h, err := a.open()
+		if err != nil {
+			return err
+		}
+		doc, err := h.ReadTracked(args[0], id)
+		if err != nil {
+			return run(err)
+		}
+		return a.print(*readJSON, map[string]any{"path": doc.Path, "layer": doc.Layer, "title": doc.Title, "meta": doc.Meta, "pending": doc.Pending, "content": doc.Source}, func() {
+			fmt.Fprint(a.out, doc.Source)
+			if !strings.HasSuffix(doc.Source, "\n") {
+				a.line("")
+			}
+			if doc.Pending != "" {
+				a.line("\n[검토를 기다리는 변경이 있어 승인된 내용을 표시했습니다]")
+			}
+		})
+	}
+
+	ls := withScope(&cobra.Command{Use: "ls", Short: "문서 목록", Args: cobra.NoArgs}, "워크스페이스 이름(공용 포함), shared, all (기본: CTM_SCOPE, 없으면 all)")
+	lsJSON := withJSON(ls)
+	lsLayers := ls.Flags().StringSlice("layer", nil, "보일 종류: notes, memos, tasks")
+	ls.RunE = func(cmd *cobra.Command, _ []string) error {
+		scope, err := queryScope(cmd)
+		if err != nil {
+			return err
+		}
+		h, err := a.open()
+		if err != nil {
+			return err
+		}
+		view, err := h.Load(scope)
+		if err != nil {
+			return run(err)
+		}
+		docs := []*ctm.Doc{}
+		for _, doc := range view.Docs {
+			if len(*lsLayers) == 0 || contains(*lsLayers, doc.Layer) {
+				docs = append(docs, doc)
+			}
+		}
+		return a.print(*lsJSON, docs, func() {
+			for _, doc := range docs {
+				a.line("%s  %s", doc.Path, doc.Title)
+			}
+			if len(docs) == 0 {
+				a.line("문서 없음")
+			}
+		})
+	}
+
+	info := &cobra.Command{Use: "info", Short: "기억 홈의 위치", Args: cobra.NoArgs}
+	infoJSON := withJSON(info)
+	info.RunE = func(*cobra.Command, []string) error {
+		h, err := a.open()
+		if err != nil {
+			return err
+		}
+		value := h.Info()
+		return a.print(*infoJSON, value, func() {
+			a.line("홈: %s\n공용: %s\n워크스페이스: %s\n스킬: %s", value["home"], value["shared"], value["workspaces"], value["skills"])
+		})
+	}
+
+	check := withScope(&cobra.Command{Use: "check", Short: "형식에 맞지 않는 노트와 작업 찾기", Args: cobra.NoArgs}, "워크스페이스 이름(공용 포함), shared, all (기본: CTM_SCOPE, 없으면 all)")
+	checkJSON := withJSON(check)
+	check.RunE = func(cmd *cobra.Command, _ []string) error {
+		scope, err := queryScope(cmd)
+		if err != nil {
+			return err
+		}
+		h, err := a.open()
+		if err != nil {
+			return err
+		}
+		problems, err := h.Check(scope)
+		if err != nil {
+			return run(err)
+		}
+		return a.print(*checkJSON, problems, func() {
+			for _, problem := range problems {
+				a.line("%s: %s", problem.Path, problem.Message)
+			}
+			if len(problems) == 0 {
+				a.line("문제 없음")
+			}
+		})
+	}
+
+	setup := &cobra.Command{Use: "setup", Short: "작업 폴더에서 ctm을 쓰기 위한 설정 안내", Args: cobra.NoArgs,
+		RunE: func(*cobra.Command, []string) error {
+			h, err := a.open()
+			if err != nil {
+				return err
+			}
+			_ = h
+			fmt.Fprint(a.out, ctm.Setup())
+			return nil
+		}}
+
+	var host string
+	var port int
+	web := &cobra.Command{Use: "web", Short: "기억과 검토 결과를 보는 웹 화면 실행", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if net.ParseIP(host) == nil || port < 0 || port > 65535 {
+				return fmt.Errorf("수신 주소와 포트를 확인하세요")
+			}
+			h, err := ctm.Discover(a.home)
+			if err != nil {
+				return runtimeError{err}
+			}
+			return run(ctm.Serve(cmd.Context(), h, host, port, HelpPages(), func(address string) { a.line("%s", address) }))
+		}}
 	web.Flags().StringVar(&host, "host", "127.0.0.1", "수신 주소")
 	web.Flags().IntVar(&port, "port", 7420, "포트")
-	root.AddCommand(web)
-	commands := []struct {
-		name, usage, description, kind string
-		query, document                bool
-	}{
-		{"setup", "setup", "워크스페이스 기억 설정 안내", "Setup", false, false}, {"info", "info", "기억 홈과 폴더 위치 확인", "Info", false, false}, {"guide", "guide [TOPIC]", "안내 문서 목록 또는 선택한 문서 읽기", "Guide", false, false},
-		{"create", "create WORKSPACE_ID", "워크스페이스 기억과 context.md 생성", "Create", false, false},
-		{"read", "read DOCUMENT", "문서 또는 섹션 읽기", "Read", true, true}, {"links", "links DOCUMENT", "문서가 연결한 대상과 문맥 조회", "Links", true, true}, {"backlinks", "backlinks DOCUMENT", "문서를 연결한 다른 문서와 문맥 조회", "Backlinks", true, true}, {"resolve", "resolve DOCUMENT", "문서 이름이 가리키는 실제 대상 확인", "Resolve", true, true},
-		{"search", "search [QUERY]", "관련 문서 검색", "Search", true, false}, {"check", "check", "문서 속성과 연결 문제 확인", "Check", true, false}, {"ls", "ls", "선택한 범위의 문서 목록 조회", "Ls", true, false}, {"status", "status", "실행 상태 확인", "Status", false, false}, {"refresh", "refresh", "현재 기억 파일을 다시 읽기", "Refresh", false, false}, {"tokens", "tokens TEXT", "검색어 확인", "Tokens", false, false},
-	}
-	for _, definition := range commands {
-		d := definition
-		var structured, content, allTerms bool
-		var scopeText, from string
-		var filter string
-		limit := 10
-		cmd := &cobra.Command{Use: d.usage, Short: d.description, Hidden: d.name == "status" || d.name == "tokens", Args: cobra.NoArgs}
-		if d.document || d.name == "tokens" || d.name == "create" {
-			cmd.Args = cobra.ExactArgs(1)
-		}
-		if d.name == "guide" {
-			cmd.Args = cobra.MaximumNArgs(1)
-			cmd.Long = "인자 없이 실행하면 참고 문서 목록을 보여줍니다. 문서를 선택하면 그 내용을 읽습니다."
-			cmd.Example = "  ctm guide links"
-		}
-		cmd.Flags().BoolVar(&structured, "json", false, "JSON 결과 출력")
-		if d.query {
-			cmd.Flags().StringVar(&scopeText, "scope", "", "조회 범위: 워크스페이스 이름, shared, all 또는 쉼표로 연결한 범위")
-		}
-		if d.document {
-			cmd.Flags().StringVar(&from, "from", "", "경로와 이름을 해석할 기준 문서")
-		}
-		if d.name == "search" {
-			cmd.Flags().BoolVar(&content, "content", false, "검색 결과의 본문과 주변 문맥 포함")
-			cmd.Flags().IntVar(&limit, "limit", 10, "최대 결과 수")
-			cmd.Flags().BoolVar(&allTerms, "all-terms", false, "입력한 모든 검색어를 포함하는 결과")
-			cmd.Args = cobra.MaximumNArgs(1)
-			cmd.Flags().StringVar(&filter, "filter", "", "속성 조건식 (조건을 & 또는 |로 연결)")
-			cmd.Long = d.description + ". 검색어 또는 --filter 조건을 지정하세요.\n\n" +
-				"필터 문법: --filter '키=값 & 키=값'\n" +
-				"&는 모든 조건, |는 하나 이상 일치입니다. 한 식에서 두 기호를 섞지 않습니다.\n" +
-				"배열은 순서와 무관하게 지정한 값을 모두 포함해야 합니다.\n" +
-				"값은 문자열 또는 JSON이며, 값 안의 기호는 \"A & B\"처럼 감쌉니다.\n\n" +
-				"문서 속성 → 필터 조건 예:\n" +
-				"  owner: {name: agent} → /owner/name=agent\n" +
-				"  tags: [go, ctm] → tags=[\"go\",\"ctm\"]"
-			cmd.Example = "  ctm search --scope my-workspace 인증 --filter status=todo --limit 5\n" +
-				"  ctm search --scope my-workspace --filter 'status=todo | status=doing'"
-		}
-		cmd.RunE = func(c *cobra.Command, args []string) error {
-			var value any
-			var err error
-			if d.kind == "Guide" {
-				if len(args) == 0 {
-					value = map[string]any{"topics": ctm.GuideTopics()}
-				} else {
-					topic := args[0]
-					s, e := ctm.Guide(topic)
-					err = e
-					value = map[string]any{"content": s}
-				}
-			} else {
-				req := ctm.AppRequest{Kind: d.kind}
-				if d.kind == "Create" {
-					req.Workspace = args[0]
-				}
-				if d.query || d.kind == "Tokens" {
-					scope := ctm.DefaultScope()
-					if d.query {
-						raw, selected := scopeText, c.Flags().Changed("scope")
-						if !selected {
-							raw, selected = os.LookupEnv("CTM_SCOPE")
-						}
-						if selected {
-							scope, err = ctm.ParseScope(raw)
-							if err != nil {
-								return err
-							}
-						}
-					}
-					if c.Flags().Changed("filter") && strings.TrimSpace(filter) == "" {
-						return fmt.Errorf("--filter에 조건을 입력하세요")
-					}
-					if err := ctm.ValidateAttributeFilter(filter); err != nil {
-						return err
-					}
-					q := ctm.Query{Kind: d.kind, Limit: limit, Content: content, AllTerms: allTerms, Filter: filter}
-					if d.document {
-						q.Target = args[0]
-						if c.Flags().Changed("from") {
-							q.From = &from
-						}
-					}
-					if (d.kind == "Search" || d.kind == "Tokens") && len(args) > 0 {
-						q.Text = args[0]
-					}
-					if d.kind == "Search" && strings.TrimSpace(q.Text) == "" && strings.TrimSpace(filter) == "" {
-						return fmt.Errorf("검색어 또는 --filter 조건을 입력하세요")
-					}
-					if d.kind == "Search" && (limit < 1 || limit > 1000) {
-						return fmt.Errorf("결과 수는 1부터 1000까지 지정하세요")
-					}
-					req = ctm.AppRequest{Kind: "Query", Query: q, Scope: scope}
-				}
-				value, err = ctm.Request(req)
-			}
-			if err != nil {
-				if structured {
-					_ = jsonPrint(out, map[string]any{"error": err.Error()})
-				}
-				return runtimeError{err}
-			}
-			if err = Print(out, d.kind, value, structured); err != nil {
-				return runtimeError{err}
-			}
-			return nil
-		}
-		root.AddCommand(cmd)
-	}
-	root.AddCommand(historyCommand(out))
-	root.AddCommand(taskCommand(out))
+
+	root.AddCommand(start, memo, search, read, ls, a.taskCommand(), a.tidyCommand(), a.reviewCommand(), a.skillCommand(), setup, info, check, web)
 	root.InitDefaultHelpCmd()
 	return root
 }
+
+func queryScope(cmd *cobra.Command) (ctm.Scope, error) {
+	text := scopeText(cmd)
+	if text == "" {
+		return ctm.Scope{All: true}, nil
+	}
+	return ctm.ParseScope(text)
+}
+
+func contains(items []string, value string) bool {
+	for _, item := range items {
+		if item == value {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *app) start(s *ctm.Summary) {
+	a.line("워크스페이스: %s", s.Workspace)
+	a.line("\n작업")
+	for _, task := range s.Tasks {
+		a.taskLine(task)
+	}
+	if len(s.Tasks) == 0 {
+		a.line("- 없음")
+	}
+	index := func(title string, notes []ctm.NoteLine, more int) {
+		if len(notes) == 0 {
+			return
+		}
+		a.line("\n%s", title)
+		for _, note := range notes {
+			a.line("- %s — %s", note.Path, note.Description)
+		}
+		if more > 0 {
+			a.line("- 외 %d개는 ctm search로 찾습니다", more)
+		}
+	}
+	index("노트 (경로 — 언제 필요한지). 필요한 것만 ctm read로 읽습니다.", s.Notes, s.NotesMore)
+	index("공용 노트", s.Shared, s.SharedMore)
+	if len(s.Notes) == 0 && len(s.Shared) == 0 {
+		a.line("\n노트 없음")
+	}
+	if s.Memos > 0 {
+		a.line("\n메모 %d개 (다시 읽힌 것 %d개). ctm search로 찾습니다.", s.Memos, s.ReusedMemos)
+	}
+	switch s.Tidy {
+	case "due":
+		a.line("정리 필요: %s. 요청받은 일을 마친 뒤 서브에이전트에게 ctm tidy start --scope %s로 정리하게 하세요.", s.TidyReason, s.Workspace)
+	case "in_progress":
+		a.line("정리: %s. ctm tidy start --scope %s로 이어서 하거나 ctm tidy cancel로 그만둡니다.", s.TidyReason, s.Workspace)
+	}
+	if s.PendingReview > 0 {
+		a.line("검토 대기 %d건. 이 변경을 만든 세션이 아니면 서브에이전트에게 ctm review start --scope %s로 검토하게 하세요.", s.PendingReview, s.Workspace)
+	}
+}
+
+func (a *app) taskLine(task ctm.Task) {
+	owner := ""
+	if task.Owner != "" {
+		owner = " @" + task.Owner
+	}
+	a.line("- %s [%s·%s]%s %s", task.ID, task.Status, task.Priority, owner, task.Title)
+	if task.Next != "" {
+		a.line("  다음: %s", task.Next)
+	}
+	if task.Problem != "" {
+		a.line("  문제: %s (%s)", task.Problem, task.Path)
+	}
+}
+
+// HelpPages renders every public command's help for the viewer.
 func HelpPages() []ctm.HelpPage {
-	r := NewCommand(io.Discard, io.Discard)
+	root := NewCommand(io.Discard, io.Discard)
 	pages := []ctm.HelpPage{}
-	all := []*cobra.Command{}
 	var collect func(*cobra.Command)
-	collect = func(c *cobra.Command) {
-		all = append(all, c)
-		for _, child := range c.Commands() {
+	collect = func(cmd *cobra.Command) {
+		if !cmd.Hidden && cmd.Name() != "help" {
+			cmd.InitDefaultHelpFlag()
+			var text bytes.Buffer
+			cmd.SetOut(&text)
+			_ = cmd.Help()
+			pages = append(pages, ctm.HelpPage{Command: cmd.CommandPath(), Content: text.String()})
+		}
+		for _, child := range cmd.Commands() {
 			collect(child)
 		}
 	}
-	collect(r)
-	for _, c := range all {
-		if c.Hidden || c.Name() == "help" {
-			continue
-		}
-		c.InitDefaultHelpFlag()
-		var b bytes.Buffer
-		c.SetOut(&b)
-		_ = c.Help()
-		pages = append(pages, ctm.HelpPage{Command: c.CommandPath(), Content: b.String()})
-	}
+	collect(root)
 	return pages
 }
+
+// Run executes one command line and returns the process exit code.
 func Run(ctx context.Context, args []string, out, stderr io.Writer) int {
-	r := NewCommand(out, stderr)
-	if len(args) > 0 && strings.HasPrefix(args[0], "-") {
-		name, _, _ := strings.Cut(args[0], "=")
-		if name != "-h" && name != "--help" && name != "-V" && name != "--version" {
-			fmt.Fprintf(stderr, "알 수 없는 옵션: %s\nUsage:\n%s", args[0], r.UsageString())
-			return 2
-		}
-	}
-	r.SetArgs(args)
-	e := r.ExecuteContext(ctx)
-	if e == nil {
+	root := NewCommand(out, stderr)
+	root.SetArgs(args)
+	err := root.ExecuteContext(ctx)
+	if err == nil {
 		return 0
 	}
+	fmt.Fprintln(stderr, err)
 	var re runtimeError
-	if errors.As(e, &re) {
-		fmt.Fprintln(stderr, e)
+	if errors.As(err, &re) {
 		return 1
 	}
-	fmt.Fprintln(stderr, e)
-	fmt.Fprintln(stderr, "Usage:")
-	fmt.Fprint(stderr, strings.TrimRight(r.UsageString(), "\n")+"\n")
+	fmt.Fprintln(stderr, "사용법은 -h로 확인합니다.")
 	return 2
 }

@@ -1,418 +1,406 @@
 package ctm
 
 import (
+	"bytes"
 	"context"
+	"embed"
 	"encoding/json"
 	"errors"
 	"io"
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/extension"
 )
 
+//go:embed web
+var webAssets embed.FS
+
+var markdown = goldmark.New(goldmark.WithExtensions(extension.GFM))
+
+func renderHTML(body string) string {
+	var out bytes.Buffer
+	if err := markdown.Convert([]byte(body), &out); err != nil {
+		return ""
+	}
+	return out.String()
+}
+
+//go:embed builtin
+var builtin embed.FS
+
+// Guide returns instructions that a command prints for the agent running it:
+// setup, start, tidy, or review. The instructions travel with the command, so
+// they are read at the moment they apply and always match this version.
+func Guide(name, workspace string) string {
+	raw, _ := builtin.ReadFile("builtin/" + name + ".md")
+	if workspace == "" {
+		workspace = "<워크스페이스>"
+	}
+	return strings.ReplaceAll(string(raw), "<WS>", workspace)
+}
+
+// Setup returns the instructions an agent follows to start using ctm.
+func Setup() string { return Guide("setup", "") }
+
+// HelpPage is one command's help text, shown in the viewer.
 type HelpPage struct {
 	Command string `json:"command"`
 	Content string `json:"content"`
 }
-type WebApplication struct {
-	Layout   Layout
-	Memory   *MemoryService
-	Help     []HelpPage
-	Instance string
+
+// Web serves the viewer, where a person looks over what agents changed and
+// corrects it.
+type Web struct {
+	Home Home
+	Help []HelpPage
 }
 
-func NewWebApplication(l Layout, help []HelpPage) (*WebApplication, error) {
-	m, e := OpenMemory(l)
-	if e != nil {
-		return nil, e
-	}
-	return &WebApplication{Layout: l, Memory: m, Help: help}, nil
-}
-func jsonReply(w http.ResponseWriter, status int, v any) {
+type object = map[string]any
+
+func reply(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	_ = json.NewEncoder(w).Encode(value)
 }
-func errorReply(w http.ResponseWriter, status int, code, label string) {
-	jsonReply(w, status, Object{"error": Object{"code": code, "message": label}})
-}
-func (w *WebApplication) command(body []byte) (any, error) {
-	var call struct {
-		Instance string          `json:"instance"`
-		Request  json.RawMessage `json:"request"`
+
+func (web *Web) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-cache")
+	static := map[string][2]string{
+		"/":            {"web/index.html", "text/html; charset=utf-8"},
+		"/app.js":      {"web/app.js", "text/javascript; charset=utf-8"},
+		"/app.css":     {"web/app.css", "text/css; charset=utf-8"},
+		"/theme.js":    {"web/theme.js", "text/javascript; charset=utf-8"},
+		"/favicon.ico": {"", ""},
 	}
-	if e := json.Unmarshal(body, &call); e != nil {
-		return nil, e
-	}
-	if call.Instance != w.Instance {
-		return nil, errf("프로그램 연결 정보가 다릅니다. ctm web 실행 상태를 확인하세요")
-	}
-	r, e := decodeRequest(call.Request)
-	if e != nil {
-		return nil, e
-	}
-	switch r.Kind {
-	case "TaskCreate":
-		return w.Memory.CreateTask(r.Workspace, r.Title, r.Data)
-	case "TaskUpdate":
-		return w.Memory.UpdateTask(r.Workspace, r.Target, r.Data)
-	case "History":
-		return w.Memory.History(r.History)
-	case "Query":
-		return w.Memory.Execute(r.Query, r.Scope)
-	case "Refresh":
-		return w.Memory.Refresh()
-	case "Status":
-		return w.Memory.Status(), nil
-	case "Info":
-		return w.Layout.Info(), nil
-	case "Setup":
-		return w.Layout.Setup()
-	case "Create":
-		return w.Memory.CreateWorkspace(r.Workspace)
-	}
-	return nil, errf("지원하지 않는 요청")
-}
-func (w *WebApplication) ServeHTTP(out http.ResponseWriter, r *http.Request) {
-	out.Header().Set("Cache-Control", "no-cache")
-	body, e := io.ReadAll(io.LimitReader(r.Body, 16*1024*1024+1))
-	if e != nil {
-		errorReply(out, 400, "invalid_body", "요청 오류")
-		return
-	}
-	if len(body) > 16*1024*1024 {
-		errorReply(out, 413, "too_large", "파일 크기 초과")
-		return
-	}
-	path := r.URL.Path
-	if path == "/api/command" {
-		if r.Method != "POST" {
-			errorReply(out, 405, "method_not_allowed", "지원하지 않는 요청")
+	if asset, ok := static[r.URL.Path]; ok && r.Method == http.MethodGet {
+		if asset[0] == "" {
+			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		v, e := w.command(body)
-		if e != nil {
-			jsonReply(out, 200, Object{"error": e.Error()})
-		} else {
-			jsonReply(out, 200, Object{"result": v})
-		}
+		raw, _ := webAssets.ReadFile(asset[0])
+		w.Header().Set("Content-Type", asset[1])
+		_, _ = w.Write(raw)
 		return
 	}
-	if r.Method == "GET" {
-		static := map[string][2]string{"/": {"web/index.html", "text/html; charset=utf-8"}, "/viewer/app.js": {"web/app.js", "text/javascript; charset=utf-8"}, "/viewer/theme.js": {"web/theme.js", "text/javascript; charset=utf-8"}, "/viewer/app.css": {"web/app.css", "text/css; charset=utf-8"}}
-		if a, ok := static[path]; ok {
-			b, _ := assets.ReadFile(a[0])
-			out.Header().Set("Content-Type", a[1])
-			_, _ = out.Write(b)
-			return
-		}
-		if path == "/favicon.ico" {
-			out.WriteHeader(204)
-			return
-		}
-	}
-	op, ok := strings.CutPrefix(path, "/api/viewer/")
+	operation, ok := strings.CutPrefix(r.URL.Path, "/api/")
 	if !ok {
-		errorReply(out, 404, "not_found", "대상 없음")
+		reply(w, http.StatusNotFound, object{"error": "대상을 찾을 수 없어요."})
 		return
 	}
-	if r.Method != "GET" && !(r.Method == "POST" && (op == "write" || op == "mkdir" || op == "delete" || op == "refresh" || op == "history-restore" || op == "task-create" || op == "ignore")) {
-		errorReply(out, 405, "method_not_allowed", "지원하지 않는 요청")
-		return
-	}
-	if op == "ignore" && r.Method == "POST" {
-		contentType, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";")
-		if strings.TrimSpace(contentType) != "application/json" {
-			errorReply(out, 415, "invalid_body", "JSON으로 요청해 주세요.")
+	var body []byte
+	if r.Method == http.MethodPost {
+		// A custom header keeps other sites from sending approvals through the browser.
+		if r.Header.Get("X-CTM") != "1" {
+			reply(w, http.StatusForbidden, object{"error": "요청을 확인할 수 없어요."})
 			return
 		}
-	}
-	if op == "asset" && r.Method == "GET" {
-		b, e := w.Memory.files.Asset(r.URL.Query().Get("path"))
-		if e != nil {
-			w.fail(out, op, e)
+		var err error
+		if body, err = io.ReadAll(io.LimitReader(r.Body, 8<<20)); err != nil {
+			reply(w, http.StatusBadRequest, object{"error": "요청을 읽지 못했어요."})
 			return
 		}
-		name := r.URL.Query().Get("path")
-		ext := strings.ToLower(name[strings.LastIndex(name, ".")+1:])
-		kind := map[string]string{"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif", "svg": "image/svg+xml", "webp": "image/webp", "pdf": "application/pdf"}[ext]
-		if kind == "" {
-			kind = "application/octet-stream"
-		}
-		out.Header().Set("Content-Type", kind)
-		_, _ = out.Write(b)
+	} else if r.Method != http.MethodGet {
+		reply(w, http.StatusMethodNotAllowed, object{"error": "지원하지 않는 요청이에요."})
 		return
 	}
-	v, e := w.api(r, op, body)
-	if e != nil {
-		w.fail(out, op, e)
-		return
-	}
-	if v == nil {
-		errorReply(out, 404, "not_found", "대상 없음")
-		return
-	}
-	jsonReply(out, 200, v)
-}
-func (w *WebApplication) fail(out http.ResponseWriter, op string, e error) {
-	status, code, label := 400, "request_failed", "요청 실패"
-	switch {
-	case errors.Is(e, ErrProtectedPath):
-		status, code, label = 403, "protected_path", "이 위치에서는 생성하거나 삭제할 수 없어요."
-	case errors.Is(e, ErrInvalidIgnoreText):
-		code, label = "invalid_ignore_text", e.Error()
-	case errors.Is(e, ErrInvalidPath):
-		code, label = "invalid_path", "경로 오류"
-	case errors.Is(e, ErrNotFound):
-		status, code, label = 404, "not_found", "문서 없음"
-	case errors.Is(e, ErrExists):
-		status, code, label = 409, "already_exists", "이름 중복"
-	case errors.Is(e, ErrConflict):
-		status, code, label = 409, "conflict", "변경 충돌"
-		if op == "ignore" {
-			label = "다른 곳에서 규칙이 바뀌었어요. 설정을 다시 열어 확인해 주세요."
-		}
-	case op == "ignore":
-		code, label = "ignore_failed", "변경 이력 제외 설정을 처리하지 못했어요. 파일을 확인해 주세요."
-	case op == "read" || op == "resolve":
-		status, code, label = 404, "not_found", "문서 없음"
-	case op == "write":
-		code, label = "write_failed", "저장 실패"
-	case op == "mkdir":
-		code, label = "mkdir_failed", "폴더를 만들지 못했어요. 이름과 위치를 확인해 주세요."
-	case op == "delete":
-		code, label = "delete_failed", "삭제하지 못했어요. 잠시 후 다시 시도해 주세요."
-	case op == "search":
-		code, label = "search_failed", "검색 실패"
-	}
-	if op == "history-restore" {
+	value, err := web.api(r.Method, operation, r.URL.Query().Get, body)
+	if err != nil {
+		status, code := http.StatusBadRequest, "failed"
 		switch {
-		case errors.Is(e, ErrHistoryExcluded):
-			status, code, label = 409, "history_excluded", "이 문서를 복원하려면 변경 이력 제외를 해제해 주세요."
-		case errors.Is(e, ErrNotFound):
-			label = "기록을 찾을 수 없어요. 이력을 새로고침해 주세요."
-		default:
-			label = "복원하지 못했어요. 잠시 후 다시 시도해 주세요."
+		case errors.Is(err, ErrNotFound):
+			status, code = http.StatusNotFound, "not_found"
+		case errors.Is(err, ErrConflict):
+			status, code = http.StatusConflict, "conflict"
+		case errors.Is(err, ErrSkillConflict):
+			status, code = http.StatusConflict, "skill_conflict"
 		}
+		log.Printf("ctm web %s: %v", operation, err)
+		reply(w, status, object{"error": err.Error(), "code": code})
+		return
 	}
-	log.Printf("ctm web %s: %v", op, e)
-	errorReply(out, status, code, label)
+	reply(w, http.StatusOK, value)
 }
-func (w *WebApplication) api(r *http.Request, op string, body []byte) (any, error) {
-	p := r.URL.Query()
-	get := p.Get
-	number := func(k string, fallback int) int {
-		v, e := strconv.Atoi(get(k))
-		if e != nil || v < 0 {
-			return fallback
-		}
-		return v
-	}
-	if r.Method == "POST" {
-		if op == "ignore" {
-			var request struct {
-				Workspace string  `json:"workspace"`
-				Text      *string `json:"text"`
-				Version   string  `json:"version"`
-			}
-			if e := json.Unmarshal(body, &request); e != nil {
-				return nil, e
-			}
-			if request.Text == nil {
-				return nil, errf("변경 이력 제외 설정 내용을 지정하세요")
-			}
-			return w.Memory.saveIgnore(request.Workspace, *request.Text, request.Version)
-		}
-		if op == "task-create" {
-			var request struct {
-				Workspace string `json:"workspace"`
-				Title     string `json:"title"`
-			}
-			if e := json.Unmarshal(body, &request); e != nil {
-				return nil, e
-			}
-			return w.Memory.CreateTask(request.Workspace, request.Title, nil)
-		}
-		if op == "refresh" {
-			return w.Memory.Refresh()
-		}
-		if op == "history-restore" {
-			var request HistoryRequest
-			if e := json.Unmarshal(body, &request); e != nil {
-				return nil, e
-			}
-			request.Operation = "restore"
-			return w.Memory.History(request)
-		}
-		if op == "mkdir" || op == "delete" {
-			var request struct {
-				Path string `json:"path"`
-			}
-			if e := json.Unmarshal(body, &request); e != nil {
-				return nil, e
-			}
-			if op == "mkdir" {
-				return w.Memory.CreateDirectory(request.Path)
-			}
-			return w.Memory.DeleteEntry(request.Path)
-		}
-		var doc struct {
-			Path    string  `json:"path"`
-			Content string  `json:"content"`
-			Version *string `json:"version"`
-			Create  bool    `json:"create"`
-		}
-		if e := json.Unmarshal(body, &doc); e != nil {
-			return nil, e
-		}
-		return w.Memory.WriteDocument(doc.Path, doc.Content, doc.Version, doc.Create)
-	}
-	switch op {
-	case "tasks", "task-next":
-		kind := "TaskList"
-		if op == "task-next" {
-			kind = "TaskNext"
-		}
-		return w.Memory.Execute(Query{Kind: kind}, Scope{Workspaces: []string{get("workspace")}})
-	case "history", "history-show", "history-diff", "history-deleted":
-		operation := strings.TrimPrefix(op, "history-")
-		if op == "history" {
-			operation = "list"
-		}
-		return w.Memory.History(HistoryRequest{Operation: operation, Path: get("path"), Revision: get("revision"), Before: get("before"), After: get("after"), Limit: min(100, max(1, number("limit", 20))), Cursor: number("cursor", 0)})
-	case "list":
-		items, e := w.Memory.files.List(get("path"))
-		if e != nil {
-			return nil, e
-		}
-		offset, limit := number("cursor", 0), min(100, max(1, number("limit", 40)))
-		end := min(len(items), offset+limit)
-		var next *int
-		if end < len(items) {
-			next = &end
-		}
-		return Object{"items": items[min(len(items), offset):end], "next_cursor": next}, nil
-	case "read", "resolve", "links", "backlinks":
-		var from *string
-		if p.Has("from") {
-			from = ptr(get("from"))
-		}
-		kind := strings.ToUpper(op[:1]) + op[1:]
-		return w.Memory.Execute(Query{Kind: kind, Target: get("path"), From: from}, Scope{All: true})
-	case "search":
-		directory := strings.TrimRight(get("path"), "/")
-		if directory != "" {
-			if _, e := w.Memory.files.List(directory); e != nil {
-				return nil, e
-			}
-		}
-		prefix := ""
-		if directory != "" {
-			prefix = directory + "/"
-		}
-		offset, limit := min(1000, number("cursor", 0)), min(100, max(1, number("limit", 20)))
-		v, e := w.Memory.Execute(Query{Kind: "Search", Text: get("query"), Content: true, Limit: min(1000, offset+limit+1), PathPrefix: prefix}, Scope{All: true})
-		if e != nil {
-			return nil, e
-		}
-		hits := v.([]Hit)
-		items := []Object{}
-		for _, h := range hits[min(len(hits), offset):min(len(hits), offset+limit)] {
-			items = append(items, Object{"path": h.Path, "type": "file", "title": h.Title, "snippet": h.Content, "line": h.Line, "score": h.Score})
-		}
-		var next *int
-		if len(hits) > offset+limit {
-			next = ptr(offset + limit)
-		}
-		return Object{"items": items, "next_cursor": next}, nil
-	case "ignore":
-		document, e := w.Memory.ignoreDocument(get("workspace"))
-		if e != nil {
-			return nil, e
-		}
-		entries, e := w.Memory.files.List("workspaces")
-		if e != nil && !errors.Is(e, ErrNotFound) {
-			return nil, e
-		}
-		workspaces := make([]string, 0, len(entries))
-		for _, entry := range entries {
-			workspaces = append(workspaces, strings.TrimPrefix(entry.Path, "workspaces/"))
-		}
-		return Object{"text": document.Text, "version": document.Version, "workspaces": workspaces}, nil
-	case "guide":
-		topics := GuideTopics()
-		if get("topic") == "" {
-			return Object{"topics": topics}, nil
-		}
-		v, e := w.Memory.Guide(get("topic"))
-		if e != nil {
-			return nil, e
-		}
-		for _, topic := range topics {
-			if topic.Topic == get("topic") {
-				v["title"] = topic.Title
-				break
-			}
-		}
-		return v, nil
-	case "help":
-		if get("command") == "" {
-			names := []string{}
-			for _, p := range w.Help {
-				names = append(names, p.Command)
-			}
-			return Object{"commands": names}, nil
-		}
-		for _, p := range w.Help {
-			if p.Command == get("command") {
-				return p, nil
-			}
-		}
-		return nil, ErrNotFound
-	case "info":
-		return w.Memory.Status(), nil
-	}
-	return nil, nil
+
+type docLine struct {
+	Path        string `json:"path"`
+	Title       string `json:"title"`
+	Description string `json:"description,omitempty"`
+	Verified    string `json:"verified,omitempty"`
+	Created     string `json:"created,omitempty"`
+	Source      string `json:"source,omitempty"`
+	Lines       int    `json:"lines"`
+	Reads       int    `json:"reads"`
+	LastRead    int64  `json:"last_read,omitempty"`
+	Pending     string `json:"pending,omitempty"`
 }
-func Serve(ctx context.Context, l Layout, host string, port int, help []HelpPage, ready func(string)) error {
-	registration, e := AcquireRegistration()
-	if e != nil {
-		return e
+
+func (web *Web) api(method, operation string, get func(string) string, body []byte) (any, error) {
+	h := web.Home
+	post := method == http.MethodPost
+	decode := func(target any) error {
+		if err := json.Unmarshal(body, target); err != nil {
+			return errf("요청 형식을 확인하세요")
+		}
+		return nil
 	}
-	defer registration.Close()
-	network := "tcp"
-	if ip := net.ParseIP(host); ip != nil {
-		if ip.To4() != nil {
-			network = "tcp4"
+	switch {
+	case operation == "overview" && !post:
+		review, err := h.Review()
+		if err != nil {
+			return nil, err
+		}
+		view, err := h.Load(Scope{All: true})
+		if err != nil {
+			return nil, err
+		}
+		workspaces, err := h.Workspaces()
+		if err != nil {
+			return nil, err
+		}
+		spaces := []object{}
+		for _, space := range append([]string{""}, workspaces...) {
+			pending := 0
+			for _, item := range review.Items {
+				if item.Space == spaceName(space) {
+					pending++
+				}
+			}
+			spaces = append(spaces, object{"id": spaceName(space), "tasks": len(view.layer(space, LayerTasks)), "notes": len(view.layer(space, LayerNotes)), "memos": len(view.layer(space, LayerMemos)), "pending": pending})
+		}
+		return object{"home": h.Dir, "version": Version, "review": review.Count(), "spaces": spaces}, nil
+	case operation == "space" && !post:
+		space, err := ParseSpace(get("id"))
+		if err != nil {
+			return nil, err
+		}
+		view, err := h.Load(Scope{Spaces: []string{space}})
+		if err != nil {
+			return nil, err
+		}
+		usage, err := h.usage(view)
+		if err != nil {
+			return nil, err
+		}
+		lines := func(layer string) []docLine {
+			out := []docLine{}
+			for _, doc := range view.layer(space, layer) {
+				out = append(out, docLine{doc.Path, doc.Title, doc.Description, metaText(doc.Meta, "verified"), metaText(doc.Meta, "created"), metaText(doc.Meta, "source"), doc.Lines, usage[doc.Path].Reads, usage[doc.Path].LastRead, doc.Pending})
+			}
+			return out
+		}
+		memos := lines(LayerMemos)
+		for i, j := 0, len(memos)-1; i < j; i, j = i+1, j-1 {
+			memos[i], memos[j] = memos[j], memos[i]
+		}
+		state, err := h.tidyState(space)
+		if err != nil {
+			return nil, err
+		}
+		tidy := ""
+		if state != nil && state.Finished {
+			tidy = "awaiting_review"
+		} else if state != nil {
+			tidy = "in_progress"
+		}
+		return object{"id": spaceName(space), "tasks": tasksIn(view, space), "notes": lines(LayerNotes), "memos": memos, "tidy": tidy}, nil
+	case operation == "doc" && !post:
+		doc, err := h.Read(get("path"), "")
+		if err != nil {
+			return nil, ErrNotFound
+		}
+		return object{"path": doc.Path, "layer": doc.Layer, "space": spaceName(doc.Space), "title": doc.Title, "meta": doc.Meta, "html": renderHTML(doc.Body), "source": doc.Source, "pending": doc.Pending}, nil
+	case operation == "doc" && post:
+		var request struct{ Path, Content, Base string }
+		if err := decode(&request); err != nil {
+			return nil, err
+		}
+		return object{"path": request.Path}, h.Edit(request.Path, request.Content, request.Base)
+	case operation == "doc-delete" && post:
+		var request struct{ Path string }
+		if err := decode(&request); err != nil {
+			return nil, err
+		}
+		return object{"path": request.Path}, h.Delete(request.Path)
+	case operation == "search" && !post:
+		scope := Scope{All: true}
+		if id := get("scope"); id != "" && id != "all" {
+			var err error
+			if scope, err = ParseScope(id); err != nil {
+				return nil, err
+			}
+		}
+		hits, err := h.Search(get("q"), scope, nil, 50, false)
+		return object{"items": hits}, err
+	case operation == "review" && !post:
+		review, err := h.Review()
+		if err != nil {
+			return nil, err
+		}
+		review.History, err = h.Decisions(20)
+		return review, err
+	case operation == "review-diff" && !post:
+		var diff string
+		var err error
+		if source := get("skill"); source != "" {
+			diff, err = h.SkillDiff(source)
 		} else {
-			network = "tcp6"
+			diff, err = h.ReviewDiff(get("path"))
+		}
+		return object{"diff": diff}, err
+	case operation == "review-decision" && !post:
+		decision, diff, err := h.ReviewDecision(get("id"))
+		return object{"decision": decision, "diff": diff}, err
+	case (operation == "review-approve" || operation == "review-reject") && post:
+		var request struct {
+			Paths  []string `json:"paths"`
+			Reason string   `json:"reason"`
+		}
+		if err := decode(&request); err != nil {
+			return nil, err
+		}
+		act := h.ReviewApprove
+		if operation == "review-reject" {
+			act = h.ReviewReject
+		}
+		count, err := act(request.Paths, request.Reason)
+		return object{"count": count}, err
+	case operation == "review-undo" && post:
+		var request struct{ ID string }
+		if err := decode(&request); err != nil {
+			return nil, err
+		}
+		decision, err := h.ReviewUndo(request.ID)
+		return object{"decision": decision}, err
+	case operation == "skills" && !post:
+		sources, err := h.Skills()
+		if err != nil {
+			return nil, err
+		}
+		updates, err := h.SkillUpdates()
+		return object{"sources": sources, "updates": updates}, err
+	case operation == "skill-set" && post:
+		var request struct {
+			IDs     []string `json:"ids"`
+			On      bool     `json:"on"`
+			Replace bool     `json:"replace"`
+		}
+		if err := decode(&request); err != nil {
+			return nil, err
+		}
+		skills, err := h.SkillSet(request.IDs, request.On, request.Replace)
+		return object{"skills": skills}, err
+	case operation == "skill-add" && post:
+		var request struct{ URL, Name string }
+		if err := decode(&request); err != nil {
+			return nil, err
+		}
+		return h.SkillAdd(request.URL, request.Name)
+	case operation == "skill-remove" && post:
+		var request struct{ Source string }
+		if err := decode(&request); err != nil {
+			return nil, err
+		}
+		return object{"source": request.Source}, h.SkillRemove(request.Source)
+	case operation == "skill-fetch" && post:
+		var request struct{ Source string }
+		if err := decode(&request); err != nil {
+			return nil, err
+		}
+		updates, err := h.SkillFetch(request.Source)
+		return object{"updates": updates}, err
+	case operation == "skill-resolve" && post:
+		var request struct{ Source, Action string }
+		if err := decode(&request); err != nil {
+			return nil, err
+		}
+		return object{"source": request.Source}, h.SkillResolve(request.Source, request.Action)
+	case operation == "help" && !post:
+		return object{"pages": web.Help, "setup": Setup()}, nil
+	}
+	return nil, ErrNotFound
+}
+
+// Edit saves a document a person changed in the viewer. The edit is approved
+// by the act of making it, so it is recorded right away.
+func (h Home) Edit(path, content, base string) error {
+	if !documentPath(path) {
+		return ErrInvalidPath
+	}
+	unlock, err := h.Lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	pending, err := h.Pending()
+	if err != nil {
+		return err
+	}
+	for _, change := range pending {
+		if change.Path == path {
+			return errf("%w. 검토 화면에서 대기 중인 변경을 먼저 처리해 주세요", ErrConflict)
 		}
 	}
-	listener, e := net.Listen(network, net.JoinHostPort(host, fmtInt(port)))
-	if e != nil {
-		return e
+	current, err := os.ReadFile(h.path(path))
+	if os.IsNotExist(err) {
+		return ErrNotFound
 	}
-	defer listener.Close()
-	app, e := NewWebApplication(l, help)
-	if e != nil {
-		return e
+	if err != nil {
+		return err
 	}
-	defer app.Memory.Close()
-	app.Instance = registration.Instance
-	if e = registration.Publish(listener.Addr()); e != nil {
-		return e
+	if string(current) != base {
+		return errf("%w. 문서를 다시 열어 주세요", ErrConflict)
 	}
-	server := &http.Server{Handler: app, ReadHeaderTimeout: 10 * time.Second}
+	if err := writeFile(h.path(path), content); err != nil {
+		return err
+	}
+	return h.commit("직접 수정: "+path, path)
+}
+
+// Delete removes a document on a person's request.
+func (h Home) Delete(path string) error {
+	if !documentPath(path) {
+		return ErrInvalidPath
+	}
+	unlock, err := h.Lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := os.Remove(h.path(path)); os.IsNotExist(err) {
+		return ErrNotFound
+	} else if err != nil {
+		return err
+	}
+	return h.commit("직접 삭제: "+path, path)
+}
+
+// Serve runs the viewer until the context ends.
+func Serve(ctx context.Context, h Home, host string, port int, help []HelpPage, ready func(string)) error {
+	if err := h.Open(); err != nil {
+		return err
+	}
+	if conflicts, err := h.SkillSync(false); err != nil {
+		return err
+	} else if len(conflicts) > 0 {
+		log.Printf("같은 이름의 항목이 있어 노출하지 못한 스킬: %s", strings.Join(conflicts, ", "))
+	}
+	listener, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+	if err != nil {
+		return err
+	}
+	server := &http.Server{Handler: &Web{Home: h, Help: help}, ReadHeaderTimeout: 10 * time.Second}
 	done := make(chan struct{})
-	shutdownDone := make(chan struct{})
 	go func() {
-		defer close(shutdownDone)
 		select {
 		case <-ctx.Done():
-			shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			if server.Shutdown(shutdown) != nil {
 				_ = server.Close()
@@ -421,11 +409,10 @@ func Serve(ctx context.Context, l Layout, host string, port int, help []HelpPage
 		}
 	}()
 	ready("http://" + listener.Addr().String())
-	e = server.Serve(listener)
+	err = server.Serve(listener)
 	close(done)
-	<-shutdownDone
-	if errors.Is(e, http.ErrServerClosed) {
+	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
-	return e
+	return err
 }

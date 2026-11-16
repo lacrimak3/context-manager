@@ -1,4 +1,2 @@
 /ctm
 /.test-home/
-*.duckdb
-*.duckdb.wal

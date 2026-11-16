@@ -2,31 +2,26 @@
 const $ = id => document.getElementById(id);
 const SVG_NS = "http://www.w3.org/2000/svg";
 const ICONS = {
-  plus: ["M12 5v14", "M5 12h14"],
   more: ["M5 12h.01", "M12 12h.01", "M19 12h.01"],
   book: ["M4 3h6a3 3 0 0 1 3 3v15a4 4 0 0 0-4-2H4z", "M13 6a3 3 0 0 1 3-3h5v16h-4a4 4 0 0 0-4 2"],
   edit: ["m16 3 5 5-12 12-6 1 1-6z", "m14 5 5 5"],
   search: ["m21 21-4.35-4.35", "M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0"],
-  filter: ["M4 6h16l-6 7v5l-4 2v-7z"],
-  board: ["M4 5h16v14H4z", "M9 5v14", "M15 5v14"],
-  refresh: ["M20 11a8 8 0 0 0-14.9-4", "M4 4v5h5", "M4 13a8 8 0 0 0 14.9 4", "M20 20v-5h-5"],
+  check: ["M9 11l3 3 8-8", "M20 12v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9"],
+  layers: ["m12 3 9 5-9 5-9-5z", "m3 13 9 5 9-5", "m3 17.5 9 5 9-5"],
   "arrow-left": ["m12 19-7-7 7-7", "M5 12h14"],
   "chevron-right": ["m9 18 6-6-6-6"],
-  "chevron-down": ["m6 9 6 6 6-6"],
   folder: ["M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10H3z"],
-  file: ["M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z", "M14 2v6h6"],
   "file-text": ["M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z", "M14 2v6h6", "M8 13h8", "M8 17h8"],
   sun: ["M12 3v2", "M12 19v2", "M3 12h2", "M19 12h2", "m5.64 5.64 1.42 1.42", "m16.94 16.94 1.42 1.42", "m5.64 18.36 1.42-1.42", "m16.94 7.06 1.42-1.42", "M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8"],
   moon: ["M20.5 13A8.5 8.5 0 0 1 11 3.5 8.5 8.5 0 1 0 20.5 13z"],
   monitor: ["M4 3h16a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z", "M8 22h8", "M12 18v4"]
 };
-
 function icon(name, className = "") {
   const svg = document.createElementNS(SVG_NS, "svg");
   svg.setAttribute("viewBox", "0 0 24 24");
   svg.setAttribute("class", "icon" + (className ? " " + className : ""));
   svg.setAttribute("aria-hidden", "true");
-  for (const shape of ICONS[name] || ICONS.file) {
+  for (const shape of ICONS[name] || ICONS["file-text"]) {
     const path = document.createElementNS(SVG_NS, "path");
     path.setAttribute("d", shape);
     svg.append(path);
@@ -35,640 +30,477 @@ function icon(name, className = "") {
 }
 document.querySelectorAll("[data-icon]").forEach(node => node.replaceWith(icon(node.dataset.icon)));
 
+const LAYERS = {tasks: "작업", notes: "노트", memos: "메모"};
+const KINDS = {added: "추가", modified: "수정", deleted: "삭제"};
+const TYPES = {note: "노트", memo: "메모", skill: "내 스킬"};
+const STATUSES = {doing: "진행 중", review: "확인 대기", blocked: "막힘", todo: "할 일"};
+const PRIORITIES = {high: "높음", normal: "보통", low: "낮음"};
+const DECISIONS = {approved: "승인", rejected: "되돌림", undone: "번복"};
 
-let directory = "", file = null, tab = "content";
-let cursor = null, searchCursor = null, listCount = 0, searchCount = 0;
-let listEpoch = 0, readEpoch = 0, searchEpoch = 0, helpEpoch = 0;
-let editing = false, saving = false, browserScroll = 0;
-let searchTimer, statusTimer, searchReturnFocus, helpCatalog;
-let lastUrl = location.href;
-let newKind = "document", newParent = "", creating = false, deleting = false, deleteTarget = null, deleteFocus = null;
-let deletedMode = false, historyEntries = [], historyCursor = null;
-let taskWorkspace = "";
-let historyEpoch = 0, historyDetailEpoch = 0, historySource = false, historyExists = true;
-let historySelected = null, historyPage = null, historyDoc = null, restoring = false, restoreDraft = null, restoreFocus = null;
-const titles = {shared: "공용", workspaces: "워크스페이스"};
+let epoch = 0, doc = null, editing = false, review = null, change = null;
+let statusTimer, searchTimer, searchFocus, lastUrl = location.href;
 
+function el(tag, className = "", text = "") {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text) node.textContent = text;
+  return node;
+}
 function message(label) {
   clearTimeout(statusTimer);
   $("status").textContent = label;
   if (label) statusTimer = setTimeout(() => { $("status").textContent = ""; }, 3000);
 }
-function report(error) { message(error?.message || "요청 실패"); }
+function report(error) { message(error?.message || "요청하지 못했어요. 잠시 후 다시 시도해 주세요."); }
 async function api(operation, params = {}, body = null) {
   const query = new URLSearchParams();
-  for (const [key, value] of Object.entries(params)) if (value !== null && value !== undefined) query.set(key, value);
-  const response = await fetch("/api/viewer/" + operation + "?" + query, body === null ? {} : {
-    method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)
+  for (const [key, value] of Object.entries(params)) if (value !== null && value !== undefined && value !== "") query.set(key, value);
+  const response = await fetch("/api/" + operation + "?" + query, body === null ? {} : {
+    method: "POST", headers: {"Content-Type": "application/json", "X-CTM": "1"}, body: JSON.stringify(body)
   });
-  if (!(response.headers.get("content-type") || "").includes("application/json")) throw new Error("응답 오류");
-  const result = await response.json();
-  if (!response.ok) { const error = new Error(result.error?.message || "요청 실패"); error.code = result.error?.code; throw error; }
+  const result = await response.json().catch(() => ({error: "응답을 읽지 못했어요."}));
+  if (!response.ok) { const error = new Error(result.error || "요청하지 못했어요."); error.code = result.code; throw error; }
   return result;
 }
-function pathParent(path) { return path.split("/").slice(0, -1).join("/"); }
-function pathName(path) { return path.split("/").pop() || "기억"; }
-function displayName(path) { return titles[path] || pathName(path); }
-function formatSize(bytes) {
-  if (bytes == null) return "";
-  if (bytes < 1024) return bytes + " B";
-  if (bytes < 1048576) return (bytes / 1024).toFixed(bytes < 10240 ? 1 : 0) + " KB";
-  return (bytes / 1048576).toFixed(1) + " MB";
+function spaceLabel(id) { return id === "shared" ? "공용" : id; }
+function day(value) { return value ? String(value).slice(0, 10) : ""; }
+function moment(unix) {
+  const d = new Date(unix * 1000), two = n => String(n).padStart(2, "0");
+  return d.getFullYear() + "-" + two(d.getMonth() + 1) + "-" + two(d.getDate()) + " " + two(d.getHours()) + ":" + two(d.getMinutes());
 }
-function actionButton(label, action, className = "") {
-  const button = document.createElement("button");
-  button.type = "button"; button.className = className; button.textContent = label;
-  button.addEventListener("click", () => Promise.resolve().then(action).catch(report));
-  return button;
+// Memo files are named by time, so a decision is titled by its note or skill.
+function pathsLabel(paths) {
+  const memo = path => /(^|\/)memos\//.test(path), named = paths.filter(path => !memo(path));
+  if (!named.length) return paths.length ? "메모 " + paths.length + "개" : "변경 없음";
+  const first = named[0].startsWith("skills/own/") ? named[0].split("/")[2] : named[0].split("/").pop().replace(/\.(md|markdown)$/, "");
+  return first + (paths.length > 1 ? " 외 " + (paths.length - 1) + "건" : "");
 }
-function empty(element, label) {
-  const node = document.createElement("p");
-  node.className = "empty-state"; node.textContent = label; element.replaceChildren(node);
+function decisionSub(decision) { return DECISIONS[decision.kind] + " · " + moment(decision.at); }
+function button(id, action) { $(id).addEventListener("click", () => Promise.resolve().then(action).catch(report)); }
+function busy(node, on) { node.setAttribute("aria-busy", String(on)); node.disabled = on; }
+function empty(node, label) { node.replaceChildren(el("p", "empty-state", label)); }
+
+function row(title, {sub = "", excerpt = "", trailing = "", iconName = "file-text", marks = [], onClick}) {
+  const wrap = el("div", "entry-wrap"); wrap.setAttribute("role", "listitem");
+  const node = el("button", "file-row"); node.type = "button";
+  node.append(icon(iconName, "item-icon"));
+  const main = el("span", "item-main"), head = el("span", "item-title", title);
+  for (const mark of marks) head.append(" ", el("span", "mark", mark));
+  main.append(head);
+  if (sub) main.append(el("span", "item-sub", sub));
+  if (excerpt) main.append(el("span", "item-excerpt", excerpt));
+  node.append(main);
+  if (trailing) node.append(el("span", "item-trailing", trailing));
+  node.append(icon("chevron-right"));
+  node.addEventListener("click", () => Promise.resolve().then(onClick).catch(report));
+  wrap.append(node);
+  return wrap;
 }
-function showView(id) {
-  closeMenus();
-  for (const view of document.querySelectorAll("main > .view")) view.hidden = view.id !== id;
-  window.scrollTo(0, 0);
-}
-function address(changes, replace = false) {
-  const url = new URL(location.href);
-  for (const [name, value] of Object.entries(changes)) {
-    if (value === null || value === "") url.searchParams.delete(name);
-    else url.searchParams.set(name, value);
-  }
+
+// Navigation keeps the whole state in the address, so reload and back work.
+function params() { return Object.fromEntries(new URL(location.href).searchParams); }
+async function go(next, replace = false) {
+  if (!(await leaveEdit())) return;
+  const url = new URL(location.origin + "/");
+  for (const [key, value] of Object.entries(next)) if (value) url.searchParams.set(key, value);
   history[replace ? "replaceState" : "pushState"]({}, "", url);
   lastUrl = url.href;
+  await render();
 }
-function memoryAddress(path = null, anchor = null, replace = false) {
-  address({path: directory, file: path, anchor, view: null, topic: null, command: null, board: taskWorkspace || null}, replace);
+function show(id) {
+  for (const view of document.querySelectorAll("main > .view")) view.hidden = view.id !== id;
+  closeMenu(); window.scrollTo(0, 0);
 }
-function dirty() { return editing && $("editor").value !== file?.content; }
-async function allowLeave() {
+async function render() {
+  const p = params(), current = ++epoch;
+  closeSearch(false);
+  refreshBadge();
+  const views = {space: openSpace, doc: openDoc, review: openReview, change: openChange, skills: openSkills, help: openHelp};
+  await (views[p.view] || openOverview)(p, current);
+}
+async function refreshBadge() {
+  try {
+    const overview = await api("overview");
+    const badge = $("review-badge");
+    badge.hidden = !overview.review; badge.textContent = overview.review;
+    $("review-open").setAttribute("aria-label", overview.review ? "검토 " + overview.review + "건" : "검토");
+    return overview;
+  } catch (_) { return null; }
+}
+
+async function openOverview(_, current) {
+  show("overview-view"); $("overview-error").textContent = "";
+  try {
+    const overview = await api("overview");
+    if (current !== epoch) return;
+    const banner = $("review-banner");
+    banner.hidden = !overview.review;
+    banner.replaceChildren(el("span", "", "검토를 기다리는 변경 " + overview.review + "건"), icon("chevron-right"));
+    $("spaces").replaceChildren();
+    for (const space of overview.spaces) {
+      const counts = [space.id === "shared" ? "" : "작업 " + space.tasks, "노트 " + space.notes, "메모 " + space.memos].filter(Boolean).join(" · ");
+      $("spaces").append(row(spaceLabel(space.id), {sub: counts, iconName: "folder", trailing: space.pending ? "검토 " + space.pending : "",
+        onClick: () => go({view: "space", id: space.id})}));
+    }
+  } catch (error) { if (current === epoch) $("overview-error").textContent = error.message; }
+}
+
+async function openSpace(p, current) {
+  show("space-view");
+  const shared = p.id === "shared", tab = LAYERS[p.tab] && !(shared && p.tab === "tasks") ? p.tab : shared ? "notes" : "tasks";
+  $("space-title").textContent = spaceLabel(p.id);
+  $("tab-tasks").hidden = shared;
+  for (const node of $("space-tabs").children) {
+    const selected = node.dataset.tab === tab;
+    node.classList.toggle("selected", selected); node.setAttribute("aria-selected", String(selected));
+  }
+  $("space-error").textContent = ""; $("space-state").textContent = ""; $("space-list").replaceChildren();
+  $("space-list").setAttribute("aria-busy", "true");
+  try {
+    const space = await api("space", {id: p.id});
+    if (current !== epoch) return;
+    if (space.tidy === "awaiting_review") $("space-state").textContent = "정리 결과가 검토를 기다리고 있어요.";
+    if (space.tidy === "in_progress") $("space-state").textContent = "에이전트가 정리를 진행하고 있어요.";
+    const list = $("space-list"), open = path => go({view: "doc", path});
+    if (tab === "tasks") for (const task of space.tasks) {
+      const meta = [STATUSES[task.status] || task.status, PRIORITIES[task.priority], task.owner && "@" + task.owner].filter(Boolean).join(" · ");
+      list.append(row(task.title, {sub: meta, excerpt: task.problem ? "확인 필요: " + task.problem : task.next ? "다음: " + task.next : "", onClick: () => open(task.path)}));
+    }
+    if (tab === "notes") for (const note of space.notes) {
+      list.append(row(note.title, {sub: note.description, marks: note.pending ? ["변경 대기"] : [],
+        trailing: "읽힘 " + note.reads, excerpt: note.verified ? "확인 " + note.verified : "", onClick: () => open(note.path)}));
+    }
+    if (tab === "memos") for (const memo of space.memos) {
+      list.append(row(memo.title, {sub: [day(memo.created), memo.source && "근거: " + memo.source].filter(Boolean).join(" · "),
+        marks: memo.pending ? ["변경 대기"] : [], trailing: "다시 읽힘 " + memo.reads, onClick: () => open(memo.path)}));
+    }
+    if (!list.children.length) empty(list, {tasks: "진행 중인 작업이 없어요.", notes: "승인된 노트가 없어요.", memos: "남긴 메모가 없어요."}[tab]);
+  } catch (error) { if (current === epoch) $("space-error").textContent = error.message; }
+  finally { if (current === epoch) $("space-list").setAttribute("aria-busy", "false"); }
+}
+
+function docHome(path) {
+  const parts = path.split("/");
+  return parts[0] === "shared" ? {view: "space", id: "shared", tab: parts[1]} : {view: "space", id: parts[1], tab: parts[2]};
+}
+function showDocTab(source) {
+  $("doc-tab-content").classList.toggle("selected", !source); $("doc-tab-content").setAttribute("aria-selected", String(!source));
+  $("doc-tab-source").classList.toggle("selected", source); $("doc-tab-source").setAttribute("aria-selected", String(source));
+  $("doc-content").hidden = source; $("doc-source").hidden = !source;
+  $("doc-actions").hidden = !source || !!doc?.pending;
+  $("doc-raw").hidden = editing; $("doc-editor").hidden = !editing;
+  $("doc-edit").hidden = editing; $("doc-cancel").hidden = !editing; $("doc-save").hidden = !editing;
+}
+async function openDoc(p, current) {
+  show("doc-view"); doc = null; editing = false;
+  $("doc-title").textContent = ""; $("doc-path").textContent = p.path || ""; $("doc-error").textContent = "";
+  $("doc-content").replaceChildren(); $("doc-raw").textContent = ""; $("doc-pending").hidden = true;
+  showDocTab(false);
+  try {
+    const loaded = await api("doc", {path: p.path});
+    if (current !== epoch) return;
+    doc = loaded;
+    $("doc-title").textContent = doc.title; $("doc-path").textContent = spaceLabel(doc.space) + " · " + LAYERS[doc.layer];
+    const meta = el("dl", "meta");
+    for (const key of ["description", "source", "verified", "created", "status", "priority", "owner", "updated"]) {
+      if (doc.meta[key] === undefined || doc.meta[key] === "") continue;
+      meta.append(el("dt", "", {description: "언제 필요한지", source: "근거", verified: "확인한 날", created: "남긴 때", status: "상태", priority: "우선순위", owner: "담당", updated: "갱신"}[key]), el("dd", "", String(doc.meta[key])));
+    }
+    const body = el("div", "markdown"); body.innerHTML = doc.html;
+    $("doc-content").replaceChildren(...(meta.children.length ? [meta] : []), body);
+    $("doc-raw").textContent = doc.source;
+    $("doc-pending").hidden = !doc.pending;
+    showDocTab(false);
+  } catch (error) { if (current === epoch) $("doc-error").textContent = error.code === "not_found" ? "문서를 찾을 수 없어요. 지워졌거나 아직 승인되지 않았어요." : error.message; }
+}
+function dirty() { return editing && $("doc-editor").value !== doc?.source; }
+async function leaveEdit() {
   if (!dirty()) { editing = false; return true; }
-  const dialog = $("discard-dialog");
-  const discard = await new Promise(resolve => {
-    const done = value => { dialog.close(); cleanup(); resolve(value); };
-    const keep = () => done(false), remove = () => done(true), cancel = event => { event.preventDefault(); done(false); };
-    const cleanup = () => {
-      $("keep-editing").removeEventListener("click", keep);
-      $("discard-edit").removeEventListener("click", remove);
-      dialog.removeEventListener("cancel", cancel);
-    };
-    $("keep-editing").addEventListener("click", keep);
-    $("discard-edit").addEventListener("click", remove);
-    dialog.addEventListener("cancel", cancel);
-    dialog.showModal(); $("keep-editing").focus();
-  });
-  if (discard) editing = false;
-  return discard;
+  const leave = await confirmDialog({title: "저장하지 않은 편집이 있어요", description: "나가면 편집한 내용이 사라져요.", ok: "나가기", cancel: "계속 편집", danger: true});
+  if (leave) editing = false;
+  return leave;
 }
-function entryRow(item, search = false) {
-  const folder = item.type === "directory";
-  const wrapper = document.createElement("div"); wrapper.className = "entry-wrap"; wrapper.setAttribute("role", "listitem");
-  const button = document.createElement("button");
-  button.type = "button"; button.className = "file-row entry" + (folder ? " directory" : ""); button.dataset.path = item.path;
-  button.append(icon(folder ? "folder" : "file-text", "item-icon"));
-  const main = document.createElement("span"); main.className = "item-main";
-  const title = document.createElement("span"); title.className = "item-title"; title.textContent = displayName(item.path); main.append(title);
-  if (search) {
-    const path = document.createElement("span"); path.className = "item-sub"; path.textContent = item.path; main.append(path);
-    if (item.snippet) { const excerpt = document.createElement("span"); excerpt.className = "item-excerpt"; excerpt.textContent = item.snippet; main.append(excerpt); }
-  }
-  button.append(main);
-  if (!search && !folder) { const size = document.createElement("span"); size.className = "item-trailing"; size.textContent = item.deleted ? "삭제됨" : formatSize(item.size_bytes); button.append(size); }
-  if (folder) button.append(icon("chevron-right"));
-  button.addEventListener("click", () => (folder ? navigate(item.path) : openFile(item.path)).catch(report));
-  wrapper.append(button); return wrapper;
-}
-function breadcrumbs() {
-  const nav = $("breadcrumbs"); nav.replaceChildren(actionButton("기억", () => navigate("")));
-  let current = "";
-  for (const part of directory.split("/").filter(Boolean)) {
-    current = current ? current + "/" + part : part;
-    const target = current, separator = document.createElement("span");
-    separator.className = "crumb-separator"; separator.append(icon("chevron-right"));
-    nav.append(separator, actionButton(displayName(target), () => navigate(target)));
-  }
-  updateActions();
-  $("up").disabled = !directory; $("folder-title").textContent = displayName(directory);
-  requestAnimationFrame(() => { nav.scrollLeft = nav.scrollWidth; });
-}
-async function loadList(append = false) {
-  const epoch = ++listEpoch, path = directory;
-  $("entries").setAttribute("aria-busy", "true");
+async function saveDoc() {
+  if (!doc || !editing) return;
+  busy($("doc-save"), true);
   try {
-    const result = await api(deletedMode ? "history-deleted" : "list", {path, limit: 40, cursor: append ? cursor : null});
-    if (epoch !== listEpoch || directory !== path) return;
-    if (!append) { $("entries").replaceChildren(); listCount = 0; }
-    result.items.forEach(item => $("entries").append(entryRow(item)));
-    listCount += result.items.length; cursor = result.next_cursor;
-    $("list-count").textContent = listCount + (cursor !== null ? "+" : "") + "개";
-    $("more").hidden = cursor === null;
-    if (!listCount) empty($("entries"), deletedMode ? "삭제된 문서 이력 없음" : "문서 없음");
-    updateActions();
-    $("folder-title").textContent = displayName(directory) + (deletedMode ? " · 삭제된 문서" : "");
-  } finally { if (epoch === listEpoch) $("entries").setAttribute("aria-busy", "false"); }
+    await api("doc", {}, {path: doc.path, content: $("doc-editor").value, base: doc.source});
+    editing = false; message("저장했어요.");
+    await render();
+  } catch (error) { $("doc-error").textContent = error.message; }
+  finally { busy($("doc-save"), false); }
 }
-async function navigate(path, {fromPop = false, restoreScroll = false} = {}) {
-  if (!(await allowLeave())) return;
-  taskWorkspace = "";
-  ++readEpoch; ++helpEpoch; ++historyEpoch; ++historyDetailEpoch; directory = path; cursor = null;
-  if (!path) deletedMode = false;
-  $("browser-error").textContent = "";
-  closeSearch(false); showView("browser-view"); breadcrumbs();
-  if (!fromPop) memoryAddress();
-  await loadList();
-  if (restoreScroll) requestAnimationFrame(() => window.scrollTo(0, browserScroll));
+async function deleteDoc() {
+  closeMenu();
+  if (!doc) return;
+  const target = doc;
+  const ok = await confirmDialog({title: "이 문서를 삭제할까요?", target: target.title, description: "삭제 전 내용은 이력에 남아요.", ok: "삭제하기", danger: true,
+    run: () => api("doc-delete", {}, {path: target.path})});
+  if (ok) { message("삭제했어요."); await go(docHome(target.path), true); }
 }
-function renderDocument(result) {
-  file = result; editing = false; updateActions(); ++historyEpoch; ++historyDetailEpoch;
-  historyEntries = []; historyCursor = null; $("history-list").replaceChildren(); $("history-detail").hidden = true;
-  for (const name of ["content", "raw", "links"]) $(name + "-tab").disabled = Boolean(file.deleted);
-  $("file-name").textContent = pathName(file.path); $("file-path").textContent = file.path;
-  $("content").replaceChildren();
-  if (file.metadata && Object.keys(file.metadata).length) {
-    const details = document.createElement("details"); details.className = "frontmatter";
-    const summary = document.createElement("summary"); summary.textContent = "속성";
-    const pre = document.createElement("pre"); pre.textContent = JSON.stringify(file.metadata, null, 2);
-    details.append(summary, pre); $("content").append(details);
-  }
-  const body = document.createElement("div"); body.className = "markdown"; body.innerHTML = file.content_html;
-  $("content").append(body); $("raw-text").textContent = file.content; $("editor").value = file.content;
-  renderRelations(file.links || [], "links-list", "links-count", false);
-  renderRelations(file.backlinks || [], "backlinks-list", "backlinks-count", true);
-  showTab("content");
+
+function decisionText(decision) {
+  if (!decision) return "";
+  if (decision.as === "promoted") return "노트로 올림: " + decision.note;
+  if (decision.as === "dropped") return "버림: " + decision.reason;
+  return "";
 }
-async function openFile(path, anchor = null, {fromPop = false} = {}) {
-  if (!(await allowLeave())) return;
-  const epoch = ++readEpoch; ++helpEpoch;
-  let result;
-  try { result = await api("read", {path}); }
-  catch (error) {
-    if (error.code !== "not_found") throw error;
-    const page = await api("history", {path, limit: 1});
-    if (!page.items.length) throw error;
-    result = {path, content: "", metadata: {}, links: [], backlinks: [], content_html: "", deleted: true};
-  }
-  if (epoch !== readEpoch) return;
-  if (!$("browser-view").hidden) browserScroll = window.scrollY;
-  const parent = pathParent(result.path);
-  if (directory !== parent) { directory = parent; breadcrumbs(); loadList().catch(report); }
-  closeSearch(false); renderDocument(result); showView("file-view");
-  if (!fromPop) memoryAddress(file.path, anchor);
-  if (result.deleted) { showTab("history"); await loadHistory(); }
-  if (anchor) requestAnimationFrame(() => document.getElementById(anchor)?.scrollIntoView({block: "start"}));
+function tidyText(tidy) {
+  const s = tidy.summary;
+  if (!tidy.finished || !s) return spaceLabel(tidy.space) + ": 에이전트가 정리를 진행하고 있어요. 끝나면 결과가 여기에 모여요.";
+  return spaceLabel(tidy.space) + " 정리 결과: 메모 " + s.promoted + "개를 노트로 올리고 " + s.dropped + "개를 버렸어요. 본문 " + s.lines_before + "줄 → " + s.lines_after + "줄.";
 }
-function showTab(value) {
-  tab = value;
-  for (const name of ["content", "raw", "links", "history"]) {
-    const button = $(name + "-tab"), selected = value === name;
-    button.classList.toggle("selected", selected); button.setAttribute("aria-selected", String(selected)); button.tabIndex = selected ? 0 : -1;
-  }
-  $("content").hidden = value !== "content"; $("raw-content").hidden = value !== "raw"; $("relations").hidden = value !== "links";
-  $("history-content").hidden = value !== "history";
-  $("raw-actions").hidden = value !== "raw" || Boolean(file?.deleted);
-  $("raw-text").hidden = editing; $("editor").hidden = !editing; $("edit").hidden = editing;
-  $("cancel-edit").hidden = !editing; $("save").hidden = !editing;
-  $("draft-state").textContent = dirty() ? "수정 중" : "";
-}
-async function selectTab(value) { if (editing && !(await allowLeave())) return; showTab(value); if (value === "history") await loadHistory(); }
-function historyDate(item) {
-  return new Date(item.recorded_at * 1000).toLocaleString("ko-KR");
-}
-function historyChange(item) { return {A: "추가", M: "수정", D: "삭제"}[item.change] || "변경"; }
-function historyLabel(item) { return historyDate(item) + " · " + historyChange(item); }
-function historyView(source) {
-  historySource = source;
-  $("history-diff-view").checked = !source; $("history-source-view").checked = source;
-  $("history-diff").hidden = source; $("history-source").hidden = !source;
-  $("history-compare").hidden = source;
-  $("history-absent").hidden = !source || historyExists;
-}
-function historyOverview(focus = true) {
-  ++historyDetailEpoch;
-  $("history-detail").hidden = true; $("history-overview").hidden = false;
-  if (focus) {
-    const row = [...$("history-list").children].find(node => node.dataset.revision === historySelected);
-    row?.focus();
-  }
-}
-async function loadHistory(append = false) {
-  if (!file) return;
-  const epoch = ++historyEpoch, path = file.path;
-  if (!append) { ++historyDetailEpoch; historySelected = null; historyPage = null; historyOverview(false); }
-  $("history-error").textContent = ""; $("history-retry").hidden = true;
-  $("history-list").setAttribute("aria-busy", "true");
+async function openReview(_, current) {
+  show("review-view"); $("review-error").textContent = ""; $("review-list").replaceChildren(); $("review-tidy").replaceChildren();
+  $("review-history").hidden = true; $("history-list").replaceChildren();
+  $("approve-all").hidden = true; $("review-count").textContent = "";
   try {
-    const result = await api("history", {path, limit: 20, cursor: append ? historyCursor : null});
-    if (epoch !== historyEpoch || file?.path !== path) return;
-    if (!append) { historyEntries = []; $("history-list").replaceChildren(); historyPage = result; }
-    const previousCount = historyEntries.length;
-    historyEntries.push(...result.items); historyCursor = result.next_cursor;
-    const states = [];
-    if (result.deleted) states.push("삭제된 문서");
-    if (result.pending) states.push("아직 기록되지 않은 변경이 있어요.");
-    if (result.status.last_error) states.push("자동 기록을 남기지 못했어요. 다음 기록 때 다시 시도해요.");
-    $("history-state").textContent = states.join(" ");
-    for (const [index, item] of result.items.entries()) {
-      const row = actionButton("", () => selectHistory(item.revision), "history-row");
-      const main = document.createElement("span"); main.className = "history-main";
-      const date = document.createElement("strong"); date.textContent = historyDate(item);
-      const detail = document.createElement("small"); detail.textContent = historyChange(item) + (previousCount + index === 0 ? " · 가장 최근 기록" : "");
-      main.append(date, detail); row.append(main, icon("chevron-right"));
-      row.dataset.revision = item.revision; row.setAttribute("aria-label", historyLabel(item) + " 기록 보기");
-      $("history-list").append(row);
+    review = await api("review");
+    if (current !== epoch) return;
+    const total = review.items.length + review.skills.length;
+    $("review-count").textContent = total ? total + "건" : "";
+    $("approve-all").hidden = !review.items.length;
+    for (const tidy of review.tidy) $("review-tidy").append(el("p", "notice", tidyText(tidy)));
+    for (const item of review.items) {
+      $("review-list").append(row(item.title || item.path, {sub: [TYPES[item.type], KINDS[item.kind], item.type === "skill" ? "" : spaceLabel(item.space)].filter(Boolean).join(" · "),
+        excerpt: decisionText(item.decision), onClick: () => go({view: "change", path: item.path})}));
     }
-    $("history-more").hidden = historyCursor === null;
-    if (!historyEntries.length) empty($("history-list"), "기록 없음");
-  } catch (error) {
-    if (epoch === historyEpoch) { $("history-error").textContent = "이력을 불러오지 못했어요. 다시 불러와 주세요."; $("history-retry").hidden = false; }
-  } finally { if (epoch === historyEpoch) $("history-list").setAttribute("aria-busy", "false"); }
-}
-async function selectHistory(revision) {
-  historySelected = revision; historyDoc = null;
-  const item = historyEntries.find(entry => entry.revision === revision);
-  if (!item) return;
-  $("history-overview").hidden = true; $("history-detail").hidden = false;
-  $("history-title").textContent = historyDate(item);
-  $("history-meta").textContent = historyChange(item) + " · 버전 " + revision.slice(0, 10);
-  $("history-before").replaceChildren(new Option("직전 기록", ""));
-  for (const entry of historyEntries) if (entry.revision !== revision) $("history-before").add(new Option(historyLabel(entry), entry.revision));
-  $("history-compare").open = false;
-  historyView(false);
-  for (const row of $("history-list").children) {
-    const selected = row.dataset.revision === revision;
-    row.classList.toggle("selected", selected);
-    if (selected) row.setAttribute("aria-current", "true"); else row.removeAttribute("aria-current");
-  }
-  $("history-title").focus();
-  await loadHistoryDetail();
-}
-async function loadHistoryDetail() {
-  if (!file || !historySelected) return;
-  const epoch = ++historyDetailEpoch, path = file.path, after = historySelected, before = $("history-before").value;
-  $("history-detail").setAttribute("aria-busy", "true");
-  $("history-restore").disabled = true;
-  $("history-error").textContent = ""; historyExists = true; historyDoc = null;
-  $("history-source").textContent = ""; $("history-diff").replaceChildren(); $("history-absent").hidden = true;
-  try {
-    const [doc, difference] = await Promise.all([api("history-show", {path, revision: after}), api("history-diff", {path, before, after})]);
-    if (epoch !== historyDetailEpoch || file?.path !== path) return;
-    historyDoc = doc; historyExists = doc.exists; $("history-source").textContent = doc.content;
-    const lines = difference.diff.split("\n").filter(line => !/^(diff --git |index |--- |\+\+\+ |new file mode |deleted file mode |old mode |new mode )/.test(line));
-    if (!difference.diff) $("history-diff").textContent = "변경 내용이 없어요.";
-    else for (const line of lines) {
-      const span = document.createElement("span"); span.textContent = line;
-      span.className = "diff-line " + (line.startsWith("@@") ? "diff-header" : line.startsWith("+") ? "diff-added" : line.startsWith("-") ? "diff-removed" : "");
-      $("history-diff").append(span);
+    for (const update of review.skills) {
+      $("review-list").append(row(update.source, {iconName: "layers", sub: update.kind === "modified" ? "받아 온 스킬이 직접 수정됐어요" : "새 버전 · 변경 " + update.behind + "개",
+        excerpt: update.kind === "modified" ? "" : update.log.split("\n")[0], onClick: () => go({view: "change", skill: update.source})}));
     }
-    $("history-restore").disabled = !doc.exists;
-    historyView(historySource);
-  } catch (error) {
-    if (epoch === historyDetailEpoch) { $("history-error").textContent = "기록을 불러오지 못했어요. 기록 목록에서 다시 선택해 주세요."; }
-  } finally { if (epoch === historyDetailEpoch) $("history-detail").setAttribute("aria-busy", "false"); }
+    if (!total) empty($("review-list"), "검토를 기다리는 변경이 없어요.");
+    for (const decision of review.history || []) {
+      $("history-list").append(row(pathsLabel(decision.paths), {iconName: "check", sub: decisionSub(decision), marks: decision.undone ? ["번복됨"] : [],
+        excerpt: decision.reason ? "이유: " + decision.reason : "", onClick: () => go({view: "change", decision: decision.id})}));
+    }
+    $("review-history").hidden = !$("history-list").children.length;
+  } catch (error) { if (current === epoch) $("review-error").textContent = error.message; }
 }
-function closeRestore() {
-  if (restoring) return;
-  $("restore-dialog").close();
-  restoreDraft = null;
-  restoreFocus?.focus();
+function renderDiff(target, diff, everyFile = false) {
+  target.replaceChildren();
+  if (!diff.trim()) { target.textContent = "표시할 변경 내용이 없어요."; return; }
+  for (const line of diff.split("\n")) {
+    if (/^(diff --git |index |--- |\+\+\+ |new file mode |deleted file mode |old mode |new mode |similarity index |rename )/.test(line)) {
+      if (line.startsWith("diff --git ") && (everyFile || target.children.length)) target.append(el("span", "diff-line diff-header", line.replace(/^diff --git a\/(.*) b\/.*$/, "$1")));
+      continue;
+    }
+    const span = el("span", "diff-line " + (line.startsWith("@@") ? "diff-header" : line.startsWith("+") ? "diff-added" : line.startsWith("-") ? "diff-removed" : ""));
+    span.textContent = line; target.append(span);
+  }
 }
-function confirmRestore() {
-  if (!file || !historyDoc?.exists || !historyPage) return;
-  const item = historyEntries.find(entry => entry.revision === historySelected);
-  restoreDraft = {path: file.path, revision: historySelected};
-  restoreFocus = document.activeElement;
-  $("restore-file").textContent = file.path;
-  $("restore-date").textContent = historyDate(item) + " 기록";
-  $("restore-description").textContent = historyPage.deleted ? "같은 경로에 문서를 다시 만들어요." : "파일 내용을 이 기록으로 바꿔요. 현재 내용은 이력에 먼저 남겨요.";
-  $("restore-error").textContent = ""; $("restore-confirm").hidden = false; $("restore-confirm").disabled = false;
-  $("restore-dialog").showModal(); $("restore-cancel").focus();
-}
-async function restoreHistory(event) {
-  event.preventDefault();
-  if (restoring || !restoreDraft) return;
-  restoring = true;
-  $("restore-confirm").disabled = true; $("restore-cancel").disabled = true;
-  $("restore-confirm").textContent = "복원 중"; $("restore-form").setAttribute("aria-busy", "true"); $("restore-error").textContent = "";
+async function openChange(p, current) {
+  show("change-view"); change = null;
+  $("change-error").textContent = ""; $("change-diff").replaceChildren(); $("change-decision").textContent = "";
+  $("change-title").textContent = ""; $("change-sub").textContent = "";
+  $("change-approve").hidden = true; $("change-reject").hidden = true;
   try {
-    const result = await api("history-restore", {}, restoreDraft);
-    const path = restoreDraft.path;
-    restoring = false; closeRestore();
-    if (result.warning) {
-      await loadHistory(); $("history-error").textContent = result.warning;
+    if (p.decision) {
+      const result = await api("review-decision", {id: p.decision});
+      if (current !== epoch) return;
+      const decision = result.decision, open = decision.kind !== "undone" && !decision.undone;
+      change = {decision: decision.id, kind: decision.kind, title: pathsLabel(decision.paths)};
+      $("change-title").textContent = change.title;
+      $("change-sub").textContent = decisionSub(decision) + " · " + decision.paths.length + "건";
+      $("change-decision").textContent = [decision.reason && "이유: " + decision.reason, decision.undone && "이미 번복한 결정이에요."].filter(Boolean).join(" ");
+      $("change-reject").textContent = decision.kind === "approved" ? "이 변경 되돌리기" : "이 변경 반영하기"; $("change-reject").hidden = !open;
+      renderDiff($("change-diff"), result.diff, decision.paths.length > 1);
+      $("change-title").focus();
+      return;
+    }
+    const [list, detail] = await Promise.all([api("review"), api("review-diff", p.skill ? {skill: p.skill} : {path: p.path})]);
+    if (current !== epoch) return;
+    if (p.skill) {
+      const update = list.skills.find(item => item.source === p.skill);
+      if (!update) throw Object.assign(new Error(), {code: "not_found"});
+      change = {skill: p.skill, kind: update.kind};
+      $("change-title").textContent = p.skill;
+      $("change-sub").textContent = update.kind === "modified" ? "받아 온 스킬이 직접 수정됐어요" : "받아 온 스킬의 새 버전 · 변경 " + update.behind + "개";
+      $("change-approve").textContent = "새 버전 반영"; $("change-approve").hidden = update.kind === "modified";
+      $("change-reject").textContent = update.kind === "modified" ? "수정 되돌리기" : "이번 버전 건너뛰기";
     } else {
-      deletedMode = false;
-      await openFile(path, null, {fromPop: true}); $("content-tab").focus();
-      message("복원했어요.");
+      const item = list.items.find(item => item.path === p.path);
+      if (!item) throw Object.assign(new Error(), {code: "not_found"});
+      change = {path: item.path, title: item.title || item.path};
+      $("change-title").textContent = change.title;
+      $("change-sub").textContent = [TYPES[item.type], KINDS[item.kind], item.path].join(" · ");
+      $("change-decision").textContent = decisionText(item.decision);
+      $("change-approve").textContent = "승인"; $("change-approve").hidden = false;
+      $("change-reject").textContent = "되돌리기";
     }
+    $("change-reject").hidden = false;
+    renderDiff($("change-diff"), detail.diff);
+    $("change-title").focus();
   } catch (error) {
-    $("restore-error").textContent = error.message;
-  } finally {
-    restoring = false; $("restore-confirm").disabled = false; $("restore-cancel").disabled = false;
-    $("restore-confirm").textContent = "복원하기"; $("restore-form").setAttribute("aria-busy", "false");
+    if (current === epoch) $("change-error").textContent = error.code !== "not_found" ? error.message : p.decision ? "결정을 찾을 수 없어요. 검토 목록으로 돌아가 주세요." : "이미 처리된 변경이에요. 검토 목록으로 돌아가 주세요.";
   }
 }
-function startEdit() {
-  if (!file) return;
-  editing = true; $("editor").value = file.content; showTab("raw"); $("editor").focus();
-}
-async function save() {
-  if (!file || !editing || saving) return;
-  saving = true; $("save").disabled = true;
-  try {
-    const result = await api("write", {}, {path: file.path, content: $("editor").value, version: file.version});
-    renderDocument(result); showTab("raw"); message("저장 완료");
-  } finally { saving = false; $("save").disabled = false; }
-}
-let ignoreEpoch = 0, ignoreSaving = false, ignoreWorkspace = "", ignoreVersion = "", ignoreOriginal = "";
-async function loadIgnore(workspace) {
-  const epoch = ++ignoreEpoch, form = $("ignore-form"), scope = $("ignore-scope"), editor = $("ignore-text");
-  form.setAttribute("aria-busy", "true");
-  scope.disabled = true; editor.disabled = true; $("ignore-save").disabled = true;
-  $("ignore-error").textContent = "";
-  try {
-    const result = await api("ignore", {workspace});
-    if (epoch !== ignoreEpoch) return;
-    scope.replaceChildren(new Option("전역", ""), ...result.workspaces.map(name => new Option(name, name)));
-    scope.value = ignoreWorkspace = workspace;
-    editor.value = result.text;
-    ignoreOriginal = editor.value;
-    ignoreVersion = result.version;
-    editor.disabled = false; $("ignore-save").disabled = false;
-  } catch (error) {
-    if (epoch === ignoreEpoch) {
-      scope.value = ignoreWorkspace;
-      $("ignore-error").textContent = error.message;
-    }
-  } finally {
-    if (epoch === ignoreEpoch) {
-      scope.disabled = false; form.setAttribute("aria-busy", "false");
-    }
-  }
-}
-async function openIgnore() {
-  closeMenus(); closeSearch(false); closeThemeMenu();
-  ignoreWorkspace = ""; ignoreVersion = ""; ignoreOriginal = "";
-  $("ignore-text").value = "";
-  $("ignore-dialog").showModal();
-  await loadIgnore(workspaceAt(directory));
-  if ($("ignore-dialog").open) $("ignore-scope").focus();
-}
-function closeIgnore() {
-  if (ignoreSaving) return;
-  ++ignoreEpoch;
-  $("ignore-dialog").close();
-  $("ignore-open").focus();
-}
-async function saveIgnore(event) {
-  event.preventDefault();
-  if (ignoreSaving || !ignoreVersion) return;
-  const form = $("ignore-form"), scope = $("ignore-scope"), editor = $("ignore-text"), save = $("ignore-save");
-  ignoreSaving = true;
-  form.setAttribute("aria-busy", "true");
-  scope.disabled = editor.disabled = save.disabled = $("ignore-cancel").disabled = true;
-  $("ignore-error").textContent = "";
-  try {
-    const result = await api("ignore", {}, {workspace: ignoreWorkspace, text: editor.value, version: ignoreVersion});
-    ignoreVersion = result.version;
-    ignoreOriginal = editor.value;
-  } catch (error) {
-    $("ignore-error").textContent = error.message;
+async function decide(approve) {
+  if (!change) return;
+  const target = change;
+  if (target.decision) {
+    const approved = target.kind === "approved";
+    if (!(await confirmDialog({title: approved ? "승인된 변경을 되돌릴까요?" : "되돌렸던 변경을 반영할까요?", target: target.title,
+      description: approved ? "문서가 이 변경 전 내용으로 돌아가요. 번복한 사실은 최근 결정에 남아요." : "다음 세션부터 에이전트가 이 내용을 읽어요. 번복한 사실은 최근 결정에 남아요.",
+      ok: approved ? "되돌리기" : "반영하기", danger: approved, run: () => api("review-undo", {}, {id: target.decision})}))) return;
+    message(approved ? "변경을 되돌렸어요." : "변경을 반영했어요.");
+    await go({view: "review"}, true);
     return;
-  } finally {
-    ignoreSaving = false;
-    scope.disabled = editor.disabled = save.disabled = $("ignore-cancel").disabled = false;
-    form.setAttribute("aria-busy", "false");
   }
-  closeIgnore();
-  message("변경 이력 제외 설정을 저장했어요.");
+  if (target.skill) {
+    const action = approve ? "apply" : target.kind === "modified" ? "restore" : "dismiss";
+    if (action === "restore" && !(await confirmDialog({title: "수정한 내용을 되돌릴까요?", target: target.skill, description: "받아 온 상태로 돌아가요. 고쳐 쓰려면 터미널에서 ctm skill fork로 내 스킬에 복사해 주세요.", ok: "되돌리기", danger: true,
+      run: () => api("skill-resolve", {}, {source: target.skill, action})}))) return;
+    if (action !== "restore") {
+      busy($("change-approve"), true); busy($("change-reject"), true);
+      try { await api("skill-resolve", {}, {source: target.skill, action}); }
+      finally { busy($("change-approve"), false); busy($("change-reject"), false); }
+    }
+    message({apply: "새 버전을 반영했어요.", dismiss: "이번 버전을 건너뛰었어요.", restore: "받아 온 상태로 되돌렸어요."}[action]);
+  } else if (approve) {
+    busy($("change-approve"), true);
+    try { await api("review-approve", {}, {paths: [target.path]}); } finally { busy($("change-approve"), false); }
+    message("승인했어요.");
+  } else {
+    if (!(await confirmDialog({title: "이 변경을 되돌릴까요?", target: target.title, description: "파일이 승인된 내용으로 돌아가요. 되돌린 변경은 최근 결정에 남아요.", ok: "되돌리기", danger: true,
+      run: () => api("review-reject", {}, {paths: [target.path]})}))) return;
+    message("되돌렸어요.");
+  }
+  await go({view: "review"}, true);
 }
-function renderRelations(edges, listId, countId, incoming) {
-  const list = $(listId); list.replaceChildren(); $(countId).textContent = edges.length + "개";
-  for (const edge of edges) {
-    const path = incoming ? edge.source : edge.resolution.path;
-    const row = actionButton(pathName(path || edge.target), () => openFile(path, incoming ? null : edge.resolution.anchor), "system-row relation-row");
-    row.prepend(icon("file-text"));
-    if (!path || (!incoming && edge.resolution.status !== "resolved")) { row.disabled = true; const state = document.createElement("small"); state.className = "link-state"; state.textContent = "미연결"; row.append(state); }
-    else row.append(icon("chevron-right"));
-    const wrapper = document.createElement("div"); wrapper.className = "relation-entry"; wrapper.append(row);
-    if (edge.context) { const context = document.createElement("pre"); context.className = "relation-context"; context.textContent = edge.context; wrapper.append(context); }
-    list.append(wrapper);
-  }
-  if (!edges.length) empty(list, incoming ? "역링크 없음" : "연결 없음");
+async function approveAll() {
+  const count = review?.items.length || 0;
+  if (!count) return;
+  if (!(await confirmDialog({title: "변경 " + count + "건을 모두 승인할까요?", description: "승인하면 다음 세션부터 에이전트가 이 내용을 읽어요.", ok: "모두 승인",
+    run: () => api("review-approve", {}, {paths: []})}))) return;
+  message("모두 승인했어요.");
+  await render();
 }
-async function openHelp({fromPop = false, replace = false} = {}) {
-  if (!(await allowLeave())) return;
-  const epoch = ++helpEpoch; ++readEpoch; closeSearch(false); closeThemeMenu();
-  if (!helpCatalog) {
-    const [guides, help] = await Promise.all([api("guide"), api("help")]); helpCatalog = {guides: guides.topics, commands: help.commands};
-  }
-  if (epoch !== helpEpoch) return;
-  const row = (label, action) => {
-    const node = actionButton(label, action, "system-row"); node.prepend(icon("file-text")); node.append(icon("chevron-right"));
-    const wrapper = document.createElement("div"); wrapper.setAttribute("role", "listitem"); wrapper.append(node); return wrapper;
+
+async function openSkills(_, current) {
+  show("skills-view"); $("skills-error").textContent = "";
+  try {
+    const result = await api("skills");
+    if (current !== epoch) return;
+    const list = $("skills-list"); list.replaceChildren();
+    for (const source of result.sources) {
+      const head = el("div", "group-head"), title = el("div", "group-title");
+      title.append(el("h2", "", source.kind === "own" ? "내 스킬" : source.name));
+      if (source.url) title.append(el("p", "", source.url));
+      head.append(title);
+      if (source.kind === "vendor") {
+        const actions = el("div", "group-actions");
+        const fetchButton = el("button", "quiet-button", source.missing ? "받기" : "새 버전 확인"); fetchButton.type = "button";
+        fetchButton.addEventListener("click", () => checkSource(source.name, fetchButton).catch(report));
+        const removeButton = el("button", "quiet-button", "지우기"); removeButton.type = "button";
+        removeButton.setAttribute("aria-label", source.name + " 지우기");
+        removeButton.addEventListener("click", () => removeSource(source.name).catch(report));
+        actions.append(fetchButton, removeButton); head.append(actions);
+      }
+      const group = el("section", "skill-group"); group.append(head);
+      const update = result.updates.find(item => item.source === source.name);
+      if (update) {
+        const notice = el("p", "notice", update.kind === "modified" ? "받아 온 파일이 직접 수정됐어요. " : "새 버전이 있어요. ");
+        const open = el("button", "text-button", "변경 보기"); open.type = "button";
+        open.addEventListener("click", () => go({view: "change", skill: source.name}).catch(report));
+        notice.append(open); group.append(notice);
+      }
+      const rows = el("div", "entries");
+      for (const skill of source.skills) {
+        const item = el("div", "skill-row"), main = el("div", "item-main");
+        main.append(el("span", "item-title", skill.name), el("span", "item-sub", skill.problem ? "켤 수 없어요: " + skill.problem : skill.description));
+        const toggle = el("button", "switch"); toggle.type = "button"; toggle.setAttribute("role", "switch");
+        toggle.setAttribute("aria-checked", String(skill.enabled)); toggle.setAttribute("aria-label", skill.name);
+        toggle.disabled = !!skill.problem && !skill.enabled;
+        toggle.append(el("span", "switch-state", skill.enabled ? "켜짐" : "꺼짐"));
+        toggle.addEventListener("click", () => toggleSkill(skill, toggle).catch(report));
+        item.append(main, toggle); rows.append(item);
+      }
+      if (!source.skills.length) empty(rows, source.kind === "own" ? "직접 만든 스킬이 없어요." : source.missing ? "이 컴퓨터에 아직 받지 않았어요." : "스킬이 없어요.");
+      group.append(rows); list.append(group);
+    }
+  } catch (error) { if (current === epoch) $("skills-error").textContent = error.message; }
+}
+async function toggleSkill(skill, toggle) {
+  const on = !skill.enabled;
+  busy(toggle, true);
+  try {
+    await api("skill-set", {}, {ids: [skill.id], on});
+  } catch (error) {
+    if (error.code !== "skill_conflict") throw error;
+    busy(toggle, false);
+    if (!(await confirmDialog({title: "같은 이름의 스킬 폴더가 이미 있어요", target: skill.name, description: "기존 폴더를 보관 위치로 옮기고 이 스킬을 켤까요? 옮긴 폴더는 지워지지 않아요.", ok: "옮기고 켜기",
+      run: () => api("skill-set", {}, {ids: [skill.id], on, replace: true})}))) return;
+  } finally { busy(toggle, false); }
+  message(on ? "켰어요. 새 세션부터 에이전트가 사용해요." : "껐어요.");
+  await render();
+}
+async function checkSource(source, node) {
+  busy(node, true);
+  try {
+    const result = await api("skill-fetch", {}, {source});
+    message(result.updates.some(item => item.source === source) ? "확인할 변경이 있어요." : "새 버전이 없어요.");
+  } finally { busy(node, false); }
+  await render();
+}
+async function removeSource(source) {
+  if (!(await confirmDialog({title: "이 묶음을 지울까요?", target: source, description: "켜 둔 스킬도 함께 꺼져요. 내 스킬로 복사한 것은 남아요.", ok: "지우기", danger: true,
+    run: () => api("skill-remove", {}, {source})}))) return;
+  message("지웠어요.");
+  await render();
+}
+
+async function openHelp(p, current) {
+  show("help-view");
+  const result = await api("help");
+  if (current !== epoch) return;
+  const page = p.command === "setup" ? {command: "설정 안내", content: result.setup} : result.pages.find(item => item.command === p.command);
+  $("help-list").hidden = !!page; $("help-content").hidden = !page;
+  $("help-title").textContent = page ? page.command : "도움말";
+  if (page) { $("help-text").textContent = page.content; return; }
+  const item = (label, command) => {
+    const node = el("button", "system-row"); node.type = "button";
+    node.append(icon("book"), el("span", "", label), icon("chevron-right"));
+    node.addEventListener("click", () => go({view: "help", command}).catch(report));
+    return node;
   };
-  $("guide-list").replaceChildren(...helpCatalog.guides.map(guide => row(guide.title, () => openGuide(guide.topic))));
-  $("command-list").replaceChildren(...helpCatalog.commands.map(command => row(command + " -h", () => openCommand(command))));
-  showView("help-view");
-  if (!fromPop) address({view: "help", topic: null, command: null}, replace);
+  $("help-list").replaceChildren(item("설정 안내", "setup"), ...result.pages.map(page => item(page.command + " -h", page.command)));
 }
-async function openGuide(topic, {fromPop = false} = {}) {
-  if (!(await allowLeave())) return;
-  const epoch = ++helpEpoch;
-  const result = await api("guide", {topic}); if (epoch !== helpEpoch) return;
-  closeSearch(false); $("guide-title").textContent = result.title; $("guide-category").textContent = "가이드";
-  $("guide-content").classList.add("markdown"); $("guide-content").innerHTML = result.content_html;
-  showView("guide-view");
-  if (!fromPop) address({view: "guide", topic, command: null});
+
+// One dialog serves every confirmation. With run, the action happens while
+// the dialog is open so a failure can be shown next to the choice.
+function confirmDialog({title, target = "", description = "", ok, cancel = "취소", danger = false, run = null}) {
+  const dialog = $("confirm-dialog"), focus = document.activeElement;
+  $("confirm-title").textContent = title; $("confirm-target").textContent = target; $("confirm-target").hidden = !target;
+  $("confirm-description").textContent = description; $("confirm-error").textContent = "";
+  $("confirm-ok").textContent = ok; $("confirm-cancel").textContent = cancel;
+  $("confirm-ok").classList.toggle("danger-button", danger);
+  return new Promise(resolve => {
+    let working = false;
+    const done = value => { cleanup(); dialog.close(); if (focus?.isConnected) focus.focus(); resolve(value); };
+    const submit = async event => {
+      event.preventDefault();
+      if (working) return;
+      if (!run) return done(true);
+      working = true; busy($("confirm-ok"), true); $("confirm-cancel").disabled = true;
+      try { await run(); working = false; release(); done(true); }
+      catch (error) { working = false; release(); $("confirm-error").textContent = error.message; }
+    };
+    const release = () => { busy($("confirm-ok"), false); $("confirm-cancel").disabled = false; };
+    const close = () => { if (!working) done(false); };
+    const escape = event => { event.preventDefault(); close(); };
+    const cleanup = () => {
+      $("confirm-form").removeEventListener("submit", submit); $("confirm-cancel").removeEventListener("click", close); dialog.removeEventListener("cancel", escape);
+    };
+    $("confirm-form").addEventListener("submit", submit); $("confirm-cancel").addEventListener("click", close); dialog.addEventListener("cancel", escape);
+    dialog.showModal(); $("confirm-cancel").focus();
+  });
 }
-async function openCommand(command, {fromPop = false} = {}) {
-  if (!(await allowLeave())) return;
-  const epoch = ++helpEpoch;
-  const result = await api("help", {command}); if (epoch !== helpEpoch) return;
-  closeSearch(false); $("guide-title").textContent = result.command + " -h"; $("guide-category").textContent = "명령어";
-  $("guide-content").classList.remove("markdown");
-  const pre = document.createElement("pre"); pre.textContent = result.content; $("guide-content").replaceChildren(pre);
-  showView("guide-view");
-  if (!fromPop) address({view: "command", command, topic: null});
-}
-async function leaveHelp() {
-  const url = new URL(location.href);
-  if (url.searchParams.get("file")) await openFile(url.searchParams.get("file"), url.searchParams.get("anchor"));
-  else if (taskWorkspace) await openTaskBoard(taskWorkspace);
-  else await navigate(directory, {restoreScroll: true});
-}
-function closeSearch(restoreFocus = true) {
-  if ($("search-panel").hidden) return;
-  ++searchEpoch; clearTimeout(searchTimer); $("search-panel").hidden = true; document.body.classList.remove("search-open");
-  if (restoreFocus && searchReturnFocus?.isConnected) searchReturnFocus.focus();
-}
-function openSearch() {
-  searchReturnFocus = document.activeElement; $("search-panel").hidden = false; document.body.classList.add("search-open");
-  $("query").value = ""; $("scope").value = directory ? "folder" : "all";
-  $("search-results").replaceChildren(); $("search-count").textContent = ""; $("search-more").hidden = true;
-  searchCursor = null; ++searchEpoch; $("query").focus();
-}
-async function runSearch(append = false) {
-  const query = $("query").value.trim(), epoch = ++searchEpoch;
-  if (!query) { $("search-results").replaceChildren(); $("search-count").textContent = ""; $("search-more").hidden = true; return; }
-  $("search-results").setAttribute("aria-busy", "true");
-  try {
-    const result = await api("search", {query, path: $("scope").value === "folder" ? directory : "", limit: 20, cursor: append ? searchCursor : null});
-    if (epoch !== searchEpoch || $("search-panel").hidden) return;
-    if (!append) { $("search-results").replaceChildren(); searchCount = 0; }
-    result.items.forEach(item => $("search-results").append(entryRow(item, true)));
-    searchCount += result.items.length; searchCursor = result.next_cursor;
-    $("search-more").hidden = searchCursor === null; $("search-count").textContent = searchCount + (searchCursor !== null ? "+" : "") + "개";
-    if (!searchCount) empty($("search-results"), "검색 결과 없음");
-  } finally { if (epoch === searchEpoch) $("search-results").setAttribute("aria-busy", "false"); }
-}
-function canCreateDocument(path) { return path === "shared" || path.startsWith("shared/") || /^workspaces\/[^/]+/.test(path); }
-function workspaceAt(path) { return /^workspaces\/([^/]+)(?:\/|$)/.exec(path)?.[1] || ""; }
-function taskRow(task, selected = false) {
-  const row = actionButton("", () => openFile(task.path), "task-row" + (selected ? " task-selected" : ""));
-  row.dataset.path = task.path;
-  const title = document.createElement("span"); title.className = "task-title"; title.textContent = task.title;
-  const meta = document.createElement("span"); meta.className = "task-meta";
-  const priority = {high: "높음", normal: "보통", low: "낮음"}[task.priority];
-  meta.textContent = priority + " · " + (task.execution === "auto" ? "자동 이어가기" : "직접 지정");
-  row.append(title, meta); return row;
-}
-async function openTaskBoard(workspace, {fromPop = false} = {}) {
-  if (!(await allowLeave())) return;
-  const epoch = ++readEpoch; ++helpEpoch; ++listEpoch; ++historyEpoch;
-  taskWorkspace = workspace; directory = "workspaces/" + workspace; deletedMode = false;
-  closeSearch(false); showView("tasks-view");
-  $("tasks-workspace").textContent = workspace; $("tasks-count").textContent = "";
-  $("tasks-error").textContent = ""; $("tasks-board").replaceChildren(); $("tasks-next").replaceChildren(); $("tasks-diagnostics").replaceChildren();
-  $("tasks-view").setAttribute("aria-busy", "true");
-  if (!fromPop) address({path: directory, view: "tasks", file: null, anchor: null, topic: null, command: null, board: workspace});
-  try {
-    const board = await api("tasks", {workspace});
-    if (epoch !== readEpoch) return;
-    $("tasks-count").textContent = board.items.length + "개";
-    for (const diagnostic of board.diagnostics) {
-      const row = actionButton(diagnostic.message, () => openFile(diagnostic.path), "text-button task-diagnostic");
-      $("tasks-diagnostics").append(row);
-    }
-    const heading = document.createElement("h2"); heading.textContent = "다음 작업";
-    $("tasks-next").append(heading);
-    if (board.next.task) $("tasks-next").append(taskRow(board.next.task, true));
-    const reason = document.createElement("p"); reason.className = "task-reason"; reason.textContent = board.next.reason;
-    $("tasks-next").append(reason);
-    for (const [status, label] of Object.entries({doing: "진행 중", todo: "할 일", blocked: "막힘", review: "검토", done: "완료"})) {
-      const items = board.items.filter(task => task.status === status);
-      if (!items.length) continue;
-      const section = document.createElement("section"); section.className = "task-group"; section.dataset.status = status;
-      const title = document.createElement("h2"); title.textContent = label;
-      const count = document.createElement("span"); count.className = "count"; count.textContent = items.length;
-      title.append(count); section.append(title);
-      for (const task of items) section.append(taskRow(task));
-      $("tasks-board").append(section);
-    }
-    if (!board.items.length && !board.diagnostics.length) empty($("tasks-board"), "기록된 작업 없음");
-  } catch (error) { if (epoch === readEpoch) $("tasks-error").textContent = error.message; }
-  finally { if (epoch === readEpoch) $("tasks-view").setAttribute("aria-busy", "false"); }
-}
-function mutableFolder(path) { return path.startsWith("shared/") || /^workspaces\/[^/]+/.test(path); }
-function updateActions() {
-  $("browser-more").disabled = !directory;
-  $("tasks-open").hidden = !workspaceAt(directory);
-  $("tasks-open").disabled = deletedMode || !workspaceAt(directory);
-  $("new-document").disabled = deletedMode || !canCreateDocument(directory);
-  $("new-folder").disabled = deletedMode || !directory;
-  $("delete-folder").disabled = deletedMode || !mutableFolder(directory);
-  $("deleted-toggle").textContent = deletedMode ? "현재 문서 보기" : "삭제된 문서 보기";
-  $("file-more").disabled = !file || Boolean(file.deleted);
-}
-function closeMenus(focus = false) {
-  for (const name of ["browser", "file"]) {
-    if (focus && !$(name + "-menu").hidden) $(name + "-more").focus();
-    $(name + "-menu").hidden = true; $(name + "-more").setAttribute("aria-expanded", "false");
-  }
-}
-function toggleMenu(name) {
-  const menu = $(name + "-menu"), open = menu.hidden;
-  closeMenus(); closeThemeMenu();
-  if (!open) return;
-  updateActions(); menu.hidden = false; $(name + "-more").setAttribute("aria-expanded", "true");
-  menu.querySelector('[role="menuitem"]:not(:disabled)')?.focus();
-}
-function menuKeys(event) {
-  const name = ["browser", "file"].find(name => !$(name + "-menu").hidden);
-  if (!name) return false;
-  const items = [...$(name + "-menu").querySelectorAll('[role="menuitem"]:not(:disabled)')];
-  if (event.key === "Escape" || event.key === "Tab") {
-    closeMenus(true); if (event.key === "Escape") event.preventDefault(); return event.key === "Escape";
-  }
-  if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return false;
-  event.preventDefault();
-  const current = items.indexOf(document.activeElement);
-  const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : (current + (event.key === "ArrowDown" ? 1 : items.length - 1)) % items.length;
-  items[next]?.focus(); return true;
-}
-async function newEntry(kind) {
-  closeMenus();
-  if (!directory || deletedMode || kind === "document" && !canCreateDocument(directory)) return;
-  if (!(await allowLeave())) return;
-  newKind = kind; newParent = kind === "task" ? "workspaces/" + taskWorkspace : directory;
-  const folder = kind === "directory";
-  $("new-title").textContent = kind === "task" ? "새 작업" : folder ? "새 폴더" : "새 문서";
-  $("new-label").textContent = kind === "task" ? "작업 제목" : folder ? "폴더 이름" : "문서 이름";
-  $("new-parent").textContent = newParent;
-  $("new-path").value = kind === "task" ? "" : folder ? (directory === "workspaces" ? "새-워크스페이스" : "새 폴더") : "새 문서.md";
-  $("new-error").textContent = ""; $("new-dialog").showModal(); $("new-path").focus();
-  if (kind !== "task") $("new-path").setSelectionRange(0, $("new-path").value.length - (folder ? 0 : 3));
-}
-async function createEntry(event) {
-  event.preventDefault();
-  if (creating) return;
-  let name = $("new-path").value.trim();
-  if (!name || newKind !== "task" && (/[\/\\]/.test(name) || name.startsWith("."))) { $("new-error").textContent = newKind === "task" ? "작업 제목을 입력해 주세요." : "이름만 입력해 주세요."; return; }
-  if (newKind === "document" && !/\.(md|markdown)$/.test(name)) name += ".md";
-  const path = newParent + "/" + name;
-  creating = true; $("new-submit").disabled = true; $("new-cancel").disabled = true; $("new-form").setAttribute("aria-busy", "true");
-  try {
-    const result = await api(newKind === "task" ? "task-create" : newKind === "directory" ? "mkdir" : "write", {}, newKind === "task" ? {workspace: workspaceAt(newParent), title: name} : newKind === "directory" ? {path} : {path, content: "", create: true});
-    $("new-dialog").close(); deletedMode = false;
-    if (newKind === "directory") {
-      await navigate(result.path); $("browser-more").focus(); message("폴더를 만들었어요.");
-      if (result.warning) $("browser-error").textContent = result.warning;
-    } else {
-      directory = pathParent(result.path); breadcrumbs(); loadList().catch(report);
-      renderDocument(result); showView("file-view"); memoryAddress(result.path); startEdit();
-    }
-  } catch (error) { $("new-error").textContent = error.message; }
-  finally { creating = false; $("new-submit").disabled = false; $("new-cancel").disabled = false; $("new-form").setAttribute("aria-busy", "false"); }
-}
-async function confirmDelete(path, kind) {
-  closeMenus();
-  if (!path || kind === "directory" && !mutableFolder(path)) return;
-  if (!(await allowLeave())) return;
-  deleteTarget = {path, kind}; deleteFocus = kind === "directory" ? $("browser-more") : $("file-more");
-  $("delete-title").textContent = kind === "directory" ? "이 폴더를 삭제할까요?" : "이 문서를 삭제할까요?";
-  $("delete-path").textContent = path;
-  $("delete-description").textContent = kind === "directory" ? "폴더와 안의 모든 항목을 삭제해요. 문서는 이력에서 복원할 수 있어요." : "삭제 전 내용은 이력에 남아요.";
-  $("delete-error").textContent = ""; $("delete-dialog").showModal(); $("delete-cancel").focus();
-}
-function closeDelete() {
-  if (deleting) return;
-  $("delete-dialog").close(); deleteTarget = null; deleteFocus?.focus();
-}
-async function deleteEntry(event) {
-  event.preventDefault();
-  if (deleting || !deleteTarget) return;
-  const target = deleteTarget;
-  deleting = true; $("delete-confirm").disabled = true; $("delete-cancel").disabled = true;
-  $("delete-confirm").textContent = "삭제 중"; $("delete-form").setAttribute("aria-busy", "true"); $("delete-error").textContent = "";
-  try {
-    const result = await api("delete", {}, {path: target.path});
-    deleting = false; closeDelete(); deletedMode = false;
-    await navigate(pathParent(target.path)); $("browser-more").focus();
-    if (result.warning) $("browser-error").textContent = result.warning;
-    else message(target.kind === "directory" ? "폴더를 삭제했어요." : "문서를 삭제했어요.");
-  } catch (error) { $("delete-error").textContent = error.message; }
-  finally { deleting = false; $("delete-confirm").disabled = false; $("delete-cancel").disabled = false; $("delete-confirm").textContent = "삭제하기"; $("delete-form").setAttribute("aria-busy", "false"); }
+
+function closeMenu(focus = false) {
+  if ($("doc-menu").hidden) return;
+  $("doc-menu").hidden = true; $("doc-more").setAttribute("aria-expanded", "false");
+  if (focus) $("doc-more").focus();
 }
 function closeThemeMenu() { $("theme-menu").hidden = true; $("theme-toggle").setAttribute("aria-expanded", "false"); }
 function setTheme(value) {
@@ -676,147 +508,86 @@ function setTheme(value) {
   document.documentElement.dataset.theme = mode;
   try { localStorage.setItem("ctm-theme", mode); } catch (_) {}
   $("theme-toggle").replaceChildren(icon(mode === "system" ? "monitor" : mode === "light" ? "sun" : "moon"));
-  for (const button of document.querySelectorAll("[data-theme-choice]")) { const active = button.dataset.themeChoice === mode; button.classList.toggle("active", active); button.setAttribute("aria-pressed", String(active)); }
+  for (const node of document.querySelectorAll("[data-theme-choice]")) { const active = node.dataset.themeChoice === mode; node.classList.toggle("active", active); node.setAttribute("aria-pressed", String(active)); }
   closeThemeMenu();
 }
-async function restoreFromUrl() {
-  if (!(await allowLeave())) { history.pushState({}, "", lastUrl); return; }
-  closeSearch(false); closeThemeMenu();
-  const url = new URL(location.href), view = url.searchParams.get("view");
-  if (view === "help") return openHelp({fromPop: true});
-  if (view === "guide") return url.searchParams.get("topic") ? openGuide(url.searchParams.get("topic"), {fromPop: true}) : openHelp({fromPop: true});
-  if (view === "command") return openCommand(url.searchParams.get("command") || "ctm", {fromPop: true});
-  if (view === "tasks") { await openTaskBoard(url.searchParams.get("board") || workspaceAt(url.searchParams.get("path") || ""), {fromPop: true}); lastUrl = location.href; return; }
-  const path = url.searchParams.get("file");
-  const parent = url.searchParams.get("path") || (path ? pathParent(path) : "");
-  try { await navigate(parent, {fromPop: true}); }
-  catch (error) {
-    if (!path || error.code !== "not_found") throw error;
-    deletedMode = true; await navigate(parent, {fromPop: true});
-  }
-  taskWorkspace = url.searchParams.get("board") || "";
-  if (path) await openFile(path, url.searchParams.get("anchor"), {fromPop: true});
-  lastUrl = location.href;
+function closeSearch(restoreFocus = true) {
+  if ($("search-panel").hidden) return;
+  clearTimeout(searchTimer); $("search-panel").hidden = true; document.body.classList.remove("search-open");
+  if (restoreFocus && searchFocus?.isConnected) searchFocus.focus();
 }
-function bind(id, action) { $(id).addEventListener("click", () => Promise.resolve().then(action).catch(report)); }
-bind("up", () => navigate(pathParent(directory)));
-bind("more", () => loadList(true)); bind("new-document", () => newEntry("document")); bind("new-folder", () => newEntry("directory"));
-bind("browser-more", () => toggleMenu("browser")); bind("file-more", () => toggleMenu("file"));
-bind("tasks-open", async () => {
-  await openTaskBoard(workspaceAt(directory));
-  if (!$("tasks-view").hidden) $("tasks-back").focus();
-});
-bind("tasks-back", async () => {
-  await navigate("workspaces/" + taskWorkspace);
-  if (!$("browser-view").hidden) $("tasks-open").focus();
-});
-bind("tasks-new", () => newEntry("task"));
-bind("deleted-toggle", async () => { closeMenus(); deletedMode = !deletedMode; await loadList(); $("browser-more").focus(); });
-bind("delete-folder", () => confirmDelete(directory, "directory")); bind("delete-document", () => confirmDelete(file?.path, "file"));
-bind("delete-cancel", closeDelete);
-$("delete-form").addEventListener("submit", event => deleteEntry(event).catch(report));
-$("delete-dialog").addEventListener("cancel", event => { event.preventDefault(); if (!deleting) closeDelete(); });
-$("new-dialog").addEventListener("cancel", event => { if (creating) event.preventDefault(); });
-bind("history-tab", () => selectTab("history")); bind("history-more", () => loadHistory(true));
-bind("history-back", () => historyOverview()); bind("history-retry", () => loadHistory()); bind("history-restore", confirmRestore);
-bind("restore-cancel", closeRestore);
-$("restore-form").addEventListener("submit", event => restoreHistory(event).catch(report));
-$("restore-dialog").addEventListener("cancel", event => { event.preventDefault(); if (!restoring) closeRestore(); });
-$("history-diff-view").addEventListener("change", () => historyView(false)); $("history-source-view").addEventListener("change", () => historyView(true));
-$("history-before").addEventListener("change", () => loadHistoryDetail().catch(report));
-bind("back-file", () => taskWorkspace ? openTaskBoard(taskWorkspace) : navigate(directory, {restoreScroll: true}));
-bind("content-tab", () => selectTab("content")); bind("raw-tab", () => selectTab("raw")); bind("links-tab", () => selectTab("links"));
-bind("edit", startEdit); bind("save", save); bind("cancel-edit", async () => { if (await allowLeave()) showTab("raw"); });
-bind("search-open", openSearch); bind("search-close", () => closeSearch()); bind("search-backdrop", () => closeSearch()); bind("search-more", () => runSearch(true));
-bind("help-open", () => openHelp()); bind("help-back", leaveHelp); bind("guide-back", () => openHelp({replace: true}));
-bind("ignore-open", openIgnore); bind("ignore-cancel", closeIgnore);
-$("ignore-dialog").addEventListener("cancel", event => { event.preventDefault(); closeIgnore(); });
-$("ignore-form").addEventListener("submit", event => saveIgnore(event).catch(report));
-$("ignore-scope").addEventListener("change", () => {
-  const scope = $("ignore-scope");
-  if ($("ignore-text").value !== ignoreOriginal) {
-    scope.value = ignoreWorkspace;
-    $("ignore-error").textContent = "범위를 바꾸려면 편집한 규칙을 저장하거나 닫아 주세요.";
-    return;
+function openSearch() {
+  searchFocus = document.activeElement; $("search-panel").hidden = false; document.body.classList.add("search-open");
+  $("query").value = ""; $("search-results").replaceChildren(); $("search-count").textContent = ""; $("query").focus();
+}
+async function runSearch() {
+  const query = $("query").value.trim();
+  if (!query) { $("search-results").replaceChildren(); $("search-count").textContent = ""; return; }
+  const result = await api("search", {q: query});
+  if ($("query").value.trim() !== query || $("search-panel").hidden) return;
+  $("search-results").replaceChildren(); $("search-count").textContent = result.items.length + "개";
+  for (const hit of result.items) {
+    $("search-results").append(row(hit.title, {sub: spaceLabel(hit.space || "shared") + " · " + LAYERS[hit.layer], excerpt: hit.snippet === hit.title ? "" : hit.snippet,
+      onClick: () => go({view: "doc", path: hit.path})}));
   }
-  loadIgnore(scope.value).catch(report);
+  if (!result.items.length) empty($("search-results"), "찾은 문서가 없어요.");
+}
+
+button("review-open", () => go({view: "review"})); button("review-banner", () => go({view: "review"}));
+button("skills-open", () => go({view: "skills"})); button("help-open", () => go({view: "help"}));
+button("space-back", () => go({})); button("doc-back", () => go(doc ? docHome(doc.path) : docHome(params().path || "shared/notes/x")));
+button("change-back", () => go({view: "review"})); button("help-back", () => go(params().command ? {view: "help"} : {}));
+for (const node of $("space-tabs").children) node.addEventListener("click", () => go({view: "space", id: params().id, tab: node.dataset.tab}, true).catch(report));
+button("doc-tab-content", async () => { if (await leaveEdit()) showDocTab(false); });
+button("doc-tab-source", () => showDocTab(true));
+button("doc-edit", () => { if (!doc) return; editing = true; $("doc-editor").value = doc.source; showDocTab(true); $("doc-editor").focus(); });
+button("doc-cancel", async () => { if (await leaveEdit()) showDocTab(true); });
+button("doc-save", saveDoc); button("doc-delete", deleteDoc);
+button("doc-review", () => go({view: "change", path: doc.path}));
+button("doc-more", () => { const open = $("doc-menu").hidden; closeMenu(); closeThemeMenu(); if (open) { $("doc-menu").hidden = false; $("doc-more").setAttribute("aria-expanded", "true"); $("doc-delete").focus(); } });
+button("change-approve", () => decide(true)); button("change-reject", () => decide(false)); button("approve-all", approveAll);
+button("skill-add", () => { $("add-url").value = ""; $("add-error").textContent = ""; $("add-dialog").showModal(); $("add-url").focus(); });
+button("add-cancel", () => { if (!$("add-submit").disabled) { $("add-dialog").close(); $("skill-add").focus(); } });
+$("add-dialog").addEventListener("cancel", event => { if ($("add-submit").disabled) event.preventDefault(); });
+$("add-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const url = $("add-url").value.trim();
+  if (!url) { $("add-error").textContent = "저장소 주소를 입력해 주세요."; return; }
+  busy($("add-submit"), true); $("add-error").textContent = "";
+  try {
+    const source = await api("skill-add", {}, {url});
+    $("add-dialog").close(); message(source.name + " 묶음을 받았어요. 쓸 스킬을 켜 주세요.");
+    await render();
+  } catch (error) { $("add-error").textContent = error.message; }
+  finally { busy($("add-submit"), false); }
 });
-bind("new-cancel", () => { if (!creating) { $("new-dialog").close(); $(newKind === "task" ? "tasks-new" : "browser-more").focus(); } });
-bind("refresh", async () => {
-  if (!(await allowLeave())) return;
-  if (!$("guide-view").hidden || !$("help-view").hidden) return restoreFromUrl();
-  await api("refresh", {}, {});
-  if (!$("tasks-view").hidden) return openTaskBoard(taskWorkspace, {fromPop: true});
-  if (!$("file-view").hidden && file) {
-    const previousTab = tab;
-    await openFile(file.path, null, {fromPop: true});
-    if (previousTab === "history" && !file.deleted) await selectTab("history");
-  }
-  else await loadList();
-});
-bind("theme-toggle", () => { $("theme-menu").hidden = !$("theme-menu").hidden; $("theme-toggle").setAttribute("aria-expanded", String(!$("theme-menu").hidden)); });
-for (const button of document.querySelectorAll("[data-theme-choice]")) button.addEventListener("click", () => setTheme(button.dataset.themeChoice));
-$("home").addEventListener("click", event => { if (event.ctrlKey || event.metaKey) return; event.preventDefault(); navigate("").catch(report); });
-$("new-form").addEventListener("submit", createEntry);
-$("editor").addEventListener("input", () => { $("draft-state").textContent = dirty() ? "수정 중" : ""; });
+button("search-open", openSearch); button("search-close", () => closeSearch()); button("search-backdrop", () => closeSearch());
 $("search-form").addEventListener("submit", event => { event.preventDefault(); clearTimeout(searchTimer); runSearch().catch(report); });
 $("query").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => runSearch().catch(report), 220); });
-$("scope").addEventListener("change", () => runSearch().catch(report));
-$("content").addEventListener("click", event => {
-  const link = event.target.closest("a[href]");
-  if (!link || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-  const url = new URL(link.href, location.href);
-  if (url.origin !== location.origin || url.pathname !== "/") return;
-  if (url.searchParams.has("file")) { event.preventDefault(); openFile(url.searchParams.get("file"), url.searchParams.get("anchor")).catch(report); }
-  else if (url.searchParams.has("target")) {
-    event.preventDefault();
-    api("resolve", {path: url.searchParams.get("target"), from: url.searchParams.get("from")}).then(result => {
-      if (result.status !== "resolved") throw new Error(result.status === "ambiguous" ? "이름 중복" : "문서 없음");
-      return openFile(result.path, result.anchor);
-    }).catch(report);
-  }
+button("theme-toggle", () => { $("theme-menu").hidden = !$("theme-menu").hidden; $("theme-toggle").setAttribute("aria-expanded", String(!$("theme-menu").hidden)); });
+for (const node of document.querySelectorAll("[data-theme-choice]")) node.addEventListener("click", () => setTheme(node.dataset.themeChoice));
+$("home").addEventListener("click", event => { if (event.ctrlKey || event.metaKey) return; event.preventDefault(); go({}).catch(report); });
+document.addEventListener("pointerdown", event => {
+  if (!event.target.closest(".actions-menu")) closeMenu();
+  if (!$("theme-menu").hidden && !$("theme-menu").contains(event.target) && !$("theme-toggle").contains(event.target)) closeThemeMenu();
 });
-document.addEventListener("pointerdown", event => { if (!event.target.closest(".actions-menu")) closeMenus(); if (!$("theme-menu").hidden && !$("theme-menu").contains(event.target) && !$("theme-toggle").contains(event.target)) closeThemeMenu(); });
 document.addEventListener("keydown", event => {
-  const key = event.key, input = ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName);
-  if ((event.ctrlKey || event.metaKey) && key.toLowerCase() === "s" && editing) { event.preventDefault(); save().catch(report); return; }
-  if ($("new-dialog").open || $("discard-dialog").open || $("restore-dialog").open || $("delete-dialog").open || $("ignore-dialog").open) return;
-  if (menuKeys(event)) return;
+  const key = event.key, typing = ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName);
+  if ((event.ctrlKey || event.metaKey) && key.toLowerCase() === "s" && editing) { event.preventDefault(); saveDoc().catch(report); return; }
+  if ($("confirm-dialog").open || $("add-dialog").open) return;
   if ((event.ctrlKey || event.metaKey) && key.toLowerCase() === "k") { event.preventDefault(); openSearch(); return; }
   if (key === "Escape") {
     if (!$("search-panel").hidden) { closeSearch(); event.preventDefault(); }
+    else if (!$("doc-menu").hidden) { closeMenu(true); event.preventDefault(); }
     else if (!$("theme-menu").hidden) { closeThemeMenu(); $("theme-toggle").focus(); }
     return;
   }
-  if (!$("search-panel").hidden) {
-    if (key === "Tab") {
-      const items = [...$("search-panel").querySelectorAll("button, input, select")].filter(node => !node.closest("[hidden]"));
-      const first = items[0], last = items[items.length - 1];
-      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
-      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
-    }
-    return;
-  }
-  if (!input && key === "/") { event.preventDefault(); openSearch(); return; }
-  if (!input && key === "Backspace") {
-    event.preventDefault();
-    if (!$("guide-view").hidden) $("guide-back").click();
-    else if (!$("help-view").hidden) $("help-back").click();
-    else if (!$("file-view").hidden) $("back-file").click();
-    else if (directory) $("up").click();
-  }
-  if (document.activeElement?.closest("#file-tabs") && ["ArrowLeft", "ArrowRight"].includes(key)) {
-    event.preventDefault(); const names = ["content", "raw", "history", "links"].filter(name => !$(name + "-tab").disabled), index = names.indexOf(tab);
-    const next = names[(index + (key === "ArrowRight" ? 1 : names.length - 1)) % names.length];
-    $(next + "-tab").click(); $(next + "-tab").focus();
-  }
-  if (!input && !$("browser-view").hidden && ["ArrowDown", "ArrowUp"].includes(key)) {
-    const items = [...$("entries").querySelectorAll(".file-row")]; if (!items.length) return;
-    const index = items.indexOf(document.activeElement), next = index < 0 ? 0 : Math.max(0, Math.min(items.length - 1, index + (key === "ArrowDown" ? 1 : -1)));
-    event.preventDefault(); items[next].focus();
-  }
+  if (!typing && key === "/" && $("search-panel").hidden) { event.preventDefault(); openSearch(); }
 });
-window.addEventListener("beforeunload", event => { if (dirty()) { event.preventDefault(); event.returnValue = ""; } });
-window.addEventListener("popstate", () => restoreFromUrl().catch(report));
-setTheme(document.documentElement.dataset.theme || "system");
-restoreFromUrl().catch(report);
+addEventListener("popstate", async () => {
+  if (!(await leaveEdit())) { history.pushState({}, "", lastUrl); return; }
+  lastUrl = location.href; render().catch(report);
+});
+addEventListener("beforeunload", event => { if (dirty()) event.preventDefault(); });
+try { setTheme(localStorage.getItem("ctm-theme") || "system"); } catch (_) { setTheme("system"); }
+render().catch(report);

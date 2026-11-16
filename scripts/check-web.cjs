@@ -1,121 +1,280 @@
-// Run against the isolated fixture server described in docs/development.md.
+// Browser check of the viewer against an isolated home.
+//   go build -o ctm ./cmd/ctm
+//   NODE_PATH="$HOME/.local/lib/node_modules" CTM_BIN=./ctm node scripts/check-web.cjs
+// Set CTM_CHROMIUM to use an existing Chromium, and CTM_SHOTS to keep screenshots.
 const {chromium} = require("playwright");
+const {execFileSync, spawn} = require("node:child_process");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const assert = require("node:assert/strict");
-const base = process.env.CTM_WEB_URL || "http://127.0.0.1:17420";
-const root = path.resolve(process.env.CTM_WEB_FIXTURE || ".test-home/web-check");
+
+const bin = path.resolve(process.env.CTM_BIN || "./ctm");
+const root = fs.mkdtempSync(path.join(os.tmpdir(), "ctm-web-check-"));
+const home = path.join(root, "home"), agents = path.join(root, "agents"), claude = path.join(root, "claude");
+const env = {...process.env, CTM_HOME: home, CTM_SCOPE: "demo", CTM_SKILL_TARGETS: agents + path.delimiter + claude};
+const ctm = (...args) => execFileSync(bin, args, {env, encoding: "utf8"}).trim();
+const git = (dir, ...args) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...args], {encoding: "utf8"});
+const file = rel => path.join(home, rel);
+const note = (description, body) => `---\ndescription: ${description}\nsource: 테스트\nverified: 2026-11-15\n---\n${body}\n`;
+const skill = (name, description) => `---\nname: ${name}\ndescription: ${description}\n---\n\n본문\n`;
+const shots = process.env.CTM_SHOTS;
+
+function seed() {
+  ctm("start");
+  const first = ctm("memo", "--source", "사용자 발언", "staging DB는 매일 03:00에 초기화된다.");
+  const second = ctm("memo", "--source", "docs/deploy.md", "배포는 태그로 시작한다.");
+  ctm("memo", "--scope", "shared", "--source", "회의", "모든 저장소는 main에서 배포한다.");
+  ctm("task", "add", "검색 결과 정렬 수정", "--goal", "동점 순서가 일정해야 한다", "--next", "정렬 함수를 확인한다");
+  ctm("task", "add", "아주 긴 제목의 작업으로 좁은 화면에서도 줄바꿈이 되는지 확인하기 위한 작업 문서", "--status", "doing", "--owner", "claude");
+  fs.writeFileSync(file("workspaces/demo/notes/배포.md"), note("배포 절차의 예외. 배포가 시작되지 않을 때 읽는다.", "# 배포\n\n태그를 달면 배포가 시작된다."));
+  fs.writeFileSync(file("shared/notes/규칙.md"), note("저장소 공통 규칙", "main에서 배포한다."));
+  // A person approves the starting notes; the test has no terminal, so it commits directly.
+  git(home, "add", "-A"); git(home, "commit", "-q", "-m", "seed");
+  ctm("tidy", "start");
+  fs.writeFileSync(file("workspaces/demo/notes/staging-데이터베이스-초기화-시각과-주의할-점.md"), note("staging DB 초기화 시각. staging 데이터가 사라졌을 때 읽는다.", "staging DB는 매일 03:00에 초기화된다."));
+  ctm("tidy", "resolve", first, "--as", "promoted", "--note", "notes/staging-데이터베이스-초기화-시각과-주의할-점.md");
+  ctm("tidy", "resolve", second, "--as", "dropped", "--reason", "docs/deploy.md에 이미 있음");
+  fs.writeFileSync(file("workspaces/demo/notes/배포.md"), note("배포 절차의 예외. 배포가 시작되지 않을 때 읽는다.", "# 배포\n\n태그를 달면 배포가 시작된다. websentinel"));
+  ctm("tidy", "finish");
+  const origin = path.join(root, "origin");
+  fs.mkdirSync(path.join(origin, "skills/tdd"), {recursive: true});
+  fs.writeFileSync(path.join(origin, "skills/tdd/SKILL.md"), skill("tdd", "테스트를 먼저 작성한다. 기능을 구현하거나 버그를 고칠 때 사용한다."));
+  git(origin, "init", "-q", "-b", "main"); git(origin, "add", "-A"); git(origin, "commit", "-q", "-m", "first");
+  fs.mkdirSync(path.join(agents, "tdd"), {recursive: true});
+  fs.writeFileSync(path.join(agents, "tdd/SKILL.md"), "예전에 복사해 둔 스킬\n");
+  return {origin, first};
+}
+
 (async () => {
-  const browser = await chromium.launch({headless:true,executablePath:process.env.CTM_CHROMIUM || undefined});
-  const page = await browser.newPage({viewport:{width:1280,height:900}});
+  const {origin, first} = seed();
+  const port = 17000 + Math.floor(Math.random() * 2000), base = "http://127.0.0.1:" + port;
+  const server = spawn(bin, ["web", "--port", String(port)], {env, stdio: ["ignore", "pipe", "inherit"]});
+  await new Promise((resolve, reject) => { server.stdout.once("data", resolve); server.once("exit", () => reject(new Error("server stopped"))); });
+  const browser = await chromium.launch({headless: true, executablePath: process.env.CTM_CHROMIUM || undefined});
+  const page = await browser.newPage({viewport: {width: 1280, height: 900}});
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
-  const document = "workspaces/context-manager/개요.md";
-  const location = file => base + "/?" + new URLSearchParams({file});
+  const fits = async label => assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, label + " overflows");
+  const shot = async name => { if (shots) { fs.mkdirSync(shots, {recursive: true}); await page.screenshot({path: path.join(shots, name + ".png")}); } };
+  const toast = text => page.locator("#status").getByText(text, {exact: true}).waitFor();
+  const button = name => page.getByRole("button", {name, exact: true});
   try {
+    // Overview: the pending review is the first thing a person sees.
     await page.goto(base);
-    await page.locator("#entries .file-row").first().waitFor();
-    assert.equal(await page.locator("#entries .file-row").count(),2);
-    assert.equal(await page.getByRole("button",{name:/복사/}).count(),0);
-    await page.locator("#entries").getByRole("button",{name:"워크스페이스",exact:true}).click();
-    await page.locator("#entries").getByRole("button",{name:"context-manager",exact:true}).click();
-    await page.locator("#entries").getByRole("button",{name:/개요.md/}).click();
-    await page.locator("#content").getByRole("link",{name:"검토 기준",exact:true}).click();
-    await page.waitForFunction(() => document.getElementById("file-path").textContent === "shared/팀 규칙.md");
-    assert.equal(await page.locator("#content #검토").count(),1);
-    await page.goto(location(document));
-    await page.locator("#content .markdown").waitFor();
-    await page.getByRole("tab",{name:"이력",exact:true}).click();
-    await page.locator("#history-list .history-row").first().waitFor();
-    await page.locator("#history-list .history-row").first().click();
-    await page.locator("#history-diff .diff-added").first().waitFor();
-    await page.getByRole("radio",{name:"기록 원문",exact:true}).check();
-    assert.match(await page.locator("#history-source").innerText(),/websearchsentinel/);
-    const historyOptions = await page.locator("#history-before option").count();
-    if (historyOptions > 1) {
-      await page.getByRole("radio",{name:"변경 내용",exact:true}).check();
-      await page.locator("#history-compare summary").click();
-      await page.locator("#history-before").selectOption({index:1});
-      await page.waitForFunction(() => document.getElementById("history-detail").getAttribute("aria-busy") === "false");
-    }
-    await page.getByRole("radio",{name:"변경 내용",exact:true}).check();
-    await page.setViewportSize({width:390,height:844});
-    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
-    await page.setViewportSize({width:1280,height:900});
-    await page.getByRole("tab",{name:"연결",exact:true}).click();
-    assert.equal(await page.locator("#links-list .system-row").count(),2);
-    await page.getByRole("tab",{name:"원문",exact:true}).click();
-    assert.equal(await page.locator("#editor").isVisible(),false);
-    await page.getByRole("button",{name:"편집",exact:true}).click();
-    const file = path.join(root,"data",document);
-    const original = fs.readFileSync(file,"utf8");
-    const changed = original + "\n브라우저 저장 검증. editsentinel\n";
-    await page.locator("#editor").fill(changed);
-    assert.equal(fs.readFileSync(file,"utf8"),original);
-    await Promise.all([page.waitForResponse(r=>r.url().includes("/api/viewer/write")&&r.request().method()==="POST"),page.getByRole("button",{name:"저장",exact:true}).click()]);
-    await page.getByRole("button",{name:"편집",exact:true}).waitFor();
-    assert.equal(fs.readFileSync(file,"utf8"),changed);
-    assert.equal(await page.locator("#editor").isVisible(),false);
-    await page.getByRole("tab",{name:"이력",exact:true}).click();
-    await page.getByText("아직 기록되지 않은 변경이 있어요.",{exact:false}).waitFor();
-    await page.getByRole("tab",{name:"원문",exact:true}).click();
-    await page.getByRole("button",{name:"편집",exact:true}).click();
-    await page.locator("#editor").fill("discarded");
-    await page.getByRole("button",{name:"취소",exact:true}).click();
-    await page.getByRole("button",{name:"계속 편집",exact:true}).click();
-    assert.equal(await page.locator("#editor").inputValue(),"discarded");
-    await page.getByRole("button",{name:"취소",exact:true}).click();
-    await page.getByRole("button",{name:"변경 취소",exact:true}).click();
-    assert.equal(fs.readFileSync(file,"utf8"),changed);
-    await page.keyboard.press("Control+k");
-    await page.locator("#scope").selectOption("all");
-    await page.locator("#query").fill("websearchsentinel");
-    await page.locator("#search-results .file-row").first().waitFor();
-    assert.match(await page.locator("#search-results").innerText(),/개요.md/);
+    await page.locator("#spaces .file-row").first().waitFor();
+    assert.equal(await page.locator("#spaces .file-row").count(), 2);
+    assert.match(await page.locator("#review-banner").innerText(), /검토를 기다리는 변경 4건/);
+    assert.equal(await page.locator("#review-badge").innerText(), "4");
+    assert.match(await page.locator("#spaces").innerText(), /작업 2 · 노트 1 · 메모 2/);
+    await shot("overview");
+
+    // Workspace lists show approved state only.
+    await page.locator("#spaces").getByRole("button", {name: /demo/}).click();
+    await page.locator("#space-list .file-row").first().waitFor();
+    assert.equal(await page.getByRole("tab", {name: "작업", exact: true}).getAttribute("aria-selected"), "true");
+    assert.match(await page.locator("#space-list").innerText(), /진행 중 · 보통 · @claude/);
+    assert.match(await page.locator("#space-state").innerText(), /정리 결과가 검토를 기다리고/);
+    await page.getByRole("tab", {name: "노트", exact: true}).click();
+    await page.locator("#space-list").getByText("변경 대기", {exact: true}).waitFor();
+    assert.equal(await page.locator("#space-list .file-row").count(), 1);
+    await page.getByRole("tab", {name: "메모", exact: true}).click();
+    await page.locator("#space-list").getByText("근거: 사용자 발언", {exact: false}).waitFor();
+    assert.equal(await page.locator("#space-list .file-row").count(), 2);
+    await page.getByRole("tab", {name: "노트", exact: true}).click();
+    await page.locator("#space-list .file-row").first().click();
+    await page.locator("#doc-content .markdown").waitFor();
+    assert.equal(await page.locator("#doc-pending").isVisible(), true);
+    assert.doesNotMatch(await page.locator("#doc-content").innerText(), /websentinel/);
+    assert.match(await page.locator("#doc-content .meta").innerText(), /언제 필요한지/);
+    await button("원문").click().catch(() => page.getByRole("tab", {name: "원문", exact: true}).click());
+    assert.equal(await page.locator("#doc-actions").isVisible(), false);
+    await shot("doc-pending");
+
+    // Review: read the change, then decide.
+    await button("변경 보기").click();
+    await page.locator("#change-diff .diff-added").first().waitFor();
+    assert.match(await page.locator("#change-diff").innerText(), /websentinel/);
+    assert.equal(await page.evaluate(() => document.activeElement.id), "change-title");
+    await shot("change");
+    await button("되돌리기").click();
+    await page.locator("#confirm-dialog[open]").waitFor();
+    assert.equal(await page.evaluate(() => document.activeElement.id), "confirm-cancel");
     await page.keyboard.press("Escape");
-    await page.getByRole("button",{name:"도움말",exact:true}).click();
-    await page.locator("#command-list .system-row").first().waitFor();
-    const helpLabels = await page.locator("#command-list .system-row").allTextContents();
-    assert.ok(helpLabels.every(label=>label.endsWith(" -h")));
-    assert.ok(helpLabels.every(label=>!label.includes("ctm help")&&!label.includes("ctm meta")));
-    await page.locator("#guide-list").getByRole("button",{name:"워크스페이스 설정",exact:true}).click();
-    await page.locator("#guide-content").getByText("워크스페이스 내용은 구분선 아래에 추가한다.",{exact:false}).waitFor();
-    await page.getByRole("button",{name:"도움말 목록",exact:true}).click();
-    await page.locator("#command-list").getByRole("button",{name:"ctm web -h",exact:true}).click();
-    await page.waitForFunction(() => document.getElementById("guide-content").textContent.includes("7420"));
-    assert.match(await page.locator("#guide-content").innerText(),/127.0.0.1/);
-    await page.goto(base + "/?path=workspaces%2Fcontext-manager");
-    await page.locator("#browser-more").click();
-    await page.getByRole("menuitem",{name:"새 문서",exact:true}).click();
-    const name = "workspaces/context-manager/웹 생성-" + Date.now() + ".md";
-    await page.locator("#new-path").fill(path.basename(name));
-    await page.getByRole("button",{name:"만들기",exact:true}).click();
-    await page.locator("#editor").waitFor({state:"visible"});
-    assert.equal(fs.readFileSync(path.join(root,"data",name),"utf8"),"");
-    await page.locator("#editor").fill("# 웹 생성\n새 문서 작성.\n");
-    assert.equal(fs.readFileSync(path.join(root,"data",name),"utf8"),"");
-    await Promise.all([page.waitForResponse(r=>r.url().includes("/api/viewer/write")&&r.request().method()==="POST"),page.getByRole("button",{name:"저장",exact:true}).click()]);
-    await page.getByRole("button",{name:"편집",exact:true}).waitFor();
-    assert.equal(fs.readFileSync(path.join(root,"data",name),"utf8"),"# 웹 생성\n새 문서 작성.\n");
-    await page.goto(location("shared/팀 규칙.md"));
-    await page.locator("#content .markdown").waitFor();
-    await page.screenshot({path:path.join(root,"desktop.jpg"),type:"jpeg",quality:75});
-    await page.getByRole("button",{name:"테마",exact:true}).click();
-    await page.getByRole("button",{name:"다크 테마",exact:true}).click();
+    assert.match(fs.readFileSync(file("workspaces/demo/notes/배포.md"), "utf8"), /websentinel/);
+    assert.equal(await page.evaluate(() => document.activeElement.id), "change-reject");
+    await button("되돌리기").click();
+    await page.locator("#confirm-dialog").getByRole("button", {name: "되돌리기", exact: true}).click();
+    await toast("되돌렸어요.");
+    assert.doesNotMatch(fs.readFileSync(file("workspaces/demo/notes/배포.md"), "utf8"), /websentinel/);
+    await page.locator("#review-list .file-row").first().waitFor();
+    assert.equal(await page.locator("#review-list .file-row").count(), 3);
+    assert.match(await page.locator("#review-tidy").innerText(), /메모 1개를 노트로 올리고 1개를 버렸어요/);
+    assert.match(await page.locator("#review-list").innerText(), /버림: docs\/deploy.md에 이미 있음/);
+    await shot("review");
+    await page.locator("#review-list").getByRole("button", {name: /노트 · 추가/}).click();
+    await page.locator("#change-diff .diff-added").first().waitFor();
+    await button("승인").click();
+    await toast("승인했어요.");
+    await page.locator("#review-list .file-row").first().waitFor();
+    assert.equal(await page.locator("#review-list .file-row").count(), 2);
+    // A review made from the command line shows up here with its reason.
+    assert.match(ctm("review", "approve", first, "--reason", "노트 내용과 대조해 확인"), /승인 1건/);
     await page.reload();
-    await page.locator("#content .markdown").waitFor();
-    assert.equal(await page.locator("html").getAttribute("data-theme"),"dark");
-    await page.screenshot({path:path.join(root,"dark.jpg"),type:"jpeg",quality:75});
-    await page.setViewportSize({width:390,height:844});
-    await page.goto(base);
-    await page.locator("#entries .file-row").first().waitFor();
-    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
-    await page.getByRole("button",{name:"검색",exact:true}).click();
-    assert.equal(await page.locator("#search-panel").isVisible(),true);
-    assert.equal(await page.evaluate(()=>Math.round(document.querySelector(".search-sheet").getBoundingClientRect().height)),844);
+    await page.locator("#history-list").getByText("이유: 노트 내용과 대조해 확인", {exact: true}).waitFor();
+    assert.equal(await page.locator("#review-list .file-row").count(), 1);
+    assert.equal(await page.locator("#history-list .file-row").count(), 3);
+    assert.match(await page.locator("#history-list .file-row").first().innerText(), /메모 1개\n승인 · \d{4}-\d\d-\d\d \d\d:\d\d/);
+    assert.match(await page.locator("#history-list .file-row").last().innerText(), /배포\n되돌림/);
+    await shot("review-history");
+    await button("모두 승인").click();
+    await page.locator("#confirm-dialog").getByRole("button", {name: "모두 승인", exact: true}).click();
+    await page.getByText("검토를 기다리는 변경이 없어요.", {exact: true}).waitFor();
+    assert.equal(await page.locator("#review-badge").isVisible(), false);
+    assert.equal(git(home, "status", "--porcelain").trim(), "");
+    assert.equal(fs.readdirSync(file("workspaces/demo/memos")).length, 0);
+
+    // Look at a past decision and overturn it.
+    await page.locator("#history-list").getByRole("button", {name: /노트 내용과 대조해 확인/}).click();
+    await page.locator("#change-diff .diff-removed").first().waitFor();
+    assert.match(await page.locator("#change-diff").innerText(), /03:00에 초기화된다/);
+    assert.match(await page.locator("#change-decision").innerText(), /이유: 노트 내용과 대조해 확인/);
+    assert.equal(await button("승인").isVisible(), false);
+    await shot("decision");
+    await button("이 변경 되돌리기").click();
+    await page.locator("#confirm-dialog[open]").getByText("승인된 변경을 되돌릴까요?", {exact: true}).waitFor();
     await page.keyboard.press("Escape");
-    await page.screenshot({path:path.join(root,"mobile.jpg"),type:"jpeg",quality:75});
-    assert.deepEqual(errors,[]);
-    console.log("Browser checks passed: navigation, indexed links, file history/source/diff, pending edits, search, editing/save/cancel, creation, all help, theme, mobile.");
-  } finally {await browser.close();}
-})().catch(error=>{console.error(error);process.exitCode=1;});
+    assert.equal(fs.readdirSync(file("workspaces/demo/memos")).length, 0);
+    await button("이 변경 되돌리기").click();
+    await page.locator("#confirm-dialog").getByRole("button", {name: "되돌리기", exact: true}).click();
+    await toast("변경을 되돌렸어요.");
+    assert.equal(fs.readdirSync(file("workspaces/demo/memos")).length, 1);
+    await page.locator("#history-list .file-row").first().waitFor();
+    assert.match(await page.locator("#history-list .file-row").first().innerText(), /번복 · /);
+    await page.locator("#history-list").getByRole("button", {name: /번복됨/}).click();
+    await page.locator("#change-decision").getByText("이미 번복한 결정이에요.", {exact: false}).waitFor();
+    assert.equal(await button("이 변경 되돌리기").isVisible(), false);
+    await button("검토 목록").click();
+    await page.locator("#history-list").getByRole("button", {name: /배포 되돌림/}).click();
+    await page.locator("#change-diff .diff-removed").first().waitFor();
+    await button("이 변경 반영하기").click();
+    await page.locator("#confirm-dialog").getByRole("button", {name: "반영하기", exact: true}).click();
+    await toast("변경을 반영했어요.");
+    assert.match(fs.readFileSync(file("workspaces/demo/notes/배포.md"), "utf8"), /websentinel/);
+    assert.equal(git(home, "status", "--porcelain").trim(), "");
+
+    // A person's own edit is saved as approved; leaving a draft asks first.
+    await page.goto(base + "/?" + new URLSearchParams({view: "doc", path: "workspaces/demo/notes/배포.md"}));
+    await page.locator("#doc-content .markdown").waitFor();
+    await page.getByRole("tab", {name: "원문", exact: true}).click();
+    await button("편집").click();
+    await page.locator("#doc-editor").fill("버릴 내용");
+    await button("목록").click();
+    await page.locator("#confirm-dialog").getByRole("button", {name: "계속 편집", exact: true}).click();
+    assert.equal(await page.locator("#doc-editor").inputValue(), "버릴 내용");
+    const edited = note("배포 절차의 예외", "# 배포\n\n웹에서 고친 내용 editsentinel");
+    await page.locator("#doc-editor").fill(edited);
+    await button("저장").click();
+    await toast("저장했어요.");
+    assert.equal(fs.readFileSync(file("workspaces/demo/notes/배포.md"), "utf8"), edited);
+    assert.equal(git(home, "status", "--porcelain").trim(), "");
+    await page.locator("#doc-content").getByText("editsentinel", {exact: false}).waitFor();
+
+    // Search, then delete from the document menu.
+    await page.keyboard.press("Control+k");
+    await page.locator("#query").fill("editsentinel");
+    await page.locator("#search-results .file-row").first().waitFor();
+    await page.keyboard.press("Escape");
+    assert.equal(await page.locator("#search-panel").isVisible(), false);
+    await page.goto(base + "/?" + new URLSearchParams({view: "doc", path: "shared/notes/규칙.md"}));
+    await page.locator("#doc-content .markdown").waitFor();
+    await button("더보기").click();
+    await page.getByRole("menuitem", {name: "문서 삭제", exact: true}).click();
+    await page.locator("#confirm-dialog").getByRole("button", {name: "삭제하기", exact: true}).click();
+    await toast("삭제했어요.");
+    assert.equal(fs.existsSync(file("shared/notes/규칙.md")), false);
+    await page.getByText("승인된 노트가 없어요.", {exact: true}).waitFor();
+
+    // Skills: receive a source, enable with a name conflict, update, remove.
+    await button("스킬").click();
+    await page.getByText("직접 만든 스킬이 없어요.", {exact: true}).waitFor();
+    assert.equal(await page.locator("#skills-list .skill-row").count(), 0);
+    await button("묶음 받기").click();
+    await page.locator("#add-url").fill(path.join(root, "none"));
+    await button("받기").click();
+    await page.locator("#add-error").getByText("저장소를 받지 못했습니다", {exact: false}).waitFor();
+    await page.locator("#add-url").fill(origin);
+    await button("받기").click();
+    await page.getByRole("switch", {name: "tdd", exact: true}).waitFor();
+    assert.equal(await page.getByRole("switch", {name: "tdd", exact: true}).getAttribute("aria-checked"), "false");
+    await page.getByRole("switch", {name: "tdd", exact: true}).click();
+    await page.locator("#confirm-dialog").getByText("같은 이름의 스킬 폴더가 이미 있어요", {exact: true}).waitFor();
+    await button("취소").click();
+    assert.equal(fs.lstatSync(path.join(agents, "tdd")).isSymbolicLink(), false);
+    await page.getByRole("switch", {name: "tdd", exact: true}).click();
+    await button("옮기고 켜기").click();
+    await toast("켰어요. 새 세션부터 에이전트가 사용해요.");
+    assert.equal(fs.lstatSync(path.join(agents, "tdd")).isSymbolicLink(), true);
+    assert.equal(fs.lstatSync(path.join(claude, "tdd")).isSymbolicLink(), true);
+    await shot("skills");
+    fs.writeFileSync(path.join(origin, "skills/tdd/SKILL.md"), skill("tdd", "새 설명 skillsentinel"));
+    git(origin, "add", "-A"); git(origin, "commit", "-q", "-m", "설명 변경");
+    await button("새 버전 확인").click();
+    await page.locator("#skills-list").getByText("새 버전이 있어요.", {exact: false}).waitFor();
+    await page.locator("#skills-list").getByRole("button", {name: "변경 보기", exact: true}).click();
+    await page.locator("#change-diff .diff-added").first().waitFor();
+    assert.match(await page.locator("#change-diff").innerText(), /skillsentinel/);
+    await button("새 버전 반영").click();
+    await toast("새 버전을 반영했어요.");
+    await button("스킬").click();
+    await page.locator("#skills-list").getByText("새 설명 skillsentinel", {exact: true}).waitFor();
+    await page.getByRole("switch", {name: "tdd", exact: true}).click();
+    await toast("껐어요.");
+    assert.equal(fs.existsSync(path.join(claude, "tdd")), false);
+    await button("origin 지우기").click();
+    await page.locator("#confirm-dialog").getByRole("button", {name: "지우기", exact: true}).click();
+    await toast("지웠어요.");
+    assert.equal(fs.existsSync(file("skills/vendor/origin")), false);
+
+    // Help lists every command.
+    await button("도움말").click();
+    await page.locator("#help-list .system-row").first().waitFor();
+    await page.locator("#help-list").getByRole("button", {name: "ctm tidy finish -h", exact: true}).click();
+    await page.locator("#help-text").getByText("정리 결과를 검사하고 검토에 넘기기", {exact: false}).waitFor();
+    await button("도움말 닫기").click();
+    await page.locator("#help-list").getByRole("button", {name: "설정 안내", exact: true}).click();
+    await page.locator("#help-text").getByText("ctm start --scope <WORKSPACE_ID>", {exact: false}).first().waitFor();
+
+    // Dark theme persists; narrow screens do not scroll sideways.
+    await page.goto(base);
+    await button("테마").click();
+    await button("다크 테마").click();
+    await page.reload();
+    await page.locator("#spaces .file-row").first().waitFor();
+    assert.equal(await page.locator("html").getAttribute("data-theme"), "dark");
+    fs.writeFileSync(file("workspaces/demo/notes/아주-긴-이름의-노트-파일로-좁은-화면에서-줄바꿈을-확인한다.md"), note("좁은 화면 확인용 노트. 설명이 길어도 화면 밖으로 나가지 않아야 한다.", "본문 ".repeat(40)));
+    const decision = JSON.parse(ctm("review", "log", "--json"))[0].id;
+    for (const width of [390, 320]) {
+      await page.setViewportSize({width, height: 780});
+      for (const query of [{}, {view: "space", id: "demo", tab: "tasks"}, {view: "review"}, {view: "change", path: "workspaces/demo/notes/아주-긴-이름의-노트-파일로-좁은-화면에서-줄바꿈을-확인한다.md"}, {view: "change", decision}, {view: "skills"}, {view: "help"}]) {
+        await page.goto(base + "/?" + new URLSearchParams(query));
+        await page.waitForLoadState("networkidle");
+        await fits(width + "px " + (query.view || "overview"));
+        if (width === 390) await shot("mobile-dark-" + (query.view || "overview") + (query.decision ? "-decision" : ""));
+      }
+    }
+    await page.goto(base + "/?" + new URLSearchParams({view: "review"}));
+    await page.locator("#review-list .file-row").first().focus();
+    await page.keyboard.press("Enter");
+    await page.locator("#change-diff .diff-added").first().waitFor();
+    await button("되돌리기").click();
+    await page.locator("#confirm-dialog").getByRole("button", {name: "되돌리기", exact: true}).click();
+    await toast("되돌렸어요.");
+    assert.deepEqual(errors, []);
+    console.log("Browser checks passed: overview, workspace lists, approved-only reading, review approve/reject/approve-all, agent decisions and overturning them, editing, search, delete, skills add/conflict/update/remove, help, dark theme, 390px and 320px layouts, keyboard and focus.");
+  } finally {
+    await browser.close();
+    server.kill();
+    if (!process.env.CTM_KEEP) fs.rmSync(root, {recursive: true, force: true});
+  }
+})().catch(error => { console.error(error); process.exitCode = 1; });
