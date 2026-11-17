@@ -12,7 +12,6 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// Doc is one Markdown document in a layer.
 type Doc struct {
 	Path        string         `json:"path"`
 	Absolute    string         `json:"absolute_path"`
@@ -22,15 +21,13 @@ type Doc struct {
 	Description string         `json:"description,omitempty"`
 	Meta        map[string]any `json:"meta"`
 	Lines       int            `json:"lines"`
-	// Pending is set when an unapproved change exists; Source is then the
-	// approved version, not what is on disk.
+
 	Pending string `json:"pending,omitempty"`
 	Source  string `json:"-"`
 	Body    string `json:"-"`
 	MetaErr string `json:"meta_error,omitempty"`
 }
 
-// splitFrontmatter separates the YAML header from the body.
 func splitFrontmatter(source string) (header, body string) {
 	text := strings.TrimPrefix(source, "\xef\xbb\xbf")
 	lines := strings.SplitAfter(text, "\n")
@@ -56,7 +53,6 @@ func parseMeta(header string) (map[string]any, error) {
 		return map[string]any{}, errf("문서 속성을 읽을 수 없습니다: %v", err)
 	}
 	for key, value := range meta {
-		// Dates are kept as the text the author wrote.
 		if t, ok := value.(time.Time); ok {
 			if t.Hour() == 0 && t.Minute() == 0 && t.Second() == 0 {
 				meta[key] = t.Format("2006-01-02")
@@ -88,7 +84,6 @@ func shorten(text string, limit int) string {
 	return string([]rune(text)[:limit-1]) + "…"
 }
 
-// parseDoc reads a document's properties from its source.
 func (h Home) parseDoc(path, source string) *Doc {
 	space, layer, _, _ := locate(path)
 	header, body := splitFrontmatter(source)
@@ -128,7 +123,6 @@ func (h Home) parseDoc(path, source string) *Doc {
 	return doc
 }
 
-// walkDocs lists document paths on disk under one space, or all spaces.
 func (h Home) walkDocs() ([]string, error) {
 	paths := []string{}
 	for _, root := range []string{"shared", "workspaces"} {
@@ -166,14 +160,11 @@ func (h Home) walkDocs() ([]string, error) {
 	return paths, nil
 }
 
-// View is memory as agents should see it: reviewed layers show only what has
-// been approved, so an unapproved edit never reaches a later session.
 type View struct {
 	Docs    []*Doc
 	Pending []Change
 }
 
-// Load builds the approved view for a scope.
 func (h Home) Load(scope Scope) (*View, error) {
 	pending, err := h.Pending()
 	if err != nil {
@@ -184,6 +175,18 @@ func (h Home) Load(scope Scope) (*View, error) {
 		kinds[change.Path] = change.Kind
 	}
 	paths, err := h.walkDocs()
+	if err != nil {
+		return nil, err
+	}
+
+	waiting := []string{}
+	for _, change := range pending {
+		space, _, _, _ := locate(change.Path)
+		if change.Kind != "added" && documentPath(change.Path) && scope.includes(space) {
+			waiting = append(waiting, change.Path)
+		}
+	}
+	approved, err := h.approvedAll(waiting)
 	if err != nil {
 		return nil, err
 	}
@@ -205,9 +208,9 @@ func (h Home) Load(scope Scope) (*View, error) {
 			}
 			source = string(raw)
 		} else {
-			committed, ok, err := h.approved(path)
-			if err != nil || !ok {
-				return err
+			committed, ok := approved[path]
+			if !ok {
+				return nil
 			}
 			source = committed
 		}
@@ -254,8 +257,6 @@ func (v *View) find(path string) *Doc {
 	return nil
 }
 
-// resolvePath accepts a home-relative path, an absolute path inside the home,
-// or a path relative to the given space.
 func (h Home) resolvePath(target, space string) (string, error) {
 	target = filepath.ToSlash(strings.TrimSpace(target))
 	if filepath.IsAbs(target) {
@@ -274,24 +275,72 @@ func (h Home) resolvePath(target, space string) (string, error) {
 	return "", errf("문서 경로를 확인하세요: %s", target)
 }
 
-// Read returns the approved content of one document.
 func (h Home) Read(target, space string) (*Doc, error) {
 	path, err := h.resolvePath(target, space)
 	if err != nil {
 		return nil, err
 	}
-	view, err := h.Load(Scope{All: true})
+
+	pending, err := h.Pending(path)
 	if err != nil {
 		return nil, err
 	}
-	doc := view.find(path)
-	if doc == nil {
+	kind, source, found := "", "", false
+	if len(pending) > 0 {
+		kind = pending[0].Kind
+		source, found, err = h.approved(path)
+	} else {
+		var raw []byte
+		raw, err = os.ReadFile(h.path(path))
+		source, found = string(raw), err == nil
+		if os.IsNotExist(err) {
+			err = nil
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !found {
 		return nil, errf("문서를 찾을 수 없습니다: %s", path)
 	}
+	if !utf8.ValidString(source) {
+		return nil, errf("UTF-8 문서가 아닙니다: %s", path)
+	}
+	doc := h.parseDoc(path, source)
+	doc.Pending = kind
 	return doc, nil
 }
 
-// writeFile replaces a file atomically.
+func (h Home) Counts() (map[string]map[string]int, []Change, error) {
+	pending, err := h.Pending()
+	if err != nil {
+		return nil, nil, err
+	}
+	paths, err := h.walkDocs()
+	if err != nil {
+		return nil, nil, err
+	}
+	kinds := map[string]string{}
+	for _, change := range pending {
+		kinds[change.Path] = change.Kind
+		if change.Kind == "deleted" && documentPath(change.Path) {
+			paths = append(paths, change.Path)
+		}
+	}
+	counts := map[string]map[string]int{}
+	for _, path := range paths {
+		space, layer, _, _ := locate(path)
+		if kinds[path] == "added" {
+			continue
+		}
+		if counts[space] == nil {
+			counts[space] = map[string]int{}
+		}
+		counts[space][layer]++
+	}
+	return counts, pending, nil
+}
+
 func writeFile(path, content string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return err
@@ -313,7 +362,6 @@ func writeFile(path, content string) error {
 	return os.Rename(temp.Name(), path)
 }
 
-// header renders ordered frontmatter fields as a YAML block.
 func header(fields ...[2]string) string {
 	node := &yaml.Node{Kind: yaml.MappingNode}
 	for _, field := range fields {
@@ -325,7 +373,6 @@ func header(fields ...[2]string) string {
 	return "---\n" + string(encoded) + "---\n"
 }
 
-// setMeta changes frontmatter fields and keeps the rest of the document.
 func setMeta(source string, fields map[string]string) (string, error) {
 	head, body := splitFrontmatter(source)
 	var root yaml.Node

@@ -15,12 +15,8 @@ import (
 
 var itoa = strconv.Itoa
 
-// ErrSkillConflict means a skill could not be exposed because something else
-// already uses its name in an agent's skill folder.
 var ErrSkillConflict = errors.New("같은 이름의 항목이 이미 있어 켜지 못했습니다")
 
-// Skill is one skill folder in the library. The library keeps every skill
-// grouped by where it came from; only enabled ones are exposed to agents.
 type Skill struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
@@ -31,19 +27,17 @@ type Skill struct {
 	Problem     string `json:"problem,omitempty"`
 }
 
-// SkillSource is a group of skills with one origin.
 type SkillSource struct {
 	Name    string  `json:"name"`
-	Kind    string  `json:"kind"` // own, vendor
+	Kind    string  `json:"kind"`
 	URL     string  `json:"url,omitempty"`
 	Missing bool    `json:"missing,omitempty"`
 	Skills  []Skill `json:"skills"`
 }
 
-// SkillUpdate is a change to a received source that waits for a decision.
 type SkillUpdate struct {
 	Source string `json:"source"`
-	Kind   string `json:"kind"` // update, modified
+	Kind   string `json:"kind"`
 	Behind int    `json:"behind,omitempty"`
 	Log    string `json:"log,omitempty"`
 	Stat   string `json:"stat,omitempty"`
@@ -99,7 +93,9 @@ func readSkill(dir string) (name, description, problem string) {
 	head, _ := splitFrontmatter(string(raw))
 	meta, err := parseMeta(head)
 	if err != nil {
-		return "", "", "SKILL.md 속성을 읽을 수 없습니다"
+		if meta = plainMeta(head); metaText(meta, "name") == "" {
+			return "", "", "SKILL.md 속성을 읽을 수 없습니다"
+		}
 	}
 	name, description = metaText(meta, "name"), metaText(meta, "description")
 	if description == "" {
@@ -108,27 +104,49 @@ func readSkill(dir string) (name, description, problem string) {
 	return name, shorten(description, 300), problem
 }
 
-// skillDirs finds folders that contain SKILL.md below root.
+func plainMeta(head string) map[string]any {
+	meta := map[string]any{}
+	for _, line := range strings.Split(head, "\n") {
+		key, value, ok := strings.Cut(line, ":")
+		if !ok || key == "" || strings.TrimLeft(key, " \t") != key || strings.ContainsAny(key, " \t") {
+			continue
+		}
+		value = strings.TrimSpace(value)
+		if len(value) >= 2 && (value[0] == '"' || value[0] == '\'') && value[len(value)-1] == value[0] {
+			value = value[1 : len(value)-1]
+		}
+		meta[key] = value
+	}
+	return meta
+}
+
 func skillDirs(root string, depth int) []string {
 	found := []string{}
 	var walk func(dir string, level int)
 	walk = func(dir string, level int) {
-		if _, err := os.Stat(filepath.Join(dir, "SKILL.md")); err == nil {
-			found = append(found, dir)
-			return
+		entries, _ := os.ReadDir(dir)
+		for _, entry := range entries {
+			if entry.Name() == "SKILL.md" && !entry.IsDir() {
+				found = append(found, dir)
+				return
+			}
 		}
 		if level >= depth {
 			return
 		}
-		entries, _ := os.ReadDir(dir)
 		for _, entry := range entries {
-			name := entry.Name()
-			if strings.HasPrefix(name, ".") || name == "node_modules" {
+			name, path := entry.Name(), filepath.Join(dir, entry.Name())
+			if hiddenEntry(name) {
 				continue
 			}
-			// Follow links at the top so a skill kept in another repository works.
-			if info, err := os.Stat(filepath.Join(dir, name)); err == nil && info.IsDir() {
-				walk(filepath.Join(dir, name), level+1)
+			isDir := entry.IsDir()
+
+			if entry.Type()&os.ModeSymlink != 0 {
+				info, err := os.Stat(path)
+				isDir = err == nil && info.IsDir()
+			}
+			if isDir {
+				walk(path, level+1)
 			}
 		}
 	}
@@ -137,7 +155,6 @@ func skillDirs(root string, depth int) []string {
 	return found
 }
 
-// Skills lists the whole library grouped by source.
 func (h Home) Skills() ([]SkillSource, error) {
 	config, err := h.skillConfig()
 	if err != nil {
@@ -208,9 +225,6 @@ func (h Home) ownsLink(link string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-// SkillSync exposes exactly the enabled skills to the agents' skill folders.
-// It only ever touches links it created. Names already taken by something
-// else are returned as conflicts; with replace they are moved aside first.
 func (h Home) SkillSync(replace bool) ([]string, error) {
 	sources, err := h.Skills()
 	if err != nil {
@@ -279,7 +293,6 @@ func (h Home) SkillSync(replace bool) ([]string, error) {
 	return conflicts, nil
 }
 
-// matchSkills expands IDs, bare names, and "source/*" into skills.
 func matchSkills(sources []SkillSource, patterns []string) ([]Skill, error) {
 	out := []Skill{}
 	for _, pattern := range patterns {
@@ -306,7 +319,6 @@ func matchSkills(sources []SkillSource, patterns []string) ([]Skill, error) {
 	return out, nil
 }
 
-// SkillSet turns skills on or off and updates what agents see.
 func (h Home) SkillSet(patterns []string, on, replace bool) ([]Skill, error) {
 	unlock, err := h.Lock()
 	if err != nil {
@@ -351,7 +363,6 @@ func (h Home) SkillSet(patterns []string, on, replace bool) ([]Skill, error) {
 		err = errf("%w. 그 항목을 옮기고 켜려면 --replace를 붙이세요:\n  %s", ErrSkillConflict, strings.Join(conflicts, "\n  "))
 	}
 	if err != nil {
-		// Leave the settings as they were when the change could not be applied.
 		_ = h.saveSkillConfig(&before)
 		_, _ = h.SkillSync(false)
 		return nil, err
@@ -363,8 +374,6 @@ var sourceName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 var shorthand = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$`)
 var skillName = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
-// SkillAdd receives a skill repository into the library. Nothing is enabled
-// until a person turns individual skills on.
 func (h Home) SkillAdd(url, name string) (*SkillSource, error) {
 	url = strings.TrimSpace(url)
 	if url == "" {
@@ -403,6 +412,9 @@ func (h Home) SkillAdd(url, name string) (*SkillSource, error) {
 	if err := h.saveSkillConfig(config); err != nil {
 		return nil, err
 	}
+	if _, err := h.CheckSkillUpdates(); err != nil {
+		return nil, err
+	}
 	sources, err := h.Skills()
 	if err != nil {
 		return nil, err
@@ -426,7 +438,6 @@ func (h Home) vendorDir(source string) (string, error) {
 	return dir, nil
 }
 
-// SkillRemove deletes a received source and turns its skills off.
 func (h Home) SkillRemove(source string) error {
 	unlock, err := h.Lock()
 	if err != nil {
@@ -456,12 +467,13 @@ func (h Home) SkillRemove(source string) error {
 	if err := h.saveSkillConfig(config); err != nil {
 		return err
 	}
+	if _, err := h.CheckSkillUpdates(); err != nil {
+		return err
+	}
 	_, err = h.SkillSync(false)
 	return err
 }
 
-// SkillFetch asks the origin of one source, or of all, for new versions and
-// receives sources that are recorded but not present on this machine.
 func (h Home) SkillFetch(source string) ([]SkillUpdate, error) {
 	unlock, err := h.Lock()
 	if err != nil {
@@ -503,7 +515,7 @@ func (h Home) SkillFetch(source string) ([]SkillUpdate, error) {
 	if _, err := h.SkillSync(false); err != nil {
 		return nil, err
 	}
-	return h.SkillUpdates()
+	return h.CheckSkillUpdates()
 }
 
 func gitText(dir string, args ...string) string {
@@ -511,9 +523,30 @@ func gitText(dir string, args ...string) string {
 	return strings.TrimSpace(out)
 }
 
-// SkillUpdates lists received sources that have a new version to review or
-// that were edited in place, which the library does not allow.
+const skillUpdatesFile = "skill-updates.json"
+
 func (h Home) SkillUpdates() ([]SkillUpdate, error) {
+	raw, err := os.ReadFile(h.state(skillUpdatesFile))
+	if os.IsNotExist(err) {
+		return h.CheckSkillUpdates()
+	}
+	if err != nil {
+		return nil, err
+	}
+	saved := []SkillUpdate{}
+	if json.Unmarshal(raw, &saved) != nil {
+		return h.CheckSkillUpdates()
+	}
+	updates := []SkillUpdate{}
+	for _, update := range saved {
+		if _, err := os.Stat(h.path("skills/vendor/" + update.Source)); err == nil {
+			updates = append(updates, update)
+		}
+	}
+	return updates, nil
+}
+
+func (h Home) CheckSkillUpdates() ([]SkillUpdate, error) {
 	config, err := h.skillConfig()
 	if err != nil {
 		return nil, err
@@ -541,10 +574,20 @@ func (h Home) SkillUpdates() ([]SkillUpdate, error) {
 			Log:  gitText(dir, "log", "--format=%s", "-n", "20", "HEAD..@{u}"),
 			Stat: gitText(dir, "diff", "--stat", "HEAD", "@{u}")})
 	}
-	return updates, nil
+	raw, err := json.Marshal(updates)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(h.state(""), 0755); err != nil {
+		return nil, err
+	}
+	temp := h.state(skillUpdatesFile + ".tmp")
+	if err := os.WriteFile(temp, raw, 0644); err != nil {
+		return nil, err
+	}
+	return updates, os.Rename(temp, h.state(skillUpdatesFile))
 }
 
-// SkillDiff shows what a pending update or in-place edit would change.
 func (h Home) SkillDiff(source string) (string, error) {
 	dir, err := h.vendorDir(source)
 	if err != nil {
@@ -558,8 +601,6 @@ func (h Home) SkillDiff(source string) (string, error) {
 	return out, err
 }
 
-// SkillResolve decides on a received source: apply the new version, skip it,
-// or restore files that were edited in place.
 func (h Home) SkillResolve(source, action string) error {
 	unlock, err := h.Lock()
 	if err != nil {
@@ -592,18 +633,24 @@ func (h Home) SkillResolve(source, action string) error {
 		entry := config.Sources[source]
 		entry.Dismissed = gitText(dir, "rev-parse", "-q", "--verify", "@{u}")
 		config.Sources[source] = entry
-		return h.saveSkillConfig(config)
+		if err := h.saveSkillConfig(config); err != nil {
+			return err
+		}
+		_, err = h.CheckSkillUpdates()
+		return err
 	default:
 		return errf("지원하지 않는 처리입니다: %s", action)
 	}
 	if err != nil {
 		return err
 	}
+	if _, err := h.CheckSkillUpdates(); err != nil {
+		return err
+	}
 	_, err = h.SkillSync(false)
 	return err
 }
 
-// SkillNew starts a skill of the user's own.
 func (h Home) SkillNew(name, description string) (string, error) {
 	description = strings.Join(strings.Fields(description), " ")
 	if !skillName.MatchString(name) || len(name) > 64 {
@@ -627,8 +674,6 @@ func (h Home) SkillNew(name, description string) (string, error) {
 	return h.path(file), h.commit("스킬 추가: "+name, file)
 }
 
-// SkillFork copies a received skill into the user's own skills so it can be
-// edited, and moves the enabled state to the copy.
 func (h Home) SkillFork(pattern string) (string, error) {
 	unlock, err := h.Lock()
 	if err != nil {

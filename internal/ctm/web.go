@@ -38,9 +38,6 @@ func renderHTML(body string) string {
 //go:embed builtin
 var builtin embed.FS
 
-// Guide returns instructions that a command prints for the agent running it:
-// setup, start, tidy, or review. The instructions travel with the command, so
-// they are read at the moment they apply and always match this version.
 func Guide(name, workspace string) string {
 	raw, _ := builtin.ReadFile("builtin/" + name + ".md")
 	if workspace == "" {
@@ -49,17 +46,13 @@ func Guide(name, workspace string) string {
 	return strings.ReplaceAll(string(raw), "<WS>", workspace)
 }
 
-// Setup returns the instructions an agent follows to start using ctm.
 func Setup() string { return Guide("setup", "") }
 
-// HelpPage is one command's help text, shown in the viewer.
 type HelpPage struct {
 	Command string `json:"command"`
 	Content string `json:"content"`
 }
 
-// Web serves the viewer, where a person looks over what agents changed and
-// corrects it.
 type Web struct {
 	Home Home
 	Help []HelpPage
@@ -99,7 +92,6 @@ func (web *Web) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	var body []byte
 	if r.Method == http.MethodPost {
-		// A custom header keeps other sites from sending approvals through the browser.
 		if r.Header.Get("X-CTM") != "1" {
 			reply(w, http.StatusForbidden, object{"error": "요청 확인 실패"})
 			return
@@ -155,11 +147,11 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 	}
 	switch {
 	case operation == "overview" && !post:
-		review, err := h.Review()
+		counts, pending, err := h.Counts()
 		if err != nil {
 			return nil, err
 		}
-		view, err := h.Load(Scope{All: true})
+		updates, err := h.SkillUpdates()
 		if err != nil {
 			return nil, err
 		}
@@ -169,15 +161,22 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 		}
 		spaces := []object{}
 		for _, space := range append([]string{""}, workspaces...) {
-			pending := 0
-			for _, item := range review.Items {
-				if item.Space == spaceName(space) {
-					pending++
+			waiting := 0
+			for _, change := range pending {
+				if s, _, _, ok := locate(change.Path); ok && s == space {
+					waiting++
 				}
 			}
-			spaces = append(spaces, object{"id": spaceName(space), "tasks": len(view.layer(space, LayerTasks)), "notes": len(view.layer(space, LayerNotes)), "memos": len(view.layer(space, LayerMemos)), "pending": pending})
+			spaces = append(spaces, object{"id": spaceName(space), "tasks": counts[space][LayerTasks], "notes": counts[space][LayerNotes], "memos": counts[space][LayerMemos], "pending": waiting})
 		}
-		return object{"home": h.Dir, "version": Version, "review": review.Count(), "spaces": spaces}, nil
+		return object{"home": h.Dir, "version": Version, "review": len(pending) + len(updates), "spaces": spaces}, nil
+	case operation == "review-count" && !post:
+		pending, err := h.Pending()
+		if err != nil {
+			return nil, err
+		}
+		updates, err := h.SkillUpdates()
+		return object{"count": len(pending) + len(updates)}, err
 	case operation == "space" && !post:
 		space, err := ParseSpace(get("id"))
 		if err != nil {
@@ -374,7 +373,6 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 	return nil, ErrNotFound
 }
 
-// metaFields lists a file's properties for display, name and description first.
 func metaFields(meta map[string]any) []object {
 	keys := []string{}
 	for key := range meta {
@@ -404,8 +402,6 @@ func metaFields(meta map[string]any) []object {
 	return fields
 }
 
-// Edit saves a document a person changed in the viewer. The edit is approved
-// by the act of making it, so it is recorded right away.
 func (h Home) Edit(path, content, base string) error {
 	if !documentPath(path) {
 		return ErrInvalidPath
@@ -440,7 +436,6 @@ func (h Home) Edit(path, content, base string) error {
 	return h.commit("직접 수정: "+path, path)
 }
 
-// Delete removes a document on a person's request.
 func (h Home) Delete(path string) error {
 	if !documentPath(path) {
 		return ErrInvalidPath
@@ -458,9 +453,11 @@ func (h Home) Delete(path string) error {
 	return h.commit("직접 삭제: "+path, path)
 }
 
-// Serve runs the viewer until the context ends.
 func Serve(ctx context.Context, h Home, host string, port int, help []HelpPage, ready func(string)) error {
 	if err := h.Open(); err != nil {
+		return err
+	}
+	if _, err := h.CheckSkillUpdates(); err != nil {
 		return err
 	}
 	if conflicts, err := h.SkillSync(false); err != nil {

@@ -17,8 +17,7 @@ import (
 const (
 	memoMaxRunes = 1200
 	memoMaxLines = 20
-	// A read counts as reuse only after the session that wrote the memo is
-	// likely over.
+
 	reuseDelay = 30 * time.Minute
 )
 
@@ -28,8 +27,6 @@ func randomHex(bytes int) string {
 	return hex.EncodeToString(raw)
 }
 
-// Memo captures one thing worth finding again. Memos are only ever added;
-// tidying later promotes or drops them.
 func (h Home) Memo(space, content, source string) (*Doc, error) {
 	content = strings.TrimSpace(strings.ReplaceAll(content, "\r\n", "\n"))
 	source = strings.Join(strings.Fields(source), " ")
@@ -67,13 +64,11 @@ type usageEntry struct {
 	Path string `json:"path"`
 }
 
-// Usage summarizes how a document has been read by agents.
 type Usage struct {
 	Reads    int   `json:"reads"`
 	LastRead int64 `json:"last_read,omitempty"`
 }
 
-// recordRead notes that an agent opened a document through ctm.
 func (h Home) recordRead(path string) {
 	line, _ := json.Marshal(usageEntry{time.Now().Unix(), path})
 	file, err := os.OpenFile(h.state("usage.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
@@ -109,8 +104,6 @@ func createdAt(doc *Doc) time.Time {
 	return created
 }
 
-// usage counts reads per document. A memo read soon after it was written is
-// the writer checking its own work, not reuse.
 func (h Home) usage(view *View) (map[string]Usage, error) {
 	entries, err := h.usageLog()
 	if err != nil {
@@ -133,7 +126,6 @@ func (h Home) usage(view *View) (map[string]Usage, error) {
 	return out, nil
 }
 
-// pruneUsage drops log entries for documents that no longer exist.
 func (h Home) pruneUsage() {
 	entries, err := h.usageLog()
 	if err != nil || len(entries) == 0 {
@@ -149,7 +141,6 @@ func (h Home) pruneUsage() {
 	_ = writeFile(h.state("usage.jsonl"), kept.String())
 }
 
-// Hit is one search result.
 type Hit struct {
 	Path        string  `json:"path"`
 	Layer       string  `json:"layer"`
@@ -163,8 +154,6 @@ type Hit struct {
 
 func fold(text string) string { return strings.ToLower(norm.NFKC.String(text)) }
 
-// Search ranks documents by how many query words they contain. Matching is by
-// substring, which suits Korean word endings and needs no index at this size.
 func (h Home) Search(query string, scope Scope, layers []string, limit int, allTerms bool) ([]Hit, error) {
 	terms := strings.Fields(fold(query))
 	if len(terms) == 0 {

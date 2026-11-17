@@ -9,11 +9,10 @@ import (
 	"time"
 )
 
-// ReviewItem is one change waiting for review.
 type ReviewItem struct {
 	Path     string        `json:"path"`
-	Kind     string        `json:"kind"` // added, modified, deleted
-	Type     string        `json:"type"` // note, memo, skill
+	Kind     string        `json:"kind"`
+	Type     string        `json:"type"`
 	Space    string        `json:"space"`
 	Title    string        `json:"title"`
 	Decision *TidyDecision `json:"decision,omitempty"`
@@ -25,7 +24,6 @@ type TidyInfo struct {
 	Summary  *TidySummary `json:"summary,omitempty"`
 }
 
-// Review is everything that waits for a decision, and what was decided lately.
 type Review struct {
 	Items   []ReviewItem  `json:"items"`
 	Tidy    []TidyInfo    `json:"tidy"`
@@ -53,7 +51,6 @@ func (h Home) tidyStates() (map[string]*TidyState, error) {
 	return states, nil
 }
 
-// Review lists pending changes with enough context to judge them.
 func (h Home) Review() (*Review, error) {
 	pending, err := h.Pending()
 	if err != nil {
@@ -68,18 +65,24 @@ func (h Home) Review() (*Review, error) {
 		review.Tidy = append(review.Tidy, TidyInfo{spaceName(space), state.Finished, state.Summary})
 	}
 	sort.Slice(review.Tidy, func(i, j int) bool { return review.Tidy[i].Space < review.Tidy[j].Space })
+	deleted := []string{}
+	for _, change := range pending {
+		if change.Kind == "deleted" {
+			deleted = append(deleted, change.Path)
+		}
+	}
+	approved, err := h.approvedAll(deleted)
+	if err != nil {
+		return nil, err
+	}
 	for _, change := range pending {
 		item := ReviewItem{Path: change.Path, Kind: change.Kind, Type: "skill", Space: "skills", Title: strings.TrimPrefix(change.Path, "skills/own/")}
 		if space, layer, _, ok := locate(change.Path); ok {
 			item.Type, item.Space = strings.TrimSuffix(layer, "s"), spaceName(space)
-			source, found := "", false
-			if change.Kind == "deleted" {
-				source, found, err = h.approved(change.Path)
-				if err != nil {
-					return nil, err
-				}
-			} else if raw, err := os.ReadFile(h.path(change.Path)); err == nil {
-				source, found = string(raw), true
+			source, found := approved[change.Path]
+			if change.Kind != "deleted" {
+				raw, err := os.ReadFile(h.path(change.Path))
+				source, found = string(raw), err == nil
 			}
 			if found {
 				item.Title = h.parseDoc(change.Path, source).Title
@@ -96,8 +99,6 @@ func (h Home) Review() (*Review, error) {
 	return review, err
 }
 
-// selectPending checks the chosen paths against what is pending; with no
-// paths it chooses everything. It also returns the kind of every pending path.
 func (h Home) selectPending(paths []string) ([]string, map[string]string, error) {
 	pending, err := h.Pending()
 	if err != nil {
@@ -120,7 +121,6 @@ func (h Home) selectPending(paths []string) ([]string, map[string]string, error)
 	return paths, known, nil
 }
 
-// ReviewDiff shows one pending change against its approved version.
 func (h Home) ReviewDiff(path string) (string, error) {
 	if _, _, err := h.selectPending([]string{path}); err != nil {
 		return "", err
@@ -128,12 +128,10 @@ func (h Home) ReviewDiff(path string) (string, error) {
 	return h.diff(path)
 }
 
-// Decision is one recorded review decision. Decisions are commits, so what
-// was accepted, and why, is kept with the memory and can be undone later.
 type Decision struct {
 	ID     string   `json:"id"`
 	At     int64    `json:"at"`
-	Kind   string   `json:"kind"` // approved, rejected, undone
+	Kind   string   `json:"kind"`
 	Reason string   `json:"reason,omitempty"`
 	Paths  []string `json:"paths"`
 	Undone bool     `json:"undone,omitempty"`
@@ -152,7 +150,6 @@ func decisionMessage(subject, kind, reason string, trailers ...string) string {
 	return message
 }
 
-// ReviewApprove accepts pending changes; with no paths it accepts all.
 func (h Home) ReviewApprove(paths []string, reason string) (int, error) {
 	unlock, err := h.Lock()
 	if err != nil {
@@ -167,7 +164,7 @@ func (h Home) ReviewApprove(paths []string, reason string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	// A memo may only disappear together with the note that took its content.
+
 	for _, path := range selected {
 		space, layer, _, _ := locate(path)
 		if state := states[space]; layer == LayerMemos && state != nil {
@@ -183,9 +180,6 @@ func (h Home) ReviewApprove(paths []string, reason string) (int, error) {
 	return len(selected), h.closeTidy()
 }
 
-// ReviewReject puts the approved version back; with no paths it rejects all.
-// The rejected proposal is committed and then reverted, so it stays in the
-// history where a person can read it and bring it back.
 func (h Home) ReviewReject(paths []string, reason string) (int, error) {
 	unlock, err := h.Lock()
 	if err != nil {
@@ -200,7 +194,7 @@ func (h Home) ReviewReject(paths []string, reason string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	// Rejecting a note also returns the memos that were promoted into it.
+
 	selected = append([]string{}, selected...)
 	for _, path := range append([]string{}, selected...) {
 		space, layer, _, _ := locate(path)
@@ -225,7 +219,6 @@ func (h Home) ReviewReject(paths []string, reason string) (int, error) {
 
 var decisionID = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
 
-// Decisions lists recent review decisions, newest first.
 func (h Home) Decisions(limit int) ([]Decision, error) {
 	out, err := h.git(nil, "log", "-n", "300", "--grep=^Ctm-Review: ", "--name-only", "--no-renames", "--format=%x1e%H%x1f%ct%x1f%B%x1f")
 	if err != nil {
@@ -288,7 +281,6 @@ func (h Home) decision(id string) (*Decision, error) {
 	return nil, errf("%w: 결정 %s", ErrNotFound, id)
 }
 
-// ReviewDecision returns a past decision and what it changed.
 func (h Home) ReviewDecision(id string) (*Decision, string, error) {
 	decision, err := h.decision(id)
 	if err != nil {
@@ -298,9 +290,6 @@ func (h Home) ReviewDecision(id string) (*Decision, string, error) {
 	return decision, diff, err
 }
 
-// ReviewUndo takes back a decision: an approved change is removed again, a
-// rejected proposal is applied after all. It is how a wrong review is
-// corrected after the fact.
 func (h Home) ReviewUndo(id string) (*Decision, error) {
 	unlock, err := h.Lock()
 	if err != nil {
@@ -333,8 +322,6 @@ func (h Home) ReviewUndo(id string) (*Decision, error) {
 	return decision, h.closeTidy()
 }
 
-// rejectedLately lists recent rejections in a space, so the next tidy pass
-// does not propose the same change again.
 func (h Home) rejectedLately(space string) ([]Decision, error) {
 	decisions, err := h.Decisions(0)
 	if err != nil {

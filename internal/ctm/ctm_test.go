@@ -183,6 +183,24 @@ func TestReviewedLayersShowOnlyApprovedContent(t *testing.T) {
 	}
 	_, err = h.ReviewApprove([]string{"workspaces/demo/notes/none.md"}, "")
 	fails(t, err, "검토를 기다리는 변경이 아닙니다")
+
+	write(t, h, "workspaces/demo/notes/a.md", note("A", "승인된 A"))
+	write(t, h, "workspaces/demo/notes/b.md", note("B", "승인된 B"))
+	approveAll(t, h)
+	write(t, h, "workspaces/demo/notes/a.md", note("A", "고친 A"))
+	check(t, os.Remove(h.path("workspaces/demo/notes/b.md")))
+	write(t, h, "workspaces/demo/notes/c.md", note("C", "새 C"))
+	view, err = h.Load(Scope{Spaces: []string{"demo"}})
+	check(t, err)
+	notes := view.layer("demo", LayerNotes)
+	equal(t, len(notes), 2)
+	if !strings.Contains(notes[0].Source, "승인된 A") || !strings.Contains(notes[1].Source, "승인된 B") {
+		t.Fatalf("lists show approved versions: %+v", notes)
+	}
+	counts, pending, err := h.Counts()
+	check(t, err)
+	equal(t, counts["demo"][LayerNotes], 2)
+	equal(t, len(pending), 3)
 }
 
 func TestTasks(t *testing.T) {
@@ -363,7 +381,7 @@ func TestAgentReviewIsRecordedAndCanBeUndone(t *testing.T) {
 		t.Helper()
 		_, err := h.TidyStart("demo")
 		check(t, err)
-		// The note nearly repeats the memo, which Git would report as a rename.
+
 		write(t, h, notePath, "---\ncreated: \"2026-11-15T10:00:00+09:00\"\nsource: 사용자 발언\ndescription: staging 초기화 시각\nverified: 2026-11-15\n---\n\nstaging DB는 매일 03:00에 초기화된다.\n")
 		_, err = h.TidyResolve("demo", memo.Path, "promoted", "notes/staging.md", "")
 		check(t, err)
@@ -373,7 +391,7 @@ func TestAgentReviewIsRecordedAndCanBeUndone(t *testing.T) {
 		check(t, err)
 	}
 	tidy()
-	// An unrelated pending change must survive every decision untouched.
+
 	write(t, h, "shared/notes/unrelated.md", note("관계없는 노트", "본문"))
 
 	_, err = h.ReviewApprove([]string{memo.Path}, "확인")
@@ -433,7 +451,6 @@ func TestAgentReviewIsRecordedAndCanBeUndone(t *testing.T) {
 	equal(t, decisions[0].Kind, "undone")
 	equal(t, decisions[1].Undone, true)
 
-	// Undoing the rejection brings the proposal back, unless the note changed since.
 	rejection := decisions[2]
 	write(t, h, notePath, note("다른 내용", "그 사이에 생긴 노트"))
 	_, err = h.ReviewUndo(rejection.ID)
@@ -523,6 +540,16 @@ func TestSkills(t *testing.T) {
 	_, err = h.ReviewReject(nil, "")
 	check(t, err)
 
+	write(t, h, "skills/own/colon/SKILL.md", "---\nname: colon\ndescription: Shared language: terms to use\nkeep: true\n---\n")
+	write(t, h, "skills/own/empty/SKILL.md", "---\nname: empty\n---\n")
+	if sources, _ := h.Skills(); sources[0].Skills[0].Problem != "" || sources[0].Skills[0].Description != "Shared language: terms to use" || sources[0].Skills[2].Problem == "" {
+		t.Fatalf("a colon in a description is read like agents read it; a missing one is a problem: %+v", sources[0].Skills)
+	}
+	_, err = h.SkillSet([]string{"own/empty"}, true, false)
+	fails(t, err, "description이 없습니다")
+	check(t, os.RemoveAll(h.path("skills/own/colon")))
+	check(t, os.RemoveAll(h.path("skills/own/empty")))
+
 	origin := gitRepo(t, map[string]string{
 		"skills/engineering/tdd/SKILL.md":    skillFile("tdd", "테스트 먼저 작성한다."),
 		"skills/engineering/deploy/SKILL.md": skillFile("deploy", "받아 온 배포 절차."),
@@ -585,8 +612,14 @@ func TestSkills(t *testing.T) {
 	}
 
 	write(t, h, "skills/vendor/pack/skills/engineering/tdd/SKILL.md", skillFile("tdd", "직접 고침"))
-	updates, _ = h.SkillUpdates()
+	if updates, _ = h.SkillUpdates(); len(updates) != 0 {
+		t.Fatal("reading updates reuses the last check instead of running Git")
+	}
+	updates, _ = h.CheckSkillUpdates()
 	equal(t, updates[0].Kind, "modified")
+	if updates, _ = h.SkillUpdates(); len(updates) != 1 {
+		t.Fatal("a check is kept for later reads")
+	}
 	fails(t, h.SkillResolve("pack", "apply"), "직접 수정")
 	check(t, h.SkillResolve("pack", "restore"))
 	if updates, _ = h.SkillUpdates(); len(updates) != 0 {

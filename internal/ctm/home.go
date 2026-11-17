@@ -1,6 +1,3 @@
-// Package ctm keeps agent memory, tasks, and skills in one folder of plain
-// files. The folder is a Git repository: what is committed is what passed
-// review, and everything else waits for it.
 package ctm
 
 import (
@@ -24,21 +21,17 @@ var (
 	ErrConflict    = errors.New("다른 곳에서 내용이 바뀌었습니다")
 )
 
-// Memory is divided into layers by how often a document is read and who may
-// change it. The folder decides the layer, so the rules need no per-file state.
 const (
-	LayerNotes = "notes" // reviewed knowledge: changes wait for approval
-	LayerMemos = "memos" // unreviewed captures: added by command, never edited
-	LayerTasks = "tasks" // in-flight work: freely rewritten, removed when done
+	LayerNotes = "notes"
+	LayerMemos = "memos"
+	LayerTasks = "tasks"
 )
 
 var sharedLayers = []string{LayerNotes, LayerMemos}
 var workspaceLayers = []string{LayerNotes, LayerMemos, LayerTasks}
 
-// Home is the root folder that holds all memory, tasks, and skills.
 type Home struct{ Dir string }
 
-// Discover picks the home: an explicit path, then CTM_HOME, then ~/.ctm/home.
 func Discover(explicit string) (Home, error) {
 	dir := explicit
 	if dir == "" {
@@ -69,7 +62,6 @@ func (h Home) state(name string) string {
 
 const ignoreRules = "/.ctm/\n/skills/vendor/\n"
 
-// Open prepares the folders and the repository. It is cheap when they exist.
 func (h Home) Open() error {
 	for _, dir := range []string{"shared/notes", "shared/memos", "workspaces", "skills/own", "skills/vendor", ".ctm/tidy"} {
 		if err := os.MkdirAll(h.path(dir), 0755); err != nil {
@@ -112,7 +104,7 @@ func (h Home) Open() error {
 			if _, err := h.git(nil, "init", "-q", "-b", "main"); err != nil {
 				return err
 			}
-			// Whatever is already in the folder becomes the approved starting point.
+
 			if _, err := h.git(nil, "add", "-A"); err != nil {
 				return err
 			}
@@ -124,7 +116,6 @@ func (h Home) Open() error {
 	return nil
 }
 
-// Lock serializes commands that write, so several agents can share one home.
 func (h Home) Lock() (func(), error) {
 	if err := os.MkdirAll(h.state(""), 0755); err != nil {
 		return nil, err
@@ -147,7 +138,6 @@ func ValidateWorkspace(name string) error {
 	return nil
 }
 
-// spaceRoot maps a workspace ID, or "" for shared memory, to its folder.
 func spaceRoot(space string) string {
 	if space == "" {
 		return "shared"
@@ -178,7 +168,6 @@ func (h Home) ensureSpace(space string) error {
 	return nil
 }
 
-// Workspaces lists existing workspace IDs.
 func (h Home) Workspaces() ([]string, error) {
 	entries, err := os.ReadDir(h.path("workspaces"))
 	if err != nil && !os.IsNotExist(err) {
@@ -193,14 +182,11 @@ func (h Home) Workspaces() ([]string, error) {
 	return out, nil
 }
 
-// Scope selects the spaces a query looks at.
 type Scope struct {
 	All    bool
-	Spaces []string // "" is shared memory
+	Spaces []string
 }
 
-// ParseScope reads "all", "shared", a workspace ID, or a comma-separated list.
-// A lone workspace also includes shared memory, which it is meant to reuse.
 func ParseScope(text string) (Scope, error) {
 	scope := Scope{}
 	for _, value := range strings.Split(text, ",") {
@@ -225,7 +211,6 @@ func ParseScope(text string) (Scope, error) {
 	return scope, nil
 }
 
-// ParseSpace reads the single space that a writing command targets.
 func ParseSpace(text string) (string, error) {
 	text = strings.TrimSpace(text)
 	if text == "shared" {
@@ -255,7 +240,6 @@ func appendUnique(items []string, value string) []string {
 	return append(items, value)
 }
 
-// locate splits a home-relative path into its space, layer, and the rest.
 func locate(path string) (space, layer, rest string, ok bool) {
 	parts := strings.Split(path, "/")
 	switch {
@@ -279,14 +263,12 @@ func cleanRelative(path string) bool {
 	return true
 }
 
-// documentPath reports whether a path names a Markdown document in a layer.
 func documentPath(path string) bool {
 	_, _, rest, ok := locate(path)
 	ext := filepath.Ext(path)
 	return ok && rest != "" && cleanRelative(path) && (ext == ".md" || ext == ".markdown")
 }
 
-// reviewed reports whether changes to a path wait for approval.
 func reviewed(path string) bool {
 	if !cleanRelative(path) {
 		return false
@@ -298,7 +280,6 @@ func reviewed(path string) bool {
 	return documentPath(path) && (layer == LayerNotes || layer == LayerMemos)
 }
 
-// Info describes the home for people and for setup.
 func (h Home) Info() map[string]any {
 	return map[string]any{"version": Version, "home": h.Dir, "shared": h.path("shared"), "workspaces": h.path("workspaces"), "skills": h.path("skills")}
 }

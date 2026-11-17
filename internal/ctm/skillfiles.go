@@ -10,9 +10,6 @@ import (
 	"unicode/utf8"
 )
 
-// The library is browsed like a file tree. Received sources stay exactly as
-// they were received; only the user's own skills can be rearranged.
-
 const (
 	libraryRoot   = "skills"
 	ownRoot       = "skills/own"
@@ -20,22 +17,19 @@ const (
 	skillFileSize = 1 << 20
 )
 
-// SkillEntry is one item in a folder of the library.
 type SkillEntry struct {
 	Name    string `json:"name"`
 	Path    string `json:"path"`
-	Kind    string `json:"kind"` // source, folder, skill, file
+	Kind    string `json:"kind"`
 	Skill   *Skill `json:"skill,omitempty"`
 	Skills  int    `json:"skills"`
 	Enabled int    `json:"enabled"`
 	Size    int64  `json:"size,omitempty"`
 	URL     string `json:"url,omitempty"`
 	Missing bool   `json:"missing,omitempty"`
-	Update  string `json:"update,omitempty"` // update, modified
+	Update  string `json:"update,omitempty"`
 }
 
-// SkillFolder is what a folder of the library holds. A folder that is a
-// skill carries the skill; every folder lists the skills below it.
 type SkillFolder struct {
 	Path    string       `json:"path"`
 	Source  string       `json:"source,omitempty"`
@@ -48,7 +42,6 @@ type SkillFolder struct {
 	Skills  []Skill      `json:"skills"`
 }
 
-// SkillFile is one file of the library.
 type SkillFile struct {
 	Path    string `json:"path"`
 	Name    string `json:"name"`
@@ -57,7 +50,6 @@ type SkillFile struct {
 	Binary  bool   `json:"binary,omitempty"`
 }
 
-// skillLocation tells which source a library path belongs to.
 func skillLocation(rel string) (source string, ok bool) {
 	if !cleanRelative(rel) {
 		return "", false
@@ -79,8 +71,6 @@ func sourceRoot(source string) string {
 	return "skills/vendor/" + source
 }
 
-// skillTarget resolves a library path. A received repository may contain
-// links, so what they point to must stay inside that source.
 func (h Home) skillTarget(rel string) (string, string, error) {
 	source, ok := skillLocation(rel)
 	if !ok {
@@ -109,8 +99,6 @@ func below(skillPath, folder string) bool {
 	return skillPath == folder || strings.HasPrefix(skillPath, folder+"/")
 }
 
-// SkillBrowse lists one folder of the library. The library itself lists its
-// sources.
 func (h Home) SkillBrowse(rel string) (*SkillFolder, error) {
 	sources, err := h.Skills()
 	if err != nil {
@@ -194,12 +182,17 @@ func (h Home) SkillBrowse(rel string) (*SkillFolder, error) {
 			continue
 		}
 		entry := SkillEntry{Name: item.Name(), Path: rel + "/" + item.Name(), Kind: "file"}
-		target, _, err := h.skillTarget(entry.Path)
-		if err != nil {
-			continue
-		}
-		info, err := os.Stat(target)
-		if err != nil {
+
+		var info os.FileInfo
+		if item.Type()&os.ModeSymlink != 0 {
+			target, _, err := h.skillTarget(entry.Path)
+			if err != nil {
+				continue
+			}
+			if info, err = os.Stat(target); err != nil {
+				continue
+			}
+		} else if info, err = item.Info(); err != nil {
 			continue
 		}
 		switch {
@@ -223,7 +216,6 @@ func (h Home) SkillBrowse(rel string) (*SkillFolder, error) {
 	return folder, nil
 }
 
-// ReadSkillFile returns one file of the library for reading.
 func (h Home) ReadSkillFile(rel string) (*SkillFile, error) {
 	target, source, err := h.skillTarget(rel)
 	if err != nil {
@@ -250,7 +242,6 @@ func (h Home) ReadSkillFile(rel string) (*SkillFile, error) {
 	return file, nil
 }
 
-// insideSkill reports whether an own path is a skill or lies within one.
 func (h Home) insideSkill(rel string) bool {
 	for p := rel; p != ownRoot && p != "."; p = path.Dir(p) {
 		if _, err := os.Stat(h.path(p + "/SKILL.md")); err == nil {
@@ -260,8 +251,6 @@ func (h Home) insideSkill(rel string) bool {
 	return false
 }
 
-// SkillFolders lists the folders of the user's own skills that can hold
-// skills: not a skill, not inside one, and not a link to elsewhere.
 func (h Home) SkillFolders() ([]string, error) {
 	folders := []string{ownRoot}
 	var walk func(rel string, level int)
@@ -299,8 +288,6 @@ func validFolderName(name string) bool {
 	return strings.TrimSpace(name) == name && name != "" && !strings.ContainsAny(name, `/\:*?"<>|`) && !hiddenEntry(name)
 }
 
-// SkillMkdir makes a folder for grouping the user's own skills. An empty
-// folder holds no memory, so nothing is recorded until something is in it.
 func (h Home) SkillMkdir(rel string) error {
 	if !validFolderName(path.Base(rel)) {
 		return errf("폴더 이름에는 '/', '\\', ':', '*', '?', '\"', '<', '>', '|'를 쓸 수 없고 '.'으로 시작할 수 없습니다")
@@ -321,7 +308,6 @@ func (h Home) SkillMkdir(rel string) error {
 	return nil
 }
 
-// SkillRmdir removes an empty folder from the user's own skills.
 func (h Home) SkillRmdir(rel string) error {
 	if rel == ownRoot {
 		return errf("내 스킬 폴더 자체는 지울 수 없습니다")
@@ -342,9 +328,6 @@ func (h Home) SkillRmdir(rel string) error {
 	return os.Remove(h.path(rel))
 }
 
-// SkillMove moves one of the user's own skills, or a folder of them, into
-// another folder. The move is recorded at once because a person made it.
-// Skills keep their names, so whatever was on stays on.
 func (h Home) SkillMove(from, to string) (string, error) {
 	if source, ok := skillLocation(from); !ok || source != "own" || from == ownRoot {
 		return "", errf("내 스킬이나 그 폴더만 옮길 수 있습니다: %s", from)
@@ -401,7 +384,6 @@ func (h Home) SkillMove(from, to string) (string, error) {
 	return destination, err
 }
 
-// ownSkillTaken reports whether a new own skill of this name would clash.
 func (h Home) ownSkillTaken(name string) bool {
 	if _, err := os.Lstat(h.path(ownRoot + "/" + name)); err == nil {
 		return true

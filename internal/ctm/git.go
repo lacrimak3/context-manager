@@ -7,14 +7,14 @@ import (
 	"os"
 	"os/exec"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
 
-// Change is a difference between a file and its approved (committed) version.
 type Change struct {
 	Path string `json:"path"`
-	Kind string `json:"kind"` // added, modified, deleted
+	Kind string `json:"kind"`
 }
 
 func runGit(dir string, input []byte, args ...string) (string, int, error) {
@@ -33,7 +33,7 @@ func runGit(dir string, input []byte, args ...string) (string, int, error) {
 			cmd.Env = append(cmd.Env, entry)
 		}
 	}
-	// Reads must not take the index lock, or they would fail a concurrent write.
+
 	cmd.Env = append(cmd.Env, "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "LC_ALL=C")
 	cmd.Stdin = bytes.NewReader(input)
 	var stderr bytes.Buffer
@@ -55,9 +55,12 @@ func (h Home) git(input []byte, args ...string) (string, error) {
 	return out, err
 }
 
-// status lists working-tree differences from the last commit.
-func (h Home) status() ([]Change, error) {
-	out, err := h.git(nil, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+func (h Home) status(paths ...string) ([]Change, error) {
+	args := []string{"--literal-pathspecs", "status", "--porcelain=v1", "-z", "--untracked-files=all"}
+	if len(paths) > 0 {
+		args = append(append(args, "--"), paths...)
+	}
+	out, err := h.git(nil, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -70,7 +73,7 @@ func (h Home) status() ([]Change, error) {
 		}
 		x, y, path := entry[0], entry[1], entry[3:]
 		if x == 'R' || x == 'C' {
-			i++ // the original path follows; the new path is treated as added
+			i++
 		}
 		kind := "modified"
 		switch {
@@ -85,9 +88,8 @@ func (h Home) status() ([]Change, error) {
 	return changes, nil
 }
 
-// Pending lists reviewed files that differ from their approved version.
-func (h Home) Pending() ([]Change, error) {
-	all, err := h.status()
+func (h Home) Pending(paths ...string) ([]Change, error) {
+	all, err := h.status(paths...)
 	if err != nil {
 		return nil, err
 	}
@@ -100,7 +102,35 @@ func (h Home) Pending() ([]Change, error) {
 	return out, nil
 }
 
-// approved returns the committed version of a file.
+func (h Home) approvedAll(paths []string) (map[string]string, error) {
+	out := map[string]string{}
+	if len(paths) == 0 {
+		return out, nil
+	}
+	input := ""
+	for _, path := range paths {
+		input += "HEAD:" + path + "\n"
+	}
+	raw, err := h.git([]byte(input), "cat-file", "--batch")
+	if err != nil {
+		return nil, err
+	}
+	for _, path := range paths {
+		line, rest, _ := strings.Cut(raw, "\n")
+		fields := strings.Fields(line)
+		if len(fields) != 3 || fields[1] != "blob" {
+			raw = rest
+			continue
+		}
+		size, err := strconv.Atoi(fields[2])
+		if err != nil || size > len(rest) {
+			return nil, errf("Git 출력을 읽을 수 없습니다")
+		}
+		out[path], raw = rest[:size], strings.TrimPrefix(rest[size:], "\n")
+	}
+	return out, nil
+}
+
 func (h Home) approved(path string) (string, bool, error) {
 	out, code, err := runGit(h.Dir, nil, "show", "HEAD:"+path)
 	if code == 128 {
@@ -109,7 +139,6 @@ func (h Home) approved(path string) (string, bool, error) {
 	return out, err == nil, err
 }
 
-// commit records the given paths, whether they were added, changed, or removed.
 func (h Home) commit(message string, paths ...string) error {
 	if len(paths) == 0 {
 		return nil
@@ -127,7 +156,6 @@ func (h Home) commit(message string, paths ...string) error {
 	return err
 }
 
-// commitTasks records task files, which are never held for review.
 func (h Home) commitTasks(message string) error {
 	changes, err := h.status()
 	if err != nil {
@@ -142,7 +170,6 @@ func (h Home) commitTasks(message string) error {
 	return h.commit(message, paths...)
 }
 
-// restore puts the approved version back, removing a file that never had one.
 func (h Home) restore(path string) error {
 	if _, ok, err := h.approved(path); err != nil {
 		return err
@@ -159,8 +186,6 @@ func (h Home) restore(path string) error {
 	return err
 }
 
-// revert records the opposite of a commit. Files with unrelated pending
-// changes are left alone; a conflict leaves nothing half-applied in the index.
 func (h Home) revert(hash, message string) error {
 	if _, err := h.git(nil, "reset", "-q"); err != nil {
 		return err
@@ -174,7 +199,6 @@ func (h Home) revert(hash, message string) error {
 	return err
 }
 
-// diff shows how a file differs from its approved version.
 func (h Home) diff(path string) (string, error) {
 	if _, ok, err := h.approved(path); err != nil {
 		return "", err

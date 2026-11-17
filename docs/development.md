@@ -18,6 +18,8 @@ The browser check starts its own server on an isolated home and needs Playwright
 NODE_PATH="$HOME/.local/lib/node_modules" CTM_BIN=./ctm node scripts/check-web.cjs
 ```
 
+Set `CTM_CHROMIUM` to use an existing Chromium and `CTM_SHOTS` to a folder to keep screenshots.
+
 Set `CTM_CHROMIUM` to use an existing Chromium, `CTM_SHOTS` to a directory to keep screenshots, and `CTM_KEEP=1` to keep the fixture home.
 
 ## Structure
@@ -54,11 +56,15 @@ Search folds text with NFKC and lowercase, then scores each document by which qu
 
 Received skill sources are plain clones under `skills/vendor/`, ignored by the home repository; `skills/skills.json` records their URLs and which skills are enabled. `SkillSync` creates and removes only symlinks that point into the home's `skills/` folder. Targets default to `~/.agents/skills` and `~/.claude/skills`; tests set `CTM_SKILL_TARGETS`.
 
+Checking received sources for new versions or in-place edits runs Git in each source, so it is not done on every read. `CheckSkillUpdates` runs when a source is added, removed, fetched, or resolved, when `ctm web` starts, and for `ctm review` and `ctm review start`; it saves the result in `.ctm/skill-updates.json`, which `SkillUpdates` reads. Lists read the approved versions of waiting documents with one `git cat-file --batch`, the overview counts documents by name only, and reading one document looks only at that path.
+
 Skills are found by `SKILL.md` up to six folders deep in every source, so own skills can be grouped into folders. The viewer browses the library as folders (`skill-browse`, `skill-file`). Paths inside a received source must resolve inside it, so a link in a cloned repository cannot expose other files. Only own skills and their folders can be created, moved, or removed; a move is committed at once, is refused while anything under it waits for review, and keeps the skill's name, so its enabled state and links follow it. Empty folders are not recorded in Git.
 
 The viewer's POST endpoints require an `X-CTM: 1` header, which a cross-site form cannot send.
 
 ## Verification
+
+`internal/lint` fails on any comment in Go, JS, CSS, or HTML files other than Go directives (`//go:`).
 
 Go tests cover path rules, memo limits, search, the approved view for added/modified/deleted notes, tasks, read counting, the tidy checks, review decisions (reasons, the log, memo and note coupling, undo, a failed undo, unrelated pending changes), skills (conflicts, replace, update, restore, fork, remove, browsing, reading files, folders and moves), the web API, and the CLI.
 

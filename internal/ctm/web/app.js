@@ -69,7 +69,6 @@ function moment(unix) {
   const d = new Date(unix * 1000), two = n => String(n).padStart(2, "0");
   return d.getFullYear() + "-" + two(d.getMonth() + 1) + "-" + two(d.getDate()) + " " + two(d.getHours()) + ":" + two(d.getMinutes());
 }
-// Memo files are named by time, so a decision is titled by its note or skill.
 function pathsLabel(paths) {
   const memo = path => /(^|\/)memos\//.test(path), named = paths.filter(path => !memo(path));
   if (!named.length) return paths.length ? "메모 " + paths.length + "개" : "변경 없음";
@@ -98,7 +97,6 @@ function row(title, {sub = "", excerpt = "", trailing = "", iconName = "file-tex
   return wrap;
 }
 
-// Navigation keeps the whole state in the address, so reload and back work.
 function params() { return Object.fromEntries(new URL(location.href).searchParams); }
 async function go(next, replace = false) {
   if (!(await leaveEdit())) return;
@@ -108,8 +106,6 @@ async function go(next, replace = false) {
   lastUrl = url.href;
   await render();
 }
-// Showing the same address again refreshes it in place: the scroll position
-// stays, so turning a skill on does not jump to the top.
 let shownUrl = "";
 function show(id) {
   const fresh = shownUrl !== location.href;
@@ -122,18 +118,17 @@ function show(id) {
 async function render() {
   const p = params(), current = ++epoch;
   closeSearch(false);
-  refreshBadge();
+  if (p.view) refreshBadge();
   const views = {space: openSpace, doc: openDoc, review: openReview, change: openChange, "skill-file": openSkillFile, skills: openSkills, help: openHelp};
   await (views[p.view] || openOverview)(p, current);
 }
+function showBadge(count) {
+  const badge = $("review-badge");
+  badge.hidden = !count; badge.textContent = count;
+  $("review-open").setAttribute("aria-label", count ? "검토 " + count + "건" : "검토");
+}
 async function refreshBadge() {
-  try {
-    const overview = await api("overview");
-    const badge = $("review-badge");
-    badge.hidden = !overview.review; badge.textContent = overview.review;
-    $("review-open").setAttribute("aria-label", overview.review ? "검토 " + overview.review + "건" : "검토");
-    return overview;
-  } catch (_) { return null; }
+  try { showBadge((await api("review-count")).count); } catch (_) {}
 }
 
 async function openOverview(_, current) {
@@ -141,6 +136,7 @@ async function openOverview(_, current) {
   try {
     const overview = await api("overview");
     if (current !== epoch) return;
+    showBadge(overview.review);
     const banner = $("review-banner");
     banner.hidden = !overview.review;
     banner.replaceChildren(el("span", "", "검토를 기다리는 변경 " + overview.review + "건"), icon("chevron-right"));
@@ -154,7 +150,6 @@ async function openOverview(_, current) {
 }
 
 async function openSpace(p, current) {
-  // Notes come first. The tasks tab appears only while there are tasks.
   show("space-view");
   let tab = LAYERS[p.tab] ? p.tab : "notes";
   const selectTab = () => {
@@ -386,8 +381,6 @@ async function approveAll() {
   await render();
 }
 
-// The library is browsed like folders. Received sources stay as received;
-// own skills can be grouped into folders and moved.
 const LIBRARY = "skills", OWN = "skills/own";
 function sourceRootOf(path) { const parts = path.split("/"); return parts[1] === "own" ? OWN : parts.slice(0, 3).join("/"); }
 function sourceLabel(name) { return name === "own" ? "내 스킬" : name; }
@@ -543,7 +536,6 @@ async function removeSource(source) {
   await goSkills("", true);
 }
 
-// Skill documents link to their other files by relative paths.
 function linkSkillFiles(body, base) {
   for (const link of body.querySelectorAll("a[href]")) {
     const href = link.getAttribute("href");
@@ -599,8 +591,6 @@ async function openHelp(p, current) {
   $("help-list").replaceChildren(item("설정 안내", "setup"), ...result.pages.map(page => item(page.command + " -h", page.command)));
 }
 
-// One dialog serves every confirmation. With run, the action happens while
-// the dialog is open so a failure can be shown next to the choice.
 function confirmDialog({title, target = "", description = "", ok, cancel = "취소", danger = false, run = null}) {
   const dialog = $("confirm-dialog"), focus = document.activeElement;
   $("confirm-title").textContent = title; $("confirm-target").textContent = target; $("confirm-target").hidden = !target;
@@ -629,8 +619,6 @@ function confirmDialog({title, target = "", description = "", ok, cancel = "취�
   });
 }
 
-// A form dialog asks for one value: a name typed in, or one of the options.
-// run receives the value while the dialog stays open to show a failure.
 function fieldDialog({title, target = "", label, value = "", options = null, ok, run}) {
   const dialog = $("field-dialog"), focus = document.activeElement, input = options ? $("field-select") : $("field-input");
   $("field-title").textContent = title; $("field-target").textContent = target; $("field-target").hidden = !target;

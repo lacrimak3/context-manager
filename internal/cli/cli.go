@@ -1,4 +1,3 @@
-// Package cli defines the ctm commands and renders their results.
 package cli
 
 import (
@@ -17,7 +16,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// runtimeError marks failures of a valid command, which need no usage text.
 type runtimeError struct{ error }
 
 type app struct {
@@ -382,7 +380,6 @@ func (a *app) taskLine(task ctm.Task) {
 	}
 }
 
-// HelpPages renders every public command's help for the viewer.
 func HelpPages() []ctm.HelpPage {
 	root := NewCommand(io.Discard, io.Discard)
 	pages := []ctm.HelpPage{}
@@ -403,7 +400,6 @@ func HelpPages() []ctm.HelpPage {
 	return pages
 }
 
-// Run executes one command line and returns the process exit code.
 func Run(ctx context.Context, args []string, out, stderr io.Writer) int {
 	root := NewCommand(out, stderr)
 	root.SetArgs(args)

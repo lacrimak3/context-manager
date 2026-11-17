@@ -1,7 +1,3 @@
-// Browser check of the viewer against an isolated home.
-//   go build -o ctm ./cmd/ctm
-//   NODE_PATH="$HOME/.local/lib/node_modules" CTM_BIN=./ctm node scripts/check-web.cjs
-// Set CTM_CHROMIUM to use an existing Chromium, and CTM_SHOTS to keep screenshots.
 const {chromium} = require("playwright");
 const {execFileSync, spawn} = require("node:child_process");
 const fs = require("node:fs");
@@ -29,7 +25,6 @@ function seed() {
   ctm("task", "add", "아주 긴 제목의 작업으로 좁은 화면에서도 줄바꿈이 되는지 확인하기 위한 작업 문서", "--status", "doing", "--owner", "claude");
   fs.writeFileSync(file("workspaces/demo/notes/배포.md"), note("배포 절차의 예외. 배포가 시작되지 않을 때 읽는다.", "# 배포\n\n태그를 달면 배포가 시작된다."));
   fs.writeFileSync(file("shared/notes/규칙.md"), note("저장소 공통 규칙", "main에서 배포한다."));
-  // A person approves the starting notes; the test has no terminal, so it commits directly.
   git(home, "add", "-A"); git(home, "commit", "-q", "-m", "seed");
   ctm("tidy", "start");
   fs.writeFileSync(file("workspaces/demo/notes/staging-데이터베이스-초기화-시각과-주의할-점.md"), note("staging DB 초기화 시각. staging 데이터가 사라졌을 때 읽는다.", "staging DB는 매일 03:00에 초기화된다."));
@@ -60,7 +55,6 @@ function seed() {
   const shot = async name => { if (shots) { fs.mkdirSync(shots, {recursive: true}); await page.screenshot({path: path.join(shots, name + ".png")}); } };
   const button = name => page.getByRole("button", {name, exact: true});
   try {
-    // Overview: the pending review is the first thing a person sees.
     await page.goto(base);
     await page.locator("#spaces .file-row").first().waitFor();
     assert.equal(await page.locator("#spaces .file-row").count(), 2);
@@ -69,7 +63,6 @@ function seed() {
     assert.match(await page.locator("#spaces").innerText(), /노트 1 · 작업 2 · 메모 2/);
     await shot("overview");
 
-    // Workspace lists show approved state only.
     await page.locator("#spaces").getByRole("button", {name: /demo/}).click();
     await page.locator("#space-list").getByText("변경 대기", {exact: true}).waitFor();
     assert.equal(await page.getByRole("tab", {name: "노트", exact: true}).getAttribute("aria-selected"), "true");
@@ -94,7 +87,6 @@ function seed() {
     assert.equal(await page.locator("#doc-actions").isVisible(), false);
     await shot("doc-pending");
 
-    // Review: read the change, then decide.
     await button("변경 보기").click();
     await page.locator("#change-diff .diff-added").first().waitFor();
     assert.match(await page.locator("#change-diff").innerText(), /websentinel/);
@@ -121,7 +113,6 @@ function seed() {
     await page.locator("#review-view").waitFor();
     await page.locator("#review-list .file-row").first().waitFor();
     assert.equal(await page.locator("#review-list .file-row").count(), 2);
-    // A review made from the command line shows up here with its reason.
     assert.match(ctm("review", "approve", first, "--reason", "노트 내용과 대조해 확인"), /승인 1건/);
     await page.reload();
     await page.locator("#history-list").getByText("이유: 노트 내용과 대조해 확인", {exact: true}).waitFor();
@@ -137,7 +128,6 @@ function seed() {
     assert.equal(git(home, "status", "--porcelain").trim(), "");
     assert.equal(fs.readdirSync(file("workspaces/demo/memos")).length, 0);
 
-    // Look at a past decision and overturn it.
     await page.locator("#history-list").getByRole("button", {name: /노트 내용과 대조해 확인/}).click();
     await page.locator("#change-diff .diff-removed").first().waitFor();
     assert.match(await page.locator("#change-diff").innerText(), /03:00에 초기화된다/);
@@ -166,7 +156,6 @@ function seed() {
     assert.match(fs.readFileSync(file("workspaces/demo/notes/배포.md"), "utf8"), /websentinel/);
     assert.equal(git(home, "status", "--porcelain").trim(), "");
 
-    // A person's own edit is saved as approved; leaving a draft asks first.
     await page.goto(base + "/?" + new URLSearchParams({view: "doc", path: "workspaces/demo/notes/배포.md"}));
     await page.locator("#doc-content .markdown").waitFor();
     await page.getByRole("tab", {name: "원문", exact: true}).click();
@@ -183,7 +172,6 @@ function seed() {
     assert.equal(git(home, "status", "--porcelain").trim(), "");
     await page.locator("#doc-content").getByText("editsentinel", {exact: false}).waitFor();
 
-    // Search, then delete from the document menu.
     await page.keyboard.press("Control+k");
     await page.locator("#query").fill("editsentinel");
     await page.locator("#search-results .file-row").first().waitFor();
@@ -197,8 +185,6 @@ function seed() {
     assert.equal(fs.existsSync(file("shared/notes/규칙.md")), false);
     await page.getByText("노트 없음", {exact: true}).waitFor();
 
-    // Skills: browse sources like folders, read files, enable with a name
-    // conflict, update, copy to own skills, organize them, remove a source.
     const entry = name => page.locator("#skills-list").getByRole("button", {name: new RegExp("^" + name)});
     const menu = async item => { await button("더보기").click(); await page.getByRole("menuitem", {name: item, exact: true}).click(); };
     await button("스킬").click();
@@ -282,7 +268,6 @@ function seed() {
     await page.locator("#skills-path").getByText("내 스킬 / 엔지니어링", {exact: true}).waitFor();
     assert.equal(fs.readlinkSync(path.join(claude, "tdd")), file("skills/own/엔지니어링/tdd"));
     assert.equal(git(home, "status", "--porcelain").trim(), "");
-    // Turning a skill on or off refreshes in place without jumping to the top.
     await page.goto(base + "/?" + new URLSearchParams({view: "skills", path: "skills/own/엔지니어링/tdd"}));
     await page.setViewportSize({width: 1280, height: 330});
     await page.locator('#skill-switch[aria-checked="true"]').waitFor();
@@ -309,7 +294,6 @@ function seed() {
     assert.equal(fs.existsSync(file("skills/vendor/origin")), false);
     assert.equal(fs.lstatSync(path.join(claude, "tdd")).isSymbolicLink(), true);
 
-    // Help lists every command.
     await button("도움말").click();
     await page.locator("#help-list .system-row").first().waitFor();
     await page.locator("#help-list").getByRole("button", {name: "ctm tidy finish -h", exact: true}).click();
@@ -318,7 +302,6 @@ function seed() {
     await page.locator("#help-list").getByRole("button", {name: "설정 안내", exact: true}).click();
     await page.locator("#help-text").getByText("ctm start --scope <WORKSPACE_ID>", {exact: false}).first().waitFor();
 
-    // Dark theme persists; narrow screens do not scroll sideways.
     await page.goto(base);
     await button("테마").click();
     await button("다크 테마").click();

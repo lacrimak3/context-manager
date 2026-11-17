@@ -15,7 +15,6 @@ const (
 	descriptionMaxRunes = 200
 	indexLimit          = 60
 
-	// Tidying is due when unreviewed memos pile up or prove useful.
 	tidyMemoCount  = 10
 	tidyReusedMemo = 3
 	tidyMemoAge    = 14 * 24 * time.Hour
@@ -23,8 +22,6 @@ const (
 
 var datePattern = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
 
-// contentLines counts non-empty body lines, the measure of how much there is
-// to read. Frontmatter and spacing do not count.
 func contentLines(body string) int {
 	count := 0
 	for _, line := range strings.Split(body, "\n") {
@@ -35,14 +32,12 @@ func contentLines(body string) int {
 	return count
 }
 
-// NoteLine is one entry of the always-loaded index.
 type NoteLine struct {
 	Path        string `json:"path"`
 	Description string `json:"description"`
 	Verified    string `json:"verified,omitempty"`
 }
 
-// Summary is what a session needs before it starts working.
 type Summary struct {
 	Workspace     string     `json:"workspace"`
 	Home          string     `json:"home"`
@@ -54,7 +49,7 @@ type Summary struct {
 	Memos         int        `json:"memos"`
 	ReusedMemos   int        `json:"reused_memos"`
 	PendingReview int        `json:"pending_review"`
-	Tidy          string     `json:"tidy"` // "", due, in_progress, awaiting_review
+	Tidy          string     `json:"tidy"`
 	TidyReason    string     `json:"tidy_reason,omitempty"`
 }
 
@@ -73,9 +68,6 @@ func noteLines(docs []*Doc) ([]NoteLine, int) {
 	return lines, 0
 }
 
-// Start gathers the short index a session reads first: open tasks, one line
-// per approved note, and whether tidying is due. Note bodies stay unread until
-// a description says they are needed.
 func (h Home) Start(space string) (*Summary, error) {
 	if space == "" {
 		return nil, errf("--scope에 워크스페이스를 지정하세요")
@@ -124,9 +116,8 @@ func (h Home) Start(space string) (*Summary, error) {
 	return summary, nil
 }
 
-// TidyDecision records what happened to one memo.
 type TidyDecision struct {
-	As     string `json:"as"` // promoted, dropped, kept
+	As     string `json:"as"`
 	Note   string `json:"note,omitempty"`
 	Reason string `json:"reason,omitempty"`
 }
@@ -142,7 +133,6 @@ type TidySummary struct {
 	LinesAfter   int `json:"lines_after"`
 }
 
-// TidyState is the bookkeeping of one tidy pass over a space.
 type TidyState struct {
 	Space     string                  `json:"space"`
 	StartedAt int64                   `json:"started_at"`
@@ -201,7 +191,6 @@ type TidyNote struct {
 	LastRead    int64  `json:"last_read,omitempty"`
 }
 
-// TidyWork is the worklist handed to the agent that tidies.
 type TidyWork struct {
 	Space    string     `json:"space"`
 	Resumed  bool       `json:"resumed"`
@@ -209,7 +198,7 @@ type TidyWork struct {
 	Baseline int        `json:"baseline_lines"`
 	Memos    []TidyMemo `json:"memos"`
 	Notes    []TidyNote `json:"notes"`
-	// Rejected lists what recent reviews turned down, with the reasons.
+
 	Rejected []Decision `json:"rejected"`
 }
 
@@ -227,8 +216,6 @@ func (h Home) spacePending(space string) ([]Change, error) {
 	return out, nil
 }
 
-// TidyStart opens a tidy pass: it fixes the list of memos to decide on and
-// the amount of text that the result may not exceed.
 func (h Home) TidyStart(space string) (*TidyWork, error) {
 	if err := h.ensureSpace(space); err != nil {
 		return nil, err
@@ -287,7 +274,7 @@ func (h Home) TidyStart(space string) (*TidyWork, error) {
 		}
 		work.Memos = append(work.Memos, item)
 	}
-	// Memos that were read again come first: they are the ones worth keeping.
+
 	sort.SliceStable(work.Memos, func(i, j int) bool { return work.Memos[i].Reads > work.Memos[j].Reads })
 	for _, note := range notes {
 		work.Notes = append(work.Notes, TidyNote{note.Path, note.Absolute, note.Description, metaText(note.Meta, "verified"), note.Lines, usage[note.Path].Reads, usage[note.Path].LastRead})
@@ -310,8 +297,6 @@ func (h Home) openTidy(space string) (*TidyState, error) {
 	return state, nil
 }
 
-// TidyResolve records the decision for one memo. A promoted or dropped memo
-// is removed from disk; the removal itself waits for review.
 func (h Home) TidyResolve(space, memo, as, note, reason string) (TidyDecision, error) {
 	unlock, err := h.Lock()
 	if err != nil {
@@ -364,7 +349,6 @@ func (h Home) TidyResolve(space, memo, as, note, reason string) (TidyDecision, e
 	return decision, h.saveTidy(state)
 }
 
-// checkNote reports why a note is not ready for review, or "".
 func checkNote(doc *Doc) string {
 	switch {
 	case doc.MetaErr != "":
@@ -383,7 +367,6 @@ func checkNote(doc *Doc) string {
 	return ""
 }
 
-// TidyFinish checks the result and leaves it for review by another session.
 func (h Home) TidyFinish(space string) (*TidySummary, error) {
 	unlock, err := h.Lock()
 	if err != nil {
@@ -459,14 +442,12 @@ func (h Home) TidyFinish(space string) (*TidySummary, error) {
 		return nil, errf("정리를 마칠 수 없습니다:\n  %s", strings.Join(problems, "\n  "))
 	}
 	if len(pending) == 0 {
-		// Nothing to review; the pass is simply over.
 		return summary, os.Remove(h.tidyFile(space))
 	}
 	state.Finished, state.Summary = true, summary
 	return summary, h.saveTidy(state)
 }
 
-// TidyCancel discards an unfinished or unreviewed tidy pass.
 func (h Home) TidyCancel(space string) (int, error) {
 	unlock, err := h.Lock()
 	if err != nil {
@@ -492,7 +473,6 @@ func (h Home) TidyCancel(space string) (int, error) {
 	return len(pending), os.Remove(h.tidyFile(space))
 }
 
-// closeTidy forgets tidy passes whose changes have all been reviewed.
 func (h Home) closeTidy() error {
 	spaces, err := h.Workspaces()
 	if err != nil {

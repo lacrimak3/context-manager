@@ -14,8 +14,6 @@ var (
 	taskPriorities = []string{"high", "normal", "low"}
 )
 
-// Task sections. A task holds the current state, not a log: each update
-// replaces a section so the next session reads only what is true now.
 const (
 	sectionGoal    = "목표"
 	sectionDone    = "완료 조건"
@@ -36,7 +34,6 @@ type Task struct {
 	Problem  string `json:"problem,omitempty"`
 }
 
-// TaskInput holds only the fields a command wants to change.
 type TaskInput struct {
 	Title, Status, Priority, Owner *string
 	Goal, Current, Next            *string
@@ -83,7 +80,6 @@ func (in TaskInput) validate() error {
 	return nil
 }
 
-// sectionRange finds the body of a level-2 section, skipping code blocks.
 func sectionRange(body, heading string) (start, end int, found bool) {
 	offset, fenced := 0, false
 	for _, line := range strings.SplitAfter(body, "\n") {
@@ -198,7 +194,6 @@ func taskOf(doc *Doc) Task {
 	return task
 }
 
-// Tasks lists a workspace's tasks, most urgent first.
 func (h Home) Tasks(space string) ([]Task, error) {
 	if err := ValidateWorkspace(space); err != nil {
 		return nil, err
@@ -243,7 +238,6 @@ func (h Home) findTask(space, target string) (Task, error) {
 	return Task{}, errf("작업을 찾을 수 없습니다: %s", target)
 }
 
-// TaskShow returns a task with its document.
 func (h Home) TaskShow(space, target string) (Task, *Doc, error) {
 	task, err := h.findTask(space, target)
 	if err != nil {
@@ -253,7 +247,6 @@ func (h Home) TaskShow(space, target string) (Task, *Doc, error) {
 	return task, doc, err
 }
 
-// TaskAdd creates a task document.
 func (h Home) TaskAdd(space, title string, in TaskInput) (Task, error) {
 	title = strings.TrimSpace(title)
 	if err := validateTitle(title); err != nil {
@@ -293,7 +286,6 @@ func (h Home) TaskAdd(space, title string, in TaskInput) (Task, error) {
 	return taskOf(h.parseDoc(path, source)), nil
 }
 
-// TaskUpdate rewrites the selected fields of a task.
 func (h Home) TaskUpdate(space, target string, in TaskInput) (Task, error) {
 	if in.empty() {
 		return Task{}, errf("바꿀 항목을 하나 이상 지정하세요. 사용법은 ctm task update -h에서 확인합니다")
@@ -327,7 +319,6 @@ func (h Home) TaskUpdate(space, target string, in TaskInput) (Task, error) {
 	return taskOf(h.parseDoc(task.Path, source)), nil
 }
 
-// TaskDone removes a finished task. Its last state stays in Git history.
 func (h Home) TaskDone(space, target string) (Task, error) {
 	unlock, err := h.Lock()
 	if err != nil {
@@ -347,9 +338,8 @@ func (h Home) TaskDone(space, target string) (Task, error) {
 	return task, h.commit("작업 완료: "+task.Title, task.Path)
 }
 
-// TaskChoice is the task an agent should pick up next.
 type TaskChoice struct {
-	State      string `json:"state"` // resume, start, choose, none
+	State      string `json:"state"`
 	Reason     string `json:"reason"`
 	Task       *Task  `json:"task"`
 	Candidates []Task `json:"candidates"`
@@ -385,7 +375,6 @@ func chooseTask(tasks []Task, owner string) TaskChoice {
 	return choice
 }
 
-// TaskNext picks the task to continue.
 func (h Home) TaskNext(space, owner string) (TaskChoice, *Doc, error) {
 	tasks, err := h.Tasks(space)
 	if err != nil {

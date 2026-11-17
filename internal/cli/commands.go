@@ -318,8 +318,6 @@ func (a *app) tidyCommand() *cobra.Command {
 
 var decisionLabel = map[string]string{"approved": "승인", "rejected": "되돌림", "undone": "번복"}
 
-// inScope keeps the review items of the chosen spaces. Changes to own skills
-// belong to no workspace and are always included.
 func inScope(review *ctm.Review, scope ctm.Scope) []ctm.ReviewItem {
 	items := []ctm.ReviewItem{}
 	for _, item := range review.Items {
@@ -372,6 +370,9 @@ func (a *app) reviewCommand() *cobra.Command {
 		if err != nil {
 			return err
 		}
+		if _, err := h.CheckSkillUpdates(); err != nil {
+			return run(err)
+		}
 		review, err := h.Review()
 		if err != nil {
 			return run(err)
@@ -394,6 +395,9 @@ func (a *app) reviewCommand() *cobra.Command {
 		h, err := a.open()
 		if err != nil {
 			return err
+		}
+		if _, err := h.CheckSkillUpdates(); err != nil {
+			return run(err)
 		}
 		review, err := h.Review()
 		if err != nil {
@@ -717,7 +721,6 @@ func (a *app) skillCommand() *cobra.Command {
 	return root
 }
 
-// brief cuts long text for one-line listings.
 func brief(text string, limit int) string {
 	runes := []rune(text)
 	if len(runes) <= limit {
