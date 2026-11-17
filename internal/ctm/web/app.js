@@ -8,6 +8,7 @@ const ICONS = {
   search: ["m21 21-4.35-4.35", "M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0"],
   check: ["M9 11l3 3 8-8", "M20 12v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9"],
   layers: ["m12 3 9 5-9 5-9-5z", "m3 13 9 5 9-5", "m3 17.5 9 5 9-5"],
+  package: ["m21 8-9-5-9 5v8l9 5 9-5z", "m3 8 9 5 9-5", "M12 13v8"],
   "arrow-left": ["m12 19-7-7 7-7", "M5 12h14"],
   "chevron-right": ["m9 18 6-6-6-6"],
   folder: ["M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10H3z"],
@@ -51,15 +52,15 @@ function message(label) {
   $("status").textContent = label;
   if (label) statusTimer = setTimeout(() => { $("status").textContent = ""; }, 3000);
 }
-function report(error) { message(error?.message || "요청하지 못했어요. 잠시 후 다시 시도해 주세요."); }
+function report(error) { message(error?.message || "요청 실패"); }
 async function api(operation, params = {}, body = null) {
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) if (value !== null && value !== undefined && value !== "") query.set(key, value);
   const response = await fetch("/api/" + operation + "?" + query, body === null ? {} : {
     method: "POST", headers: {"Content-Type": "application/json", "X-CTM": "1"}, body: JSON.stringify(body)
   });
-  const result = await response.json().catch(() => ({error: "응답을 읽지 못했어요."}));
-  if (!response.ok) { const error = new Error(result.error || "요청하지 못했어요."); error.code = result.code; throw error; }
+  const result = await response.json().catch(() => ({error: "응답 오류"}));
+  if (!response.ok) { const error = new Error(result.error || "요청 실패"); error.code = result.code; throw error; }
   return result;
 }
 function spaceLabel(id) { return id === "shared" ? "공용" : id; }
@@ -107,15 +108,22 @@ async function go(next, replace = false) {
   lastUrl = url.href;
   await render();
 }
+// Showing the same address again refreshes it in place: the scroll position
+// stays, so turning a skill on does not jump to the top.
+let shownUrl = "";
 function show(id) {
+  const fresh = shownUrl !== location.href;
+  shownUrl = location.href;
   for (const view of document.querySelectorAll("main > .view")) view.hidden = view.id !== id;
-  closeMenu(); window.scrollTo(0, 0);
+  closeMenu();
+  if (fresh) window.scrollTo(0, 0);
+  return fresh;
 }
 async function render() {
   const p = params(), current = ++epoch;
   closeSearch(false);
   refreshBadge();
-  const views = {space: openSpace, doc: openDoc, review: openReview, change: openChange, skills: openSkills, help: openHelp};
+  const views = {space: openSpace, doc: openDoc, review: openReview, change: openChange, "skill-file": openSkillFile, skills: openSkills, help: openHelp};
   await (views[p.view] || openOverview)(p, current);
 }
 async function refreshBadge() {
@@ -138,7 +146,7 @@ async function openOverview(_, current) {
     banner.replaceChildren(el("span", "", "검토를 기다리는 변경 " + overview.review + "건"), icon("chevron-right"));
     $("spaces").replaceChildren();
     for (const space of overview.spaces) {
-      const counts = [space.id === "shared" ? "" : "작업 " + space.tasks, "노트 " + space.notes, "메모 " + space.memos].filter(Boolean).join(" · ");
+      const counts = ["노트 " + space.notes, space.tasks ? "작업 " + space.tasks : "", "메모 " + space.memos].filter(Boolean).join(" · ");
       $("spaces").append(row(spaceLabel(space.id), {sub: counts, iconName: "folder", trailing: space.pending ? "검토 " + space.pending : "",
         onClick: () => go({view: "space", id: space.id})}));
     }
@@ -146,21 +154,28 @@ async function openOverview(_, current) {
 }
 
 async function openSpace(p, current) {
+  // Notes come first. The tasks tab appears only while there are tasks.
   show("space-view");
-  const shared = p.id === "shared", tab = LAYERS[p.tab] && !(shared && p.tab === "tasks") ? p.tab : shared ? "notes" : "tasks";
+  let tab = LAYERS[p.tab] ? p.tab : "notes";
+  const selectTab = () => {
+    for (const node of $("space-tabs").children) {
+      const selected = node.dataset.tab === tab;
+      node.classList.toggle("selected", selected); node.setAttribute("aria-selected", String(selected));
+    }
+  };
   $("space-title").textContent = spaceLabel(p.id);
-  $("tab-tasks").hidden = shared;
-  for (const node of $("space-tabs").children) {
-    const selected = node.dataset.tab === tab;
-    node.classList.toggle("selected", selected); node.setAttribute("aria-selected", String(selected));
-  }
+  if (p.id === "shared") $("tab-tasks").hidden = true;
+  selectTab();
   $("space-error").textContent = ""; $("space-state").textContent = ""; $("space-list").replaceChildren();
   $("space-list").setAttribute("aria-busy", "true");
   try {
     const space = await api("space", {id: p.id});
     if (current !== epoch) return;
-    if (space.tidy === "awaiting_review") $("space-state").textContent = "정리 결과가 검토를 기다리고 있어요.";
-    if (space.tidy === "in_progress") $("space-state").textContent = "에이전트가 정리를 진행하고 있어요.";
+    $("tab-tasks").hidden = !space.tasks.length;
+    if (tab === "tasks" && !space.tasks.length) tab = "notes";
+    selectTab();
+    if (space.tidy === "awaiting_review") $("space-state").textContent = "정리 결과 검토 대기";
+    if (space.tidy === "in_progress") $("space-state").textContent = "정리 중";
     const list = $("space-list"), open = path => go({view: "doc", path});
     if (tab === "tasks") for (const task of space.tasks) {
       const meta = [STATUSES[task.status] || task.status, PRIORITIES[task.priority], task.owner && "@" + task.owner].filter(Boolean).join(" · ");
@@ -174,7 +189,7 @@ async function openSpace(p, current) {
       list.append(row(memo.title, {sub: [day(memo.created), memo.source && "근거: " + memo.source].filter(Boolean).join(" · "),
         marks: memo.pending ? ["변경 대기"] : [], trailing: "다시 읽힘 " + memo.reads, onClick: () => open(memo.path)}));
     }
-    if (!list.children.length) empty(list, {tasks: "진행 중인 작업이 없어요.", notes: "승인된 노트가 없어요.", memos: "남긴 메모가 없어요."}[tab]);
+    if (!list.children.length) empty(list, {notes: "노트 없음", memos: "메모 없음"}[tab]);
   } catch (error) { if (current === epoch) $("space-error").textContent = error.message; }
   finally { if (current === epoch) $("space-list").setAttribute("aria-busy", "false"); }
 }
@@ -211,12 +226,12 @@ async function openDoc(p, current) {
     $("doc-raw").textContent = doc.source;
     $("doc-pending").hidden = !doc.pending;
     showDocTab(false);
-  } catch (error) { if (current === epoch) $("doc-error").textContent = error.code === "not_found" ? "문서를 찾을 수 없어요. 지워졌거나 아직 승인되지 않았어요." : error.message; }
+  } catch (error) { if (current === epoch) $("doc-error").textContent = error.code === "not_found" ? "문서 없음 · 지워졌거나 승인 전" : error.message; }
 }
 function dirty() { return editing && $("doc-editor").value !== doc?.source; }
 async function leaveEdit() {
   if (!dirty()) { editing = false; return true; }
-  const leave = await confirmDialog({title: "저장하지 않은 편집이 있어요", description: "나가면 편집한 내용이 사라져요.", ok: "나가기", cancel: "계속 편집", danger: true});
+  const leave = await confirmDialog({title: "편집을 버리고 나갈까요?", ok: "나가기", cancel: "계속 편집", danger: true});
   if (leave) editing = false;
   return leave;
 }
@@ -225,7 +240,7 @@ async function saveDoc() {
   busy($("doc-save"), true);
   try {
     await api("doc", {}, {path: doc.path, content: $("doc-editor").value, base: doc.source});
-    editing = false; message("저장했어요.");
+    editing = false;
     await render();
   } catch (error) { $("doc-error").textContent = error.message; }
   finally { busy($("doc-save"), false); }
@@ -234,9 +249,9 @@ async function deleteDoc() {
   closeMenu();
   if (!doc) return;
   const target = doc;
-  const ok = await confirmDialog({title: "이 문서를 삭제할까요?", target: target.title, description: "삭제 전 내용은 이력에 남아요.", ok: "삭제하기", danger: true,
+  const ok = await confirmDialog({title: "이 문서를 삭제할까요?", target: target.title, description: "삭제 전 내용은 이력에 남음", ok: "삭제하기", danger: true,
     run: () => api("doc-delete", {}, {path: target.path})});
-  if (ok) { message("삭제했어요."); await go(docHome(target.path), true); }
+  if (ok) await go(docHome(target.path), true);
 }
 
 function decisionText(decision) {
@@ -247,8 +262,8 @@ function decisionText(decision) {
 }
 function tidyText(tidy) {
   const s = tidy.summary;
-  if (!tidy.finished || !s) return spaceLabel(tidy.space) + ": 에이전트가 정리를 진행하고 있어요. 끝나면 결과가 여기에 모여요.";
-  return spaceLabel(tidy.space) + " 정리 결과: 메모 " + s.promoted + "개를 노트로 올리고 " + s.dropped + "개를 버렸어요. 본문 " + s.lines_before + "줄 → " + s.lines_after + "줄.";
+  if (!tidy.finished || !s) return spaceLabel(tidy.space) + " 정리 중";
+  return spaceLabel(tidy.space) + " 정리 결과 · 노트로 올림 " + s.promoted + " · 버림 " + s.dropped + " · 본문 " + s.lines_before + "줄 → " + s.lines_after + "줄";
 }
 async function openReview(_, current) {
   show("review-view"); $("review-error").textContent = ""; $("review-list").replaceChildren(); $("review-tidy").replaceChildren();
@@ -266,10 +281,10 @@ async function openReview(_, current) {
         excerpt: decisionText(item.decision), onClick: () => go({view: "change", path: item.path})}));
     }
     for (const update of review.skills) {
-      $("review-list").append(row(update.source, {iconName: "layers", sub: update.kind === "modified" ? "받아 온 스킬이 직접 수정됐어요" : "새 버전 · 변경 " + update.behind + "개",
+      $("review-list").append(row(update.source, {iconName: "layers", sub: update.kind === "modified" ? "직접 수정됨" : "새 버전 · 변경 " + update.behind + "개",
         excerpt: update.kind === "modified" ? "" : update.log.split("\n")[0], onClick: () => go({view: "change", skill: update.source})}));
     }
-    if (!total) empty($("review-list"), "검토를 기다리는 변경이 없어요.");
+    if (!total) empty($("review-list"), "검토할 변경 없음");
     for (const decision of review.history || []) {
       $("history-list").append(row(pathsLabel(decision.paths), {iconName: "check", sub: decisionSub(decision), marks: decision.undone ? ["번복됨"] : [],
         excerpt: decision.reason ? "이유: " + decision.reason : "", onClick: () => go({view: "change", decision: decision.id})}));
@@ -279,7 +294,7 @@ async function openReview(_, current) {
 }
 function renderDiff(target, diff, everyFile = false) {
   target.replaceChildren();
-  if (!diff.trim()) { target.textContent = "표시할 변경 내용이 없어요."; return; }
+  if (!diff.trim()) { target.textContent = "변경 없음"; return; }
   for (const line of diff.split("\n")) {
     if (/^(diff --git |index |--- |\+\+\+ |new file mode |deleted file mode |old mode |new mode |similarity index |rename )/.test(line)) {
       if (line.startsWith("diff --git ") && (everyFile || target.children.length)) target.append(el("span", "diff-line diff-header", line.replace(/^diff --git a\/(.*) b\/.*$/, "$1")));
@@ -302,7 +317,7 @@ async function openChange(p, current) {
       change = {decision: decision.id, kind: decision.kind, title: pathsLabel(decision.paths)};
       $("change-title").textContent = change.title;
       $("change-sub").textContent = decisionSub(decision) + " · " + decision.paths.length + "건";
-      $("change-decision").textContent = [decision.reason && "이유: " + decision.reason, decision.undone && "이미 번복한 결정이에요."].filter(Boolean).join(" ");
+      $("change-decision").textContent = [decision.reason && "이유: " + decision.reason, decision.undone && "번복된 결정"].filter(Boolean).join(" ");
       $("change-reject").textContent = decision.kind === "approved" ? "이 변경 되돌리기" : "이 변경 반영하기"; $("change-reject").hidden = !open;
       renderDiff($("change-diff"), result.diff, decision.paths.length > 1);
       $("change-title").focus();
@@ -315,7 +330,7 @@ async function openChange(p, current) {
       if (!update) throw Object.assign(new Error(), {code: "not_found"});
       change = {skill: p.skill, kind: update.kind};
       $("change-title").textContent = p.skill;
-      $("change-sub").textContent = update.kind === "modified" ? "받아 온 스킬이 직접 수정됐어요" : "받아 온 스킬의 새 버전 · 변경 " + update.behind + "개";
+      $("change-sub").textContent = update.kind === "modified" ? "직접 수정됨" : "받아 온 스킬의 새 버전 · 변경 " + update.behind + "개";
       $("change-approve").textContent = "새 버전 반영"; $("change-approve").hidden = update.kind === "modified";
       $("change-reject").textContent = update.kind === "modified" ? "수정 되돌리기" : "이번 버전 건너뛰기";
     } else {
@@ -332,7 +347,7 @@ async function openChange(p, current) {
     renderDiff($("change-diff"), detail.diff);
     $("change-title").focus();
   } catch (error) {
-    if (current === epoch) $("change-error").textContent = error.code !== "not_found" ? error.message : p.decision ? "결정을 찾을 수 없어요. 검토 목록으로 돌아가 주세요." : "이미 처리된 변경이에요. 검토 목록으로 돌아가 주세요.";
+    if (current === epoch) $("change-error").textContent = error.code !== "not_found" ? error.message : p.decision ? "결정 없음" : "이미 처리된 변경";
   }
 }
 async function decide(approve) {
@@ -341,113 +356,230 @@ async function decide(approve) {
   if (target.decision) {
     const approved = target.kind === "approved";
     if (!(await confirmDialog({title: approved ? "승인된 변경을 되돌릴까요?" : "되돌렸던 변경을 반영할까요?", target: target.title,
-      description: approved ? "문서가 이 변경 전 내용으로 돌아가요. 번복한 사실은 최근 결정에 남아요." : "다음 세션부터 에이전트가 이 내용을 읽어요. 번복한 사실은 최근 결정에 남아요.",
       ok: approved ? "되돌리기" : "반영하기", danger: approved, run: () => api("review-undo", {}, {id: target.decision})}))) return;
-    message(approved ? "변경을 되돌렸어요." : "변경을 반영했어요.");
     await go({view: "review"}, true);
     return;
   }
   if (target.skill) {
     const action = approve ? "apply" : target.kind === "modified" ? "restore" : "dismiss";
-    if (action === "restore" && !(await confirmDialog({title: "수정한 내용을 되돌릴까요?", target: target.skill, description: "받아 온 상태로 돌아가요. 고쳐 쓰려면 터미널에서 ctm skill fork로 내 스킬에 복사해 주세요.", ok: "되돌리기", danger: true,
+    if (action === "restore" && !(await confirmDialog({title: "수정한 내용을 되돌릴까요?", target: target.skill, ok: "되돌리기", danger: true,
       run: () => api("skill-resolve", {}, {source: target.skill, action})}))) return;
     if (action !== "restore") {
       busy($("change-approve"), true); busy($("change-reject"), true);
       try { await api("skill-resolve", {}, {source: target.skill, action}); }
       finally { busy($("change-approve"), false); busy($("change-reject"), false); }
     }
-    message({apply: "새 버전을 반영했어요.", dismiss: "이번 버전을 건너뛰었어요.", restore: "받아 온 상태로 되돌렸어요."}[action]);
   } else if (approve) {
     busy($("change-approve"), true);
     try { await api("review-approve", {}, {paths: [target.path]}); } finally { busy($("change-approve"), false); }
-    message("승인했어요.");
   } else {
-    if (!(await confirmDialog({title: "이 변경을 되돌릴까요?", target: target.title, description: "파일이 승인된 내용으로 돌아가요. 되돌린 변경은 최근 결정에 남아요.", ok: "되돌리기", danger: true,
+    if (!(await confirmDialog({title: "이 변경을 되돌릴까요?", target: target.title, ok: "되돌리기", danger: true,
       run: () => api("review-reject", {}, {paths: [target.path]})}))) return;
-    message("되돌렸어요.");
   }
   await go({view: "review"}, true);
 }
 async function approveAll() {
   const count = review?.items.length || 0;
   if (!count) return;
-  if (!(await confirmDialog({title: "변경 " + count + "건을 모두 승인할까요?", description: "승인하면 다음 세션부터 에이전트가 이 내용을 읽어요.", ok: "모두 승인",
+  if (!(await confirmDialog({title: "변경 " + count + "건을 모두 승인할까요?", ok: "모두 승인",
     run: () => api("review-approve", {}, {paths: []})}))) return;
-  message("모두 승인했어요.");
   await render();
 }
 
-async function openSkills(_, current) {
-  show("skills-view"); $("skills-error").textContent = "";
-  try {
-    const result = await api("skills");
-    if (current !== epoch) return;
-    const list = $("skills-list"); list.replaceChildren();
-    for (const source of result.sources) {
-      const head = el("div", "group-head"), title = el("div", "group-title");
-      title.append(el("h2", "", source.kind === "own" ? "내 스킬" : source.name));
-      if (source.url) title.append(el("p", "", source.url));
-      head.append(title);
-      if (source.kind === "vendor") {
-        const actions = el("div", "group-actions");
-        const fetchButton = el("button", "quiet-button", source.missing ? "받기" : "새 버전 확인"); fetchButton.type = "button";
-        fetchButton.addEventListener("click", () => checkSource(source.name, fetchButton).catch(report));
-        const removeButton = el("button", "quiet-button", "지우기"); removeButton.type = "button";
-        removeButton.setAttribute("aria-label", source.name + " 지우기");
-        removeButton.addEventListener("click", () => removeSource(source.name).catch(report));
-        actions.append(fetchButton, removeButton); head.append(actions);
-      }
-      const group = el("section", "skill-group"); group.append(head);
-      const update = result.updates.find(item => item.source === source.name);
-      if (update) {
-        const notice = el("p", "notice", update.kind === "modified" ? "받아 온 파일이 직접 수정됐어요. " : "새 버전이 있어요. ");
-        const open = el("button", "text-button", "변경 보기"); open.type = "button";
-        open.addEventListener("click", () => go({view: "change", skill: source.name}).catch(report));
-        notice.append(open); group.append(notice);
-      }
-      const rows = el("div", "entries");
-      for (const skill of source.skills) {
-        const item = el("div", "skill-row"), main = el("div", "item-main");
-        main.append(el("span", "item-title", skill.name), el("span", "item-sub", skill.problem ? "켤 수 없어요: " + skill.problem : skill.description));
-        const toggle = el("button", "switch"); toggle.type = "button"; toggle.setAttribute("role", "switch");
-        toggle.setAttribute("aria-checked", String(skill.enabled)); toggle.setAttribute("aria-label", skill.name);
-        toggle.disabled = !!skill.problem && !skill.enabled;
-        toggle.append(el("span", "switch-state", skill.enabled ? "켜짐" : "꺼짐"));
-        toggle.addEventListener("click", () => toggleSkill(skill, toggle).catch(report));
-        item.append(main, toggle); rows.append(item);
-      }
-      if (!source.skills.length) empty(rows, source.kind === "own" ? "직접 만든 스킬이 없어요." : source.missing ? "이 컴퓨터에 아직 받지 않았어요." : "스킬이 없어요.");
-      group.append(rows); list.append(group);
-    }
-  } catch (error) { if (current === epoch) $("skills-error").textContent = error.message; }
+// The library is browsed like folders. Received sources stay as received;
+// own skills can be grouped into folders and moved.
+const LIBRARY = "skills", OWN = "skills/own";
+function sourceRootOf(path) { const parts = path.split("/"); return parts[1] === "own" ? OWN : parts.slice(0, 3).join("/"); }
+function sourceLabel(name) { return name === "own" ? "내 스킬" : name; }
+function skillCrumbs(path) {
+  const root = sourceRootOf(path), parts = path.slice(root.length).split("/").filter(Boolean);
+  return [sourceLabel(root === OWN ? "own" : root.split("/")[2]), ...parts];
 }
-async function toggleSkill(skill, toggle) {
-  const on = !skill.enabled;
-  busy(toggle, true);
+function skillParent(path) { return !path || path === LIBRARY || path === sourceRootOf(path) ? "" : path.slice(0, path.lastIndexOf("/")); }
+function goSkills(path, replace = false) { return go(path && path !== LIBRARY ? {view: "skills", path} : {view: "skills"}, replace); }
+function size(bytes) { return bytes < 1024 ? bytes + "B" : bytes < 1048576 ? (bytes / 1024).toFixed(1) + "KB" : (bytes / 1048576).toFixed(1) + "MB"; }
+function skillCount(total, enabled) { return total ? "스킬 " + total + "개 · 켜짐 " + enabled + "개" : ""; }
+function menuItem(label, action, {danger = false, disabled = false} = {}) {
+  const node = el("button", danger ? "danger-text" : "", label); node.type = "button";
+  node.setAttribute("role", "menuitem"); node.disabled = disabled;
+  node.addEventListener("click", () => { closeMenu(true); Promise.resolve().then(action).catch(report); });
+  return node;
+}
+
+let library = null;
+async function openSkills(p, current) {
+  const fresh = show("skills-view");
+  const path = p.path || LIBRARY, root = path === LIBRARY;
+  if (fresh) {
+    library = null;
+    $("skills-list").replaceChildren(); $("skills-notice").hidden = true; $("skill-use").hidden = true; $("skills-actions").hidden = true;
+    $("skills-path").textContent = "";
+  }
+  $("skills-error").textContent = "";
+  $("skills-location").hidden = root; $("skill-add").hidden = !root;
+  $("skills-title").textContent = root ? "스킬" : skillCrumbs(path).pop();
+  $("skills-list").setAttribute("aria-busy", "true");
   try {
-    await api("skill-set", {}, {ids: [skill.id], on});
+    const folder = await api("skill-browse", {path});
+    if (current !== epoch) return;
+    library = folder;
+    $("skills-notice").hidden = true; $("skill-use").hidden = true;
+    const sourceRoot = !root && path === sourceRootOf(path);
+    $("skills-path").textContent = root ? "" : sourceRoot ? folder.url || "" : skillCrumbs(path).slice(0, -1).join(" / ");
+    if (sourceRoot && folder.update) {
+      const notice = $("skills-notice");
+      notice.replaceChildren(folder.update.kind === "modified" ? "직접 수정됨 " : "새 버전 있음 ");
+      const open = el("button", "text-button", "변경 보기"); open.type = "button";
+      open.addEventListener("click", () => go({view: "change", skill: folder.source}).catch(report));
+      notice.append(open); notice.hidden = false;
+    }
+    if (folder.skill) {
+      const skill = folder.skill, toggle = $("skill-switch");
+      $("skill-use").hidden = false;
+      $("skill-use-sub").textContent = skill.problem ? "켤 수 없음: " + skill.problem : skill.description;
+      toggle.setAttribute("aria-checked", String(skill.enabled)); toggle.setAttribute("aria-label", skill.name + " 사용");
+      toggle.disabled = !!skill.problem && !skill.enabled;
+      toggle.querySelector(".switch-state").textContent = skill.enabled ? "켜짐" : "꺼짐";
+    }
+    renderSkillMenu(folder, root, sourceRoot);
+    const list = $("skills-list"), entries = folder.skill ? [...folder.entries].sort((a, b) => (b.name === "SKILL.md") - (a.name === "SKILL.md")) : folder.entries;
+    list.replaceChildren(...entries.map(skillEntryRow));
+    if (!list.children.length) empty(list, folder.missing ? "받지 않음" : path === OWN ? "스킬 없음" : "빈 폴더");
   } catch (error) {
-    if (error.code !== "skill_conflict") throw error;
-    busy(toggle, false);
-    if (!(await confirmDialog({title: "같은 이름의 스킬 폴더가 이미 있어요", target: skill.name, description: "기존 폴더를 보관 위치로 옮기고 이 스킬을 켤까요? 옮긴 폴더는 지워지지 않아요.", ok: "옮기고 켜기",
-      run: () => api("skill-set", {}, {ids: [skill.id], on, replace: true})}))) return;
-  } finally { busy(toggle, false); }
-  message(on ? "켰어요. 새 세션부터 에이전트가 사용해요." : "껐어요.");
+    if (current !== epoch) return;
+    $("skills-list").replaceChildren(); $("skills-actions").hidden = true; $("skill-use").hidden = true;
+    $("skills-error").textContent = error.code === "not_found" ? "폴더 없음 · 옮겨졌거나 지워짐" : error.message;
+  } finally { if (current === epoch) $("skills-list").setAttribute("aria-busy", "false"); }
+}
+function skillEntryRow(entry) {
+  const open = () => entry.kind === "file" ? go({view: "skill-file", path: entry.path}) : goSkills(entry.path);
+  if (entry.kind === "source") {
+    const marks = entry.update === "modified" ? ["직접 수정됨"] : entry.update ? ["새 버전"] : [];
+    return row(sourceLabel(entry.name), {iconName: "layers", marks, onClick: open,
+      sub: entry.missing ? "받지 않음" : skillCount(entry.skills, entry.enabled) || "스킬 없음"});
+  }
+  if (entry.kind === "skill") {
+    const skill = entry.skill;
+    return row(entry.name, {iconName: "package", marks: skill.enabled ? ["켜짐"] : [], onClick: open,
+      excerpt: skill.problem ? "켤 수 없음: " + skill.problem : skill.description});
+  }
+  if (entry.kind === "folder") return row(entry.name, {iconName: "folder", sub: skillCount(entry.skills, entry.enabled), onClick: open});
+  return row(entry.name, {trailing: size(entry.size), onClick: open});
+}
+function renderSkillMenu(folder, root, sourceRoot) {
+  const groups = [], path = folder.path, skill = folder.skill;
+  if (root) return;
+  if (folder.own && !skill) groups.push([menuItem("새 폴더", () => newSkillFolder(path))]);
+  if (folder.own && path !== OWN) groups.push([menuItem(skill ? "옮기기" : "이 폴더 옮기기", () => moveSkillItem(path, skill ? skill.name : skillCrumbs(path).pop()))]);
+  if (!folder.own && skill) groups.push([menuItem("내 스킬로 복사", () => forkSkill(skill))]);
+  if (sourceRoot && !folder.own) groups.push([menuItem(folder.missing ? "받기" : "새 버전 확인", () => checkSource(folder.source))]);
+  if (!skill && folder.skills.length) {
+    const ready = folder.skills.filter(item => !item.problem && !item.enabled), on = folder.skills.filter(item => item.enabled);
+    groups.push([menuItem("스킬 모두 켜기", () => setSkills(ready.map(item => item.id), true), {disabled: !ready.length}),
+      menuItem("스킬 모두 끄기", () => setSkills(on.map(item => item.id), false), {disabled: !on.length})]);
+  }
+  if (folder.own && !skill && path !== OWN) groups.push([menuItem("폴더 삭제", () => removeSkillFolder(path), {danger: true, disabled: folder.entries.length > 0})]);
+  if (sourceRoot && !folder.own) groups.push([menuItem("묶음 지우기", () => removeSource(folder.source), {danger: true})]);
+  const menu = $("skills-menu"); menu.replaceChildren();
+  groups.forEach((items, index) => { if (index) menu.append(el("hr")); menu.append(...items); });
+  $("skills-actions").hidden = !groups.length;
+}
+async function setSkills(ids, on, replace = false) {
+  if (!ids.length) return;
+  try {
+    await api("skill-set", {}, {ids, on, replace});
+  } catch (error) {
+    if (error.code !== "skill_conflict" || replace) throw error;
+    if (!(await confirmDialog({title: "같은 이름의 폴더를 옮기고 켤까요?", target: [...new Set(error.message.split("\n").slice(1).map(line => line.trim().split(/[\\/]/).pop()).filter(Boolean))].join(", "), description: "기존 폴더는 지우지 않고 보관", ok: "옮기고 켜기",
+      run: () => api("skill-set", {}, {ids, on, replace: true})}))) return;
+  }
   await render();
 }
-async function checkSource(source, node) {
-  busy(node, true);
-  try {
-    const result = await api("skill-fetch", {}, {source});
-    message(result.updates.some(item => item.source === source) ? "확인할 변경이 있어요." : "새 버전이 없어요.");
-  } finally { busy(node, false); }
+async function toggleSkill() {
+  const skill = library?.skill;
+  if (!skill) return;
+  busy($("skill-switch"), true);
+  try { await setSkills([skill.id], !skill.enabled); } finally { busy($("skill-switch"), false); }
+}
+async function newSkillFolder(parent) {
+  const created = await fieldDialog({title: "새 폴더", label: "폴더 이름", ok: "만들기",
+    run: name => { if (!name) throw new Error("폴더 이름을 입력해 주세요."); return api("skill-mkdir", {}, {path: parent + "/" + name}); }});
+  if (!created) return;
+  await render();
+}
+async function moveSkillItem(path, name) {
+  const {folders} = await api("skill-folders");
+  const parent = path.slice(0, path.lastIndexOf("/"));
+  const options = folders.filter(folder => folder !== parent && folder !== path && !folder.startsWith(path + "/"))
+    .map(folder => ({value: folder, label: skillCrumbs(folder).join(" / ")}));
+  if (!options.length) { message("옮길 폴더 없음"); return; }
+  let moved = "";
+  const ok = await fieldDialog({title: "어디로 옮길까요?", target: name, label: "옮길 폴더", options, ok: "옮기기",
+    run: async to => { moved = (await api("skill-move", {}, {from: path, to})).path; }});
+  if (!ok) return;
+  await goSkills(moved, true);
+}
+async function removeSkillFolder(path) {
+  if (!(await confirmDialog({title: "이 폴더를 지울까요?", target: skillCrumbs(path).pop(), ok: "지우기", danger: true,
+    run: () => api("skill-rmdir", {}, {path})}))) return;
+  await goSkills(skillParent(path), true);
+}
+async function forkSkill(skill) {
+  let copied = "";
+  if (!(await confirmDialog({title: "내 스킬로 복사할까요?", target: skill.name,
+    description: skill.enabled ? "켜짐 상태는 복사본으로 이동" : "", ok: "복사하기",
+    run: async () => { copied = (await api("skill-fork", {}, {id: skill.id})).path; }}))) return;
+  await goSkills(copied);
+}
+async function checkSource(source) {
+  message("새 버전 확인 중");
+  const result = await api("skill-fetch", {}, {source});
+  message(result.updates.some(item => item.source === source) ? "" : "새 버전 없음");
   await render();
 }
 async function removeSource(source) {
-  if (!(await confirmDialog({title: "이 묶음을 지울까요?", target: source, description: "켜 둔 스킬도 함께 꺼져요. 내 스킬로 복사한 것은 남아요.", ok: "지우기", danger: true,
+  if (!(await confirmDialog({title: "이 묶음을 지울까요?", target: source, description: "켜 둔 스킬도 꺼짐", ok: "지우기", danger: true,
     run: () => api("skill-remove", {}, {source})}))) return;
-  message("지웠어요.");
-  await render();
+  await goSkills("", true);
+}
+
+// Skill documents link to their other files by relative paths.
+function linkSkillFiles(body, base) {
+  for (const link of body.querySelectorAll("a[href]")) {
+    const href = link.getAttribute("href");
+    if (/^([a-z][a-z0-9+.-]*:|#|\/)/i.test(href)) continue;
+    let target;
+    try { target = decodeURIComponent(new URL(href, "http://library/" + base).pathname.slice(1)); } catch (_) { continue; }
+    if (!target.startsWith(sourceRootOf(base) + "/")) continue;
+    const next = target.endsWith("/") ? {view: "skills", path: target.slice(0, -1)} : {view: "skill-file", path: target};
+    link.href = "/?" + new URLSearchParams(next);
+    link.addEventListener("click", event => { if (event.ctrlKey || event.metaKey || event.shiftKey) return; event.preventDefault(); go(next).catch(report); });
+  }
+}
+function showSkillFileTab(source) {
+  $("skill-file-tab-content").classList.toggle("selected", !source); $("skill-file-tab-content").setAttribute("aria-selected", String(!source));
+  $("skill-file-tab-source").classList.toggle("selected", source); $("skill-file-tab-source").setAttribute("aria-selected", String(source));
+  $("skill-file-content").hidden = source; $("skill-file-source").hidden = !source;
+}
+async function openSkillFile(p, current) {
+  show("skill-file-view");
+  const crumbs = skillCrumbs(p.path || OWN);
+  $("skill-file-title").textContent = crumbs.at(-1); $("skill-file-path").textContent = crumbs.slice(0, -1).join(" / ");
+  $("skill-file-error").textContent = ""; $("skill-file-content").replaceChildren(); $("skill-file-raw").textContent = "";
+  $("skill-file-tabs").hidden = true; showSkillFileTab(false);
+  try {
+    const file = await api("skill-file", {path: p.path});
+    if (current !== epoch) return;
+    if (file.binary) { empty($("skill-file-content"), "미리 보기 없음"); return; }
+    $("skill-file-raw").textContent = file.content;
+    if (file.html === undefined) { showSkillFileTab(true); return; }
+    const meta = el("dl", "meta");
+    for (const field of file.meta) meta.append(el("dt", "", field.key), el("dd", "", field.value));
+    const body = el("div", "markdown"); body.innerHTML = file.html;
+    linkSkillFiles(body, file.path);
+    $("skill-file-content").replaceChildren(...(meta.children.length ? [meta] : []), body);
+    $("skill-file-tabs").hidden = false;
+  } catch (error) { if (current === epoch) $("skill-file-error").textContent = error.code === "not_found" ? "파일 없음 · 옮겨졌거나 지워짐" : error.message; }
 }
 
 async function openHelp(p, current) {
@@ -497,10 +629,47 @@ function confirmDialog({title, target = "", description = "", ok, cancel = "취�
   });
 }
 
+// A form dialog asks for one value: a name typed in, or one of the options.
+// run receives the value while the dialog stays open to show a failure.
+function fieldDialog({title, target = "", label, value = "", options = null, ok, run}) {
+  const dialog = $("field-dialog"), focus = document.activeElement, input = options ? $("field-select") : $("field-input");
+  $("field-title").textContent = title; $("field-target").textContent = target; $("field-target").hidden = !target;
+  $("field-label").textContent = label; $("field-label").htmlFor = input.id; $("field-error").textContent = "";
+  $("field-input").hidden = !!options; $("field-select").hidden = !options; $("field-ok").textContent = ok;
+  if (options) $("field-select").replaceChildren(...options.map(option => { const node = el("option", "", option.label); node.value = option.value; return node; }));
+  else $("field-input").value = value;
+  return new Promise(resolve => {
+    let working = false;
+    const done = result => { cleanup(); dialog.close(); if (focus?.isConnected) focus.focus(); resolve(result); };
+    const submit = async event => {
+      event.preventDefault();
+      if (working) return;
+      working = true; busy($("field-ok"), true); $("field-cancel").disabled = true; $("field-error").textContent = "";
+      try { await run(input.value.trim()); working = false; release(); done(true); }
+      catch (error) { working = false; release(); $("field-error").textContent = error.message; input.focus(); }
+    };
+    const release = () => { busy($("field-ok"), false); $("field-cancel").disabled = false; };
+    const close = () => { if (!working) done(false); };
+    const escape = event => { event.preventDefault(); close(); };
+    const cleanup = () => { $("field-form").removeEventListener("submit", submit); $("field-cancel").removeEventListener("click", close); dialog.removeEventListener("cancel", escape); };
+    $("field-form").addEventListener("submit", submit); $("field-cancel").addEventListener("click", close); dialog.addEventListener("cancel", escape);
+    dialog.showModal(); input.focus();
+  });
+}
+
+let openMenu = null;
 function closeMenu(focus = false) {
-  if ($("doc-menu").hidden) return;
-  $("doc-menu").hidden = true; $("doc-more").setAttribute("aria-expanded", "false");
-  if (focus) $("doc-more").focus();
+  if (!openMenu) return;
+  const {menu, trigger} = openMenu;
+  openMenu = null; menu.hidden = true; trigger.setAttribute("aria-expanded", "false");
+  if (focus && trigger.isConnected && !trigger.closest("[hidden]")) trigger.focus();
+}
+function toggleMenu(trigger, menu) {
+  const open = menu.hidden;
+  closeMenu(); closeThemeMenu();
+  if (!open) return;
+  menu.hidden = false; trigger.setAttribute("aria-expanded", "true"); openMenu = {menu, trigger};
+  menu.querySelector("button:not(:disabled)")?.focus();
 }
 function closeThemeMenu() { $("theme-menu").hidden = true; $("theme-toggle").setAttribute("aria-expanded", "false"); }
 function setTheme(value) {
@@ -530,7 +699,7 @@ async function runSearch() {
     $("search-results").append(row(hit.title, {sub: spaceLabel(hit.space || "shared") + " · " + LAYERS[hit.layer], excerpt: hit.snippet === hit.title ? "" : hit.snippet,
       onClick: () => go({view: "doc", path: hit.path})}));
   }
-  if (!result.items.length) empty($("search-results"), "찾은 문서가 없어요.");
+  if (!result.items.length) empty($("search-results"), "결과 없음");
 }
 
 button("review-open", () => go({view: "review"})); button("review-banner", () => go({view: "review"}));
@@ -544,7 +713,10 @@ button("doc-edit", () => { if (!doc) return; editing = true; $("doc-editor").val
 button("doc-cancel", async () => { if (await leaveEdit()) showDocTab(true); });
 button("doc-save", saveDoc); button("doc-delete", deleteDoc);
 button("doc-review", () => go({view: "change", path: doc.path}));
-button("doc-more", () => { const open = $("doc-menu").hidden; closeMenu(); closeThemeMenu(); if (open) { $("doc-menu").hidden = false; $("doc-more").setAttribute("aria-expanded", "true"); $("doc-delete").focus(); } });
+button("doc-more", () => toggleMenu($("doc-more"), $("doc-menu"))); button("skills-more", () => toggleMenu($("skills-more"), $("skills-menu")));
+button("skills-back", () => goSkills(skillParent(params().path))); button("skill-switch", toggleSkill);
+button("skill-file-back", () => goSkills(skillParent(params().path)));
+button("skill-file-tab-content", () => showSkillFileTab(false)); button("skill-file-tab-source", () => showSkillFileTab(true));
 button("change-approve", () => decide(true)); button("change-reject", () => decide(false)); button("approve-all", approveAll);
 button("skill-add", () => { $("add-url").value = ""; $("add-error").textContent = ""; $("add-dialog").showModal(); $("add-url").focus(); });
 button("add-cancel", () => { if (!$("add-submit").disabled) { $("add-dialog").close(); $("skill-add").focus(); } });
@@ -556,7 +728,7 @@ $("add-form").addEventListener("submit", async event => {
   busy($("add-submit"), true); $("add-error").textContent = "";
   try {
     const source = await api("skill-add", {}, {url});
-    $("add-dialog").close(); message(source.name + " 묶음을 받았어요. 쓸 스킬을 켜 주세요.");
+    $("add-dialog").close();
     await render();
   } catch (error) { $("add-error").textContent = error.message; }
   finally { busy($("add-submit"), false); }
@@ -574,11 +746,11 @@ document.addEventListener("pointerdown", event => {
 document.addEventListener("keydown", event => {
   const key = event.key, typing = ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName);
   if ((event.ctrlKey || event.metaKey) && key.toLowerCase() === "s" && editing) { event.preventDefault(); saveDoc().catch(report); return; }
-  if ($("confirm-dialog").open || $("add-dialog").open) return;
+  if ($("confirm-dialog").open || $("add-dialog").open || $("field-dialog").open) return;
   if ((event.ctrlKey || event.metaKey) && key.toLowerCase() === "k") { event.preventDefault(); openSearch(); return; }
   if (key === "Escape") {
     if (!$("search-panel").hidden) { closeSearch(); event.preventDefault(); }
-    else if (!$("doc-menu").hidden) { closeMenu(true); event.preventDefault(); }
+    else if (openMenu) { closeMenu(true); event.preventDefault(); }
     else if (!$("theme-menu").hidden) { closeThemeMenu(); $("theme-toggle").focus(); }
     return;
   }

@@ -42,8 +42,8 @@
         <div class="collection-head"><div class="collection-heading"><h1 id="space-title"></h1></div></div>
         <div class="reader-subbar">
           <div id="space-tabs" class="tabs" role="tablist" aria-label="종류">
-            <button id="tab-tasks" role="tab" aria-controls="space-list" type="button" data-tab="tasks">작업</button>
             <button id="tab-notes" role="tab" aria-controls="space-list" type="button" data-tab="notes">노트</button>
+            <button id="tab-tasks" role="tab" aria-controls="space-list" type="button" data-tab="tasks" hidden>작업</button>
             <button id="tab-memos" role="tab" aria-controls="space-list" type="button" data-tab="memos">메모</button>
           </div>
         </div>
@@ -76,7 +76,7 @@
             <button id="doc-save" class="primary-button" type="button" hidden>저장</button>
           </div>
         </div>
-        <p id="doc-pending" class="notice" hidden><span>검토를 기다리는 변경이 있어요. 지금 보이는 것은 승인된 내용이에요.</span> <button id="doc-review" class="text-button" type="button">변경 보기</button></p>
+        <p id="doc-pending" class="notice" hidden><span>승인된 내용 표시 중 · 검토 대기 변경 있음</span> <button id="doc-review" class="text-button" type="button">변경 보기</button></p>
         <p id="doc-error" class="inline-error" role="alert"></p>
         <article id="doc-content" class="file-content" role="tabpanel" aria-labelledby="doc-tab-content"></article>
         <article id="doc-source" class="file-content raw-file" role="tabpanel" aria-labelledby="doc-tab-source" hidden>
@@ -119,12 +119,43 @@
 
     <section id="skills-view" class="view" aria-label="스킬" hidden>
       <div class="view-shell">
+        <div id="skills-location" class="location-bar" hidden><button id="skills-back" class="icon-button" type="button" aria-label="상위 폴더" title="상위 폴더"><span data-icon="arrow-left"></span></button></div>
         <div class="collection-head">
-          <div class="collection-heading"><h1>스킬</h1></div>
-          <div class="collection-actions"><button id="skill-add" class="primary-button" type="button">묶음 받기</button></div>
+          <div class="collection-heading"><h1 id="skills-title">스킬</h1></div>
+          <div class="collection-actions">
+            <button id="skill-add" class="primary-button" type="button">묶음 받기</button>
+            <div id="skills-actions" class="actions-menu" hidden>
+              <button id="skills-more" class="icon-button" type="button" aria-label="더보기" aria-haspopup="menu" aria-expanded="false" aria-controls="skills-menu"><span data-icon="more"></span></button>
+              <div id="skills-menu" class="dropdown-menu" role="menu" aria-labelledby="skills-more" hidden></div>
+            </div>
+          </div>
+        </div>
+        <p id="skills-path" class="path-line"></p>
+        <p id="skills-notice" class="notice" hidden></p>
+        <div id="skill-use" class="skill-row" hidden>
+          <div class="item-main"><span class="item-title">사용</span><span id="skill-use-sub" class="item-sub"></span></div>
+          <button id="skill-switch" class="switch" type="button" role="switch" aria-checked="false"><span class="switch-state"></span></button>
         </div>
         <p id="skills-error" class="inline-error" role="alert"></p>
-        <div id="skills-list"></div>
+        <div id="skills-list" class="entries" role="list" aria-label="스킬 목록"></div>
+      </div>
+    </section>
+
+    <section id="skill-file-view" class="view" aria-label="스킬 파일" hidden>
+      <div class="view-shell reader-shell">
+        <div class="reader-bar">
+          <button id="skill-file-back" class="icon-button" type="button" aria-label="폴더" title="폴더"><span data-icon="arrow-left"></span></button>
+          <div class="reader-title"><h1 id="skill-file-title"></h1><p id="skill-file-path"></p></div>
+        </div>
+        <div id="skill-file-tabs" class="reader-subbar">
+          <div class="tabs" role="tablist" aria-label="파일 보기">
+            <button id="skill-file-tab-content" role="tab" aria-controls="skill-file-content" type="button">내용</button>
+            <button id="skill-file-tab-source" role="tab" aria-controls="skill-file-source" type="button">원문</button>
+          </div>
+        </div>
+        <p id="skill-file-error" class="inline-error" role="alert"></p>
+        <article id="skill-file-content" class="file-content" role="tabpanel" aria-labelledby="skill-file-tab-content"></article>
+        <article id="skill-file-source" class="file-content raw-file" role="tabpanel" aria-labelledby="skill-file-tab-source" hidden><pre id="skill-file-raw"></pre></article>
       </div>
     </section>
 
@@ -161,6 +192,15 @@
       <label for="add-url">Git 저장소 주소 또는 GitHub의 owner/repo</label><input id="add-url" autocomplete="off" spellcheck="false" required>
       <span id="add-error" class="form-error" role="alert"></span>
       <div class="dialog-actions"><button id="add-cancel" class="quiet-button" type="button">취소</button><button id="add-submit" class="primary-button" type="submit">받기</button></div>
+    </form>
+  </dialog>
+  <dialog id="field-dialog" class="form-dialog" aria-labelledby="field-title">
+    <form id="field-form" novalidate>
+      <h2 id="field-title"></h2>
+      <p id="field-target" class="dialog-file"></p>
+      <label id="field-label" for="field-input"></label><input id="field-input" autocomplete="off" spellcheck="false"><select id="field-select"></select>
+      <span id="field-error" class="form-error" role="alert"></span>
+      <div class="dialog-actions"><button id="field-cancel" class="quiet-button" type="button">취소</button><button id="field-ok" class="primary-button" type="submit"></button></div>
     </form>
   </dialog>
   <div id="status" role="status" aria-live="polite"></div>

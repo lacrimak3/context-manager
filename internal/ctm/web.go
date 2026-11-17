@@ -11,6 +11,9 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path"
+	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -91,23 +94,23 @@ func (web *Web) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	operation, ok := strings.CutPrefix(r.URL.Path, "/api/")
 	if !ok {
-		reply(w, http.StatusNotFound, object{"error": "대상을 찾을 수 없어요."})
+		reply(w, http.StatusNotFound, object{"error": "대상 없음"})
 		return
 	}
 	var body []byte
 	if r.Method == http.MethodPost {
 		// A custom header keeps other sites from sending approvals through the browser.
 		if r.Header.Get("X-CTM") != "1" {
-			reply(w, http.StatusForbidden, object{"error": "요청을 확인할 수 없어요."})
+			reply(w, http.StatusForbidden, object{"error": "요청 확인 실패"})
 			return
 		}
 		var err error
 		if body, err = io.ReadAll(io.LimitReader(r.Body, 8<<20)); err != nil {
-			reply(w, http.StatusBadRequest, object{"error": "요청을 읽지 못했어요."})
+			reply(w, http.StatusBadRequest, object{"error": "요청 읽기 실패"})
 			return
 		}
 	} else if r.Method != http.MethodGet {
-		reply(w, http.StatusMethodNotAllowed, object{"error": "지원하지 않는 요청이에요."})
+		reply(w, http.StatusMethodNotAllowed, object{"error": "지원하지 않는 요청"})
 		return
 	}
 	value, err := web.api(r.Method, operation, r.URL.Query().Get, body)
@@ -278,13 +281,57 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 		}
 		decision, err := h.ReviewUndo(request.ID)
 		return object{"decision": decision}, err
-	case operation == "skills" && !post:
-		sources, err := h.Skills()
+	case operation == "skill-browse" && !post:
+		rel := get("path")
+		if rel == "" {
+			rel = libraryRoot
+		}
+		return h.SkillBrowse(rel)
+	case operation == "skill-file" && !post:
+		file, err := h.ReadSkillFile(get("path"))
 		if err != nil {
 			return nil, err
 		}
-		updates, err := h.SkillUpdates()
-		return object{"sources": sources, "updates": updates}, err
+		result := object{"path": file.Path, "name": file.Name, "source": file.Source, "own": file.Source == "own", "binary": file.Binary, "content": file.Content}
+		if ext := strings.ToLower(path.Ext(file.Name)); !file.Binary && (ext == ".md" || ext == ".markdown") {
+			head, body := splitFrontmatter(file.Content)
+			meta, _ := parseMeta(head)
+			result["meta"], result["html"] = metaFields(meta), renderHTML(body)
+		}
+		return result, nil
+	case operation == "skill-folders" && !post:
+		folders, err := h.SkillFolders()
+		return object{"folders": folders}, err
+	case operation == "skill-mkdir" && post:
+		var request struct{ Path string }
+		if err := decode(&request); err != nil {
+			return nil, err
+		}
+		return object{"path": request.Path}, h.SkillMkdir(request.Path)
+	case operation == "skill-rmdir" && post:
+		var request struct{ Path string }
+		if err := decode(&request); err != nil {
+			return nil, err
+		}
+		return object{"path": request.Path}, h.SkillRmdir(request.Path)
+	case operation == "skill-move" && post:
+		var request struct{ From, To string }
+		if err := decode(&request); err != nil {
+			return nil, err
+		}
+		destination, err := h.SkillMove(request.From, request.To)
+		return object{"path": destination}, err
+	case operation == "skill-fork" && post:
+		var request struct{ ID string }
+		if err := decode(&request); err != nil {
+			return nil, err
+		}
+		dir, err := h.SkillFork(request.ID)
+		if err != nil {
+			return nil, err
+		}
+		rel, _ := filepath.Rel(h.Dir, dir)
+		return object{"path": filepath.ToSlash(rel)}, nil
 	case operation == "skill-set" && post:
 		var request struct {
 			IDs     []string `json:"ids"`
@@ -325,6 +372,36 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 		return object{"pages": web.Help, "setup": Setup()}, nil
 	}
 	return nil, ErrNotFound
+}
+
+// metaFields lists a file's properties for display, name and description first.
+func metaFields(meta map[string]any) []object {
+	keys := []string{}
+	for key := range meta {
+		keys = append(keys, key)
+	}
+	rank := func(key string) int {
+		if order, ok := map[string]int{"name": 0, "description": 1}[key]; ok {
+			return order
+		}
+		return 2
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if rank(keys[i]) != rank(keys[j]) {
+			return rank(keys[i]) < rank(keys[j])
+		}
+		return keys[i] < keys[j]
+	})
+	fields := []object{}
+	for _, key := range keys {
+		value, ok := meta[key].(string)
+		if !ok {
+			raw, _ := json.Marshal(meta[key])
+			value = string(raw)
+		}
+		fields = append(fields, object{"key": key, "value": value})
+	}
+	return fields
 }
 
 // Edit saves a document a person changed in the viewer. The edit is approved

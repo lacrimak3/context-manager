@@ -54,10 +54,12 @@ Search folds text with NFKC and lowercase, then scores each document by which qu
 
 Received skill sources are plain clones under `skills/vendor/`, ignored by the home repository; `skills/skills.json` records their URLs and which skills are enabled. `SkillSync` creates and removes only symlinks that point into the home's `skills/` folder. Targets default to `~/.agents/skills` and `~/.claude/skills`; tests set `CTM_SKILL_TARGETS`.
 
+Skills are found by `SKILL.md` up to six folders deep in every source, so own skills can be grouped into folders. The viewer browses the library as folders (`skill-browse`, `skill-file`). Paths inside a received source must resolve inside it, so a link in a cloned repository cannot expose other files. Only own skills and their folders can be created, moved, or removed; a move is committed at once, is refused while anything under it waits for review, and keeps the skill's name, so its enabled state and links follow it. Empty folders are not recorded in Git.
+
 The viewer's POST endpoints require an `X-CTM: 1` header, which a cross-site form cannot send.
 
 ## Verification
 
-Go tests cover path rules, memo limits, search, the approved view for added/modified/deleted notes, tasks, read counting, the tidy checks, review decisions (reasons, the log, memo and note coupling, undo, a failed undo, unrelated pending changes), skills (conflicts, replace, update, restore, fork, remove), the web API, and the CLI.
+Go tests cover path rules, memo limits, search, the approved view for added/modified/deleted notes, tasks, read counting, the tidy checks, review decisions (reasons, the log, memo and note coupling, undo, a failed undo, unrelated pending changes), skills (conflicts, replace, update, restore, fork, remove, browsing, reading files, folders and moves), the web API, and the CLI.
 
-`scripts/check-web.cjs` covers the viewer in a real browser: overview, workspace lists, approved-only reading, approve/reject/approve-all, recent decisions and undoing them, editing and discard, search, delete, skill add/conflict/update/remove, help, dark theme, 390px and 320px layouts, keyboard and focus.
+`scripts/check-web.cjs` covers the viewer in a real browser: overview, workspace lists, approved-only reading, approve/reject/approve-all, recent decisions and undoing them, editing and discard, search, delete, skill browse/read/add/conflict/update/copy/folders/move/remove, help, dark theme, 390px and 320px layouts, keyboard and focus.

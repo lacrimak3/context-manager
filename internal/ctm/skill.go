@@ -161,9 +161,9 @@ func (h Home) Skills() ([]SkillSource, error) {
 	for i := range sources {
 		source := &sources[i]
 		source.Skills = []Skill{}
-		root, depth := h.path("skills/vendor/"+source.Name), 6
+		root, depth := h.path("skills/vendor/"+source.Name), skillDepth
 		if source.Kind == "own" {
-			root, depth = h.path("skills/own"), 1
+			root, depth = h.path(ownRoot), skillDepth
 		}
 		names := map[string]bool{}
 		for _, dir := range skillDirs(root, depth) {
@@ -618,7 +618,7 @@ func (h Home) SkillNew(name, description string) (string, error) {
 	}
 	defer unlock()
 	file := "skills/own/" + name + "/SKILL.md"
-	if _, err := os.Stat(h.path(file)); err == nil {
+	if h.ownSkillTaken(name) {
 		return "", errf("같은 이름의 스킬이 이미 있습니다: %s", name)
 	}
 	if err := writeFile(h.path(file), header([2]string{"name", name}, [2]string{"description", description})+"\n"); err != nil {
@@ -649,7 +649,7 @@ func (h Home) SkillFork(pattern string) (string, error) {
 	}
 	skill := skills[0]
 	destination := "skills/own/" + skill.Name
-	if _, err := os.Stat(h.path(destination)); err == nil {
+	if h.ownSkillTaken(skill.Name) {
 		unlock()
 		return "", errf("같은 이름의 스킬이 이미 있습니다: own/%s", skill.Name)
 	}

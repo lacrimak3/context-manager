@@ -608,6 +608,108 @@ func TestSkills(t *testing.T) {
 	}
 }
 
+func TestSkillLibraryFolders(t *testing.T) {
+	h := testHome(t)
+	targets, _ := skillTargets()
+	claude := targets[1]
+	_, err := h.SkillNew("deploy", "배포 절차. 배포할 때 사용한다.")
+	check(t, err)
+	write(t, h, "skills/own/deploy/references/steps.md", "# 단계\n")
+	check(t, h.commit("참고 추가", "skills/own/deploy"))
+	_, err = h.SkillSet([]string{"own/deploy"}, true, false)
+	check(t, err)
+
+	fails(t, h.SkillMkdir("skills/own/.hidden"), "폴더 이름")
+	fails(t, h.SkillMkdir("skills/own/deploy/inner"), "내 스킬의 폴더")
+	fails(t, h.SkillMkdir("skills/vendor/pack/x"), "내 스킬의 폴더")
+	check(t, h.SkillMkdir("skills/own/운영"))
+	fails(t, h.SkillMkdir("skills/own/운영"), "이미 있습니다")
+	check(t, h.SkillMkdir("skills/own/운영/배포"))
+	folders, _ := h.SkillFolders()
+	equal(t, strings.Join(folders, ","), "skills/own,skills/own/운영,skills/own/운영/배포")
+
+	_, err = h.SkillMove("skills/own/운영", "skills/own/운영/배포")
+	fails(t, err, "그 안으로")
+	_, err = h.SkillMove("skills/own/deploy/references", "skills/own/운영")
+	fails(t, err, "스킬 안의 파일")
+	_, err = h.SkillMove("skills/own/deploy", "skills/own")
+	fails(t, err, "이미 그 폴더")
+	write(t, h, "skills/own/deploy/SKILL.md", skillFile("deploy", "에이전트가 고친 설명"))
+	_, err = h.SkillMove("skills/own/deploy", "skills/own/운영/배포")
+	fails(t, err, "검토를 기다리는")
+	_, err = h.ReviewReject(nil, "")
+	check(t, err)
+
+	moved, err := h.SkillMove("skills/own/deploy", "skills/own/운영/배포")
+	check(t, err)
+	equal(t, moved, "skills/own/운영/배포/deploy")
+	if changes, _ := h.status(); len(changes) != 0 {
+		t.Fatalf("a move made by a person is recorded at once: %v", changes)
+	}
+	destination, _ := os.Readlink(filepath.Join(claude, "deploy"))
+	equal(t, destination, h.path(moved))
+	sources, _ := h.Skills()
+	if len(sources[0].Skills) != 1 || !sources[0].Skills[0].Enabled || sources[0].Skills[0].ID != "own/deploy" {
+		t.Fatalf("a moved skill keeps its name and state: %+v", sources[0].Skills)
+	}
+	_, err = h.SkillNew("deploy", "또 다른 배포")
+	fails(t, err, "이미 있습니다")
+	fails(t, h.SkillRmdir("skills/own/운영"), "비어 있는 폴더만")
+	_, err = h.SkillMove("skills/own/운영/배포", "skills/own")
+	check(t, err)
+	check(t, h.SkillRmdir("skills/own/운영"))
+	fails(t, h.SkillRmdir("skills/own"), "지울 수 없습니다")
+
+	origin := gitRepo(t, map[string]string{
+		"skills/engineering/tdd/SKILL.md": skillFile("tdd", "테스트 먼저 작성한다."),
+		"README.md":                       "readme\n",
+		"image.bin":                       "a\x00b",
+	})
+	check(t, os.Symlink("/etc", filepath.Join(origin, "outside")))
+	for _, args := range [][]string{{"add", "-A"}, {"commit", "-q", "-m", "link"}} {
+		_, _, err := runGit(origin, nil, args...)
+		check(t, err)
+	}
+	_, err = h.SkillAdd(origin, "pack")
+	check(t, err)
+	_, err = h.SkillSet([]string{"pack/tdd"}, true, false)
+	check(t, err)
+
+	library, err := h.SkillBrowse("skills")
+	check(t, err)
+	equal(t, len(library.Entries), 2)
+	equal(t, library.Entries[1].Kind, "source")
+	equal(t, library.Entries[1].Enabled, 1)
+	folder, err := h.SkillBrowse("skills/vendor/pack")
+	check(t, err)
+	names := []string{}
+	for _, entry := range folder.Entries {
+		names = append(names, entry.Kind+":"+entry.Name)
+	}
+	equal(t, strings.Join(names, ","), "folder:skills,file:image.bin,file:README.md")
+	equal(t, folder.Entries[0].Skills, 1)
+	skill, err := h.SkillBrowse("skills/vendor/pack/skills/engineering/tdd")
+	check(t, err)
+	if skill.Skill == nil || !skill.Skill.Enabled || skill.Own {
+		t.Fatalf("a skill folder carries the skill: %+v", skill)
+	}
+	file, err := h.ReadSkillFile("skills/vendor/pack/skills/engineering/tdd/SKILL.md")
+	check(t, err)
+	if !strings.Contains(file.Content, "테스트 먼저") {
+		t.Fatalf("skill file: %+v", file)
+	}
+	file, err = h.ReadSkillFile("skills/vendor/pack/image.bin")
+	check(t, err)
+	equal(t, file.Binary, true)
+	for _, bad := range []string{"skills/vendor/pack/outside/hostname", "skills/vendor/pack/../../.git/config", "skills/vendor/pack/.git/config", "shared/notes/a.md"} {
+		if _, err := h.ReadSkillFile(bad); err == nil {
+			t.Fatalf("%s must not be readable", bad)
+		}
+	}
+	_, err = h.SkillMove("skills/vendor/pack/skills", "skills/own")
+	fails(t, err, "내 스킬이나")
+}
+
 func TestWeb(t *testing.T) {
 	h := testHome(t)
 	memo, _ := h.Memo("demo", "웹에서 볼 메모", "근거")
@@ -662,4 +764,20 @@ func TestWeb(t *testing.T) {
 	equal(t, len(search["items"].([]any)), 1)
 	status, _ = call("GET", "/", "", false)
 	equal(t, status, 200)
+
+	_, err := h.SkillNew("deploy", "배포 절차. 배포할 때 사용한다.")
+	check(t, err)
+	status, library := call("GET", "/api/skill-browse", "", false)
+	equal(t, status, 200)
+	equal(t, len(library["entries"].([]any)), 1)
+	status, file := call("GET", "/api/skill-file?path=skills/own/deploy/SKILL.md", "", false)
+	equal(t, status, 200)
+	equal(t, file["meta"].([]any)[0].(map[string]any)["key"].(string), "name")
+	status, _ = call("POST", "/api/skill-mkdir", `{"path":"skills/own/ops"}`, true)
+	equal(t, status, 200)
+	status, result = call("POST", "/api/skill-move", `{"from":"skills/own/deploy","to":"skills/own/ops"}`, true)
+	equal(t, status, 200)
+	equal(t, result["path"].(string), "skills/own/ops/deploy")
+	status, _ = call("GET", "/api/skill-file?path=skills/own/deploy/SKILL.md", "", false)
+	equal(t, status, 404)
 }
