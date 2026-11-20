@@ -210,7 +210,20 @@ func skillTargets() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []string{filepath.Join(user, ".agents", "skills"), filepath.Join(user, ".claude", "skills")}, nil
+	return []string{
+		filepath.Join(user, ".agents", "skills"),
+		filepath.Join(user, ".claude", "skills"),
+		filepath.Join(user, ".gemini", "config", "skills"),
+	}, nil
+}
+
+func targetTag(target string) string {
+	parent := filepath.Dir(filepath.Clean(target))
+	name := filepath.Base(parent)
+	if grand := filepath.Base(filepath.Dir(parent)); strings.HasPrefix(grand, ".") {
+		return grand + "-" + name
+	}
+	return name
 }
 
 func (h Home) ownsLink(link string) bool {
@@ -276,7 +289,7 @@ func (h Home) SkillSync(replace bool) ([]string, error) {
 					conflicts = append(conflicts, link)
 					continue
 				}
-				aside := h.state("replaced/" + time.Now().Format("20060102-150405") + "-" + filepath.Base(filepath.Dir(target)) + "-" + name)
+				aside := h.state("replaced/" + time.Now().Format("20060102-150405") + "-" + targetTag(target) + "-" + name)
 				if err := os.MkdirAll(filepath.Dir(aside), 0755); err != nil {
 					return nil, err
 				}

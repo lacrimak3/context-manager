@@ -15,7 +15,11 @@ import (
 func testHome(t *testing.T) Home {
 	t.Helper()
 	root := t.TempDir()
-	t.Setenv("CTM_SKILL_TARGETS", filepath.Join(root, "agents")+string(os.PathListSeparator)+filepath.Join(root, "claude"))
+	t.Setenv("CTM_SKILL_TARGETS", strings.Join([]string{
+		filepath.Join(root, ".agents", "skills"),
+		filepath.Join(root, ".claude", "skills"),
+		filepath.Join(root, ".gemini", "config", "skills"),
+	}, string(os.PathListSeparator)))
 	h := Home{Dir: filepath.Join(root, "home")}
 	check(t, h.Open())
 	return h
@@ -511,10 +515,27 @@ func linked(target, name string) bool {
 	return err == nil
 }
 
+func TestDefaultSkillTargets(t *testing.T) {
+	if prev, ok := os.LookupEnv("CTM_SKILL_TARGETS"); ok {
+		t.Cleanup(func() { _ = os.Setenv("CTM_SKILL_TARGETS", prev) })
+		check(t, os.Unsetenv("CTM_SKILL_TARGETS"))
+	}
+	user, err := os.UserHomeDir()
+	check(t, err)
+	targets, err := skillTargets()
+	check(t, err)
+	want := []string{
+		filepath.Join(user, ".agents", "skills"),
+		filepath.Join(user, ".claude", "skills"),
+		filepath.Join(user, ".gemini", "config", "skills"),
+	}
+	equal(t, strings.Join(targets, "\n"), strings.Join(want, "\n"))
+}
+
 func TestSkills(t *testing.T) {
 	h := testHome(t)
 	targets, _ := skillTargets()
-	agents, claude := targets[0], targets[1]
+	agents, claude, gemini := targets[0], targets[1], targets[2]
 	_, err := h.SkillSync(false)
 	check(t, err)
 	if entries, _ := os.ReadDir(agents); len(entries) != 0 {
@@ -530,7 +551,7 @@ func TestSkills(t *testing.T) {
 	}
 	_, err = h.SkillSet([]string{"deploy"}, true, false)
 	check(t, err)
-	if !linked(claude, "deploy") {
+	if !linked(claude, "deploy") || !linked(gemini, "deploy") {
 		t.Fatal("an enabled own skill is linked")
 	}
 	write(t, h, "skills/own/deploy/SKILL.md", skillFile("deploy", "에이전트가 고친 설명"))
@@ -573,20 +594,24 @@ func TestSkills(t *testing.T) {
 
 	check(t, os.MkdirAll(filepath.Join(agents, "tdd"), 0755))
 	check(t, os.WriteFile(filepath.Join(agents, "tdd", "SKILL.md"), []byte("existing"), 0644))
+	check(t, os.MkdirAll(filepath.Join(gemini, "tdd"), 0755))
+	check(t, os.WriteFile(filepath.Join(gemini, "tdd", "SKILL.md"), []byte("existing-gemini"), 0644))
 	_, err = h.SkillSet([]string{"pack/tdd"}, true, false)
 	fails(t, err, "--replace")
-	if linked(claude, "tdd") {
+	if linked(claude, "tdd") || linked(gemini, "tdd") {
 		t.Fatal("a conflict must not leave the skill half enabled")
 	}
 	_, err = h.SkillSet([]string{"pack/*"}, false, false)
 	check(t, err)
 	_, err = h.SkillSet([]string{"pack/tdd"}, true, true)
 	check(t, err)
-	if !linked(agents, "tdd") || !linked(claude, "tdd") {
+	if !linked(agents, "tdd") || !linked(claude, "tdd") || !linked(gemini, "tdd") {
 		t.Fatal("replace moves the existing folder aside and links the skill")
 	}
 	moved, _ := filepath.Glob(h.state("replaced/*-tdd/SKILL.md"))
-	equal(t, len(moved), 1)
+	equal(t, len(moved), 2)
+	geminiMoved, _ := filepath.Glob(h.state("replaced/*-.gemini-config-tdd/SKILL.md"))
+	equal(t, len(geminiMoved), 1)
 
 	check(t, writeFile(filepath.Join(origin, "skills/engineering/tdd/SKILL.md"), skillFile("tdd", "새 설명.")))
 	for _, args := range [][]string{{"add", "-A"}, {"commit", "-q", "-m", "tdd 설명 변경"}} {

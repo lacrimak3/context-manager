@@ -54,7 +54,7 @@ Search folds text with NFKC and lowercase, then scores each document by which qu
 
 `.ctm/usage.jsonl` logs reads made through `ctm read`. A memo read less than 30 minutes after it was written does not count as reuse. `.ctm/tidy/<space>.json` holds a tidy pass: the memo list, decisions, and the content-line baseline that the result may not exceed. Both are ignored by Git; losing them loses no memory.
 
-Received skill sources are plain clones under `skills/vendor/`, ignored by the home repository; `skills/skills.json` records their URLs and which skills are enabled. `SkillSync` creates and removes only symlinks that point into the home's `skills/` folder. Targets default to `~/.agents/skills` and `~/.claude/skills`; tests set `CTM_SKILL_TARGETS`.
+Received skill sources are plain clones under `skills/vendor/`, ignored by the home repository; `skills/skills.json` records their URLs and which skills are enabled. `SkillSync` creates and removes only symlinks that point into the home's `skills/` folder. Targets default to `~/.agents/skills`, `~/.claude/skills`, and `~/.gemini/config/skills`; tests set `CTM_SKILL_TARGETS`.
 
 Checking received sources for new versions or in-place edits runs Git in each source, so it is not done on every read. `CheckSkillUpdates` runs when a source is added, removed, fetched, or resolved, when `ctm web` starts, and for `ctm review` and `ctm review start`; it saves the result in `.ctm/skill-updates.json`, which `SkillUpdates` reads. Lists read the approved versions of waiting documents with one `git cat-file --batch`, the overview counts documents by name only, and reading one document looks only at that path.
 

@@ -71,7 +71,7 @@ ctm review undo <ID>                          # 결정 번복
 
 ## 스킬
 
-스킬은 출처별 묶음으로 보관하고, 켠 스킬만 에이전트의 스킬 폴더(`~/.agents/skills`, `~/.claude/skills`)에 링크로 노출합니다.
+스킬은 출처별 묶음으로 보관하고, 켠 스킬만 에이전트의 스킬 폴더(`~/.agents/skills`, `~/.claude/skills`, `~/.gemini/config/skills`)에 링크로 노출합니다.
 
 ```sh
 ctm skill add <owner>/<repo>               # GitHub 저장소를 묶음으로 받기. Git 주소도 됩니다
