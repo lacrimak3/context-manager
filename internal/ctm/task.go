@@ -1,6 +1,8 @@
 package ctm
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"os"
 	"sort"
 	"strings"
@@ -20,6 +22,12 @@ const (
 	sectionCurrent = "현재 상황"
 	sectionNext    = "다음 행동"
 )
+
+func randomHex(bytes int) string {
+	raw := make([]byte, bytes)
+	_, _ = rand.Read(raw)
+	return hex.EncodeToString(raw)
+}
 
 type Task struct {
 	ID       string `json:"id"`
@@ -258,11 +266,11 @@ func (h Home) TaskAdd(space, title string, in TaskInput) (Task, error) {
 	if err := in.validate(); err != nil {
 		return Task{}, err
 	}
-	if err := h.ensureSpace(space); err != nil {
-		return Task{}, err
-	}
 	if space == "" {
 		return Task{}, errf("작업은 워크스페이스에 만듭니다. --scope에 워크스페이스를 지정하세요")
+	}
+	if err := h.ensureSpace(space); err != nil {
+		return Task{}, err
 	}
 	unlock, err := h.Lock()
 	if err != nil {
@@ -270,20 +278,20 @@ func (h Home) TaskAdd(space, title string, in TaskInput) (Task, error) {
 	}
 	defer unlock()
 	id := "t" + randomHex(3)
-	path := spaceRoot(space) + "/" + LayerTasks + "/" + id + ".md"
+	rel := taskSpaceRoot(space) + "/" + id + ".md"
 	source := header([2]string{"id", id}, [2]string{"title", title}, [2]string{"status", "todo"}, [2]string{"priority", "normal"}) +
 		"\n# " + title + "\n\n## " + sectionGoal + "\n\n## " + sectionDone + "\n\n## " + sectionCurrent + "\n\n## " + sectionNext + "\n"
 	source, err = applyTask(source, in)
 	if err != nil {
 		return Task{}, err
 	}
-	if err := writeFile(h.path(path), source); err != nil {
+	if err := writeFile(h.path(rel), source); err != nil {
 		return Task{}, err
 	}
 	if err := h.commitTasks("작업 추가: " + title); err != nil {
 		return Task{}, err
 	}
-	return taskOf(h.parseDoc(path, source)), nil
+	return taskOf(h.parseDoc(rel, source)), nil
 }
 
 func (h Home) TaskUpdate(space, target string, in TaskInput) (Task, error) {

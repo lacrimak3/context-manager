@@ -124,16 +124,19 @@ func (web *Web) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 type docLine struct {
-	Path        string `json:"path"`
-	Title       string `json:"title"`
-	Description string `json:"description,omitempty"`
-	Verified    string `json:"verified,omitempty"`
-	Created     string `json:"created,omitempty"`
-	Source      string `json:"source,omitempty"`
-	Lines       int    `json:"lines"`
-	Reads       int    `json:"reads"`
-	LastRead    int64  `json:"last_read,omitempty"`
-	Pending     string `json:"pending,omitempty"`
+	Path        string   `json:"path"`
+	Type        string   `json:"type,omitempty"`
+	Title       string   `json:"title"`
+	Description string   `json:"description,omitempty"`
+	Trust       string   `json:"trust,omitempty"`
+	Status      string   `json:"status,omitempty"`
+	Demoted     bool     `json:"demoted,omitempty"`
+	Stale       bool     `json:"stale,omitempty"`
+	StaleAfter  string   `json:"stale_after,omitempty"`
+	Verified    string   `json:"verified,omitempty"`
+	VerifiedBy  string   `json:"verified_by,omitempty"`
+	Tags        []string `json:"tags,omitempty"`
+	Lines       int      `json:"lines"`
 }
 
 func (web *Web) api(method, operation string, get func(string) string, body []byte) (any, error) {
@@ -147,7 +150,7 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 	}
 	switch {
 	case operation == "overview" && !post:
-		counts, pending, err := h.Counts()
+		stats, err := h.Stats()
 		if err != nil {
 			return nil, err
 		}
@@ -160,23 +163,32 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 			return nil, err
 		}
 		spaces := []object{}
+		totalAttention := len(updates)
 		for _, space := range append([]string{""}, workspaces...) {
-			waiting := 0
-			for _, change := range pending {
-				if s, _, _, ok := locate(change.Path); ok && s == space {
-					waiting++
-				}
-			}
-			spaces = append(spaces, object{"id": spaceName(space), "tasks": counts[space][LayerTasks], "notes": counts[space][LayerNotes], "memos": counts[space][LayerMemos], "pending": waiting})
+			s := stats[space]
+			totalAttention += s.Attention
+			spaces = append(spaces, object{
+				"id":        spaceName(space),
+				"concepts":  s.Concepts,
+				"tasks":     s.Tasks,
+				"attention": s.Attention,
+				"demoted":   s.Demoted,
+				"stale":     s.Stale,
+			})
 		}
-		return object{"home": h.Dir, "version": Version, "review": len(pending) + len(updates), "spaces": spaces}, nil
-	case operation == "review-count" && !post:
-		pending, err := h.Pending()
+		return object{
+			"home":        h.Dir,
+			"version":     Version,
+			"okf_version": OKFVersion,
+			"attention":   totalAttention,
+			"spaces":      spaces,
+		}, nil
+	case operation == "attention-count" && !post:
+		report, err := h.Attention(Scope{All: true})
 		if err != nil {
 			return nil, err
 		}
-		updates, err := h.SkillUpdates()
-		return object{"count": len(pending) + len(updates)}, err
+		return object{"count": report.Count()}, nil
 	case operation == "space" && !post:
 		space, err := ParseSpace(get("id"))
 		if err != nil {
@@ -186,50 +198,112 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 		if err != nil {
 			return nil, err
 		}
-		usage, err := h.usage(view)
-		if err != nil {
-			return nil, err
+		concepts := []docLine{}
+		for _, doc := range view.layer(space, LayerKnowledge) {
+			concepts = append(concepts, docLine{
+				Path:        doc.Path,
+				Type:        doc.Type,
+				Title:       doc.Title,
+				Description: doc.Description,
+				Trust:       doc.Trust,
+				Status:      doc.Status,
+				Demoted:     doc.Demoted,
+				Stale:       doc.Stale,
+				StaleAfter:  doc.StaleAfter,
+				Verified:    doc.LatestVerified(),
+				VerifiedBy:  doc.LatestVerifiedBy(),
+				Tags:        doc.Tags,
+				Lines:       doc.Lines,
+			})
 		}
-		lines := func(layer string) []docLine {
-			out := []docLine{}
-			for _, doc := range view.layer(space, layer) {
-				out = append(out, docLine{doc.Path, doc.Title, doc.Description, metaText(doc.Meta, "verified"), metaText(doc.Meta, "created"), metaText(doc.Meta, "source"), doc.Lines, usage[doc.Path].Reads, usage[doc.Path].LastRead, doc.Pending})
-			}
-			return out
-		}
-		memos := lines(LayerMemos)
-		for i, j := 0, len(memos)-1; i < j; i, j = i+1, j-1 {
-			memos[i], memos[j] = memos[j], memos[i]
-		}
-		state, err := h.tidyState(space)
-		if err != nil {
-			return nil, err
-		}
-		tidy := ""
-		if state != nil && state.Finished {
-			tidy = "awaiting_review"
-		} else if state != nil {
-			tidy = "in_progress"
-		}
-		return object{"id": spaceName(space), "tasks": tasksIn(view, space), "notes": lines(LayerNotes), "memos": memos, "tidy": tidy}, nil
+		return object{"id": spaceName(space), "concepts": concepts, "tasks": tasksIn(view, space)}, nil
 	case operation == "doc" && !post:
 		doc, err := h.Read(get("path"), "")
 		if err != nil {
 			return nil, ErrNotFound
 		}
-		return object{"path": doc.Path, "layer": doc.Layer, "space": spaceName(doc.Space), "title": doc.Title, "meta": doc.Meta, "html": renderHTML(doc.Body), "source": doc.Source, "pending": doc.Pending}, nil
+		neighbors := &NeighborsResult{Path: doc.Path, Outgoing: []Neighbor{}, Backlinks: []Neighbor{}}
+		if doc.Layer == LayerKnowledge {
+			if n, err := h.Neighbors(doc.Path, ""); err == nil {
+				neighbors = n
+			}
+		}
+		supTarget := ""
+		if doc.SupersededBy != "" {
+			if resolved, ok := resolveMarkdownTarget(path.Dir(doc.Path), doc.SupersededBy); ok {
+				supTarget = resolved
+			}
+		}
+		return object{
+			"path":              doc.Path,
+			"layer":             doc.Layer,
+			"space":             spaceName(doc.Space),
+			"type":              doc.Type,
+			"title":             doc.Title,
+			"description":       doc.Description,
+			"status":            doc.Status,
+			"trust":             doc.Trust,
+			"demoted":           doc.Demoted,
+			"stale":             doc.Stale,
+			"stale_after":       doc.StaleAfter,
+			"superseded_by":     doc.SupersededBy,
+			"superseded_target": supTarget,
+			"tags":              doc.Tags,
+			"generated":         doc.Generated,
+			"verified":          doc.Verified,
+			"sources":           doc.Sources,
+			"outgoing":          neighbors.Outgoing,
+			"backlinks":         neighbors.Backlinks,
+			"meta":              doc.Meta,
+			"html":              renderHTML(doc.Body),
+			"source":            doc.Source,
+		}, nil
 	case operation == "doc" && post:
 		var request struct{ Path, Content, Base string }
 		if err := decode(&request); err != nil {
 			return nil, err
 		}
 		return object{"path": request.Path}, h.Edit(request.Path, request.Content, request.Base)
+	case operation == "doc-verify" && post:
+		var request struct {
+			Path       string `json:"path"`
+			By         string `json:"by"`
+			StaleAfter string `json:"stale_after"`
+			Reason     string `json:"reason"`
+		}
+		if err := decode(&request); err != nil {
+			return nil, err
+		}
+		by := request.By
+		if by == "" {
+			by = "human"
+		}
+		doc, err := h.VerifyDoc(request.Path, "", by, request.StaleAfter, request.Reason)
+		if err != nil {
+			return nil, err
+		}
+		return object{"path": doc.Path, "trust": doc.Trust}, nil
+	case operation == "doc-deprecate" && post:
+		var request struct {
+			Path         string `json:"path"`
+			SupersededBy string `json:"superseded_by"`
+			Reason       string `json:"reason"`
+		}
+		if err := decode(&request); err != nil {
+			return nil, err
+		}
+		doc, err := h.DeprecateDoc(request.Path, "", request.SupersededBy, request.Reason)
+		if err != nil {
+			return nil, err
+		}
+		return object{"path": doc.Path, "status": doc.Status}, nil
 	case operation == "doc-delete" && post:
 		var request struct{ Path string }
 		if err := decode(&request); err != nil {
 			return nil, err
 		}
-		return object{"path": request.Path}, h.Delete(request.Path)
+		rel, err := h.DeleteDoc(request.Path, "", "웹에서 삭제")
+		return object{"path": rel}, err
 	case operation == "search" && !post:
 		scope := Scope{All: true}
 		if id := get("scope"); id != "" && id != "all" {
@@ -238,48 +312,53 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 				return nil, err
 			}
 		}
-		hits, err := h.Search(get("q"), scope, nil, 50, false)
+		var types []string
+		if t := get("type"); t != "" {
+			types = []string{t}
+		}
+		hits, err := h.Search(SearchOptions{
+			Query:             get("q"),
+			Scope:             scope,
+			Types:             types,
+			Trust:             get("trust"),
+			IncludeDeprecated: get("deprecated") == "1",
+			IncludeTasks:      true,
+			Limit:             50,
+		})
 		return object{"items": hits}, err
-	case operation == "review" && !post:
-		review, err := h.Review()
+	case operation == "attention" && !post:
+		report, err := h.Attention(Scope{All: true})
 		if err != nil {
 			return nil, err
 		}
-		review.History, err = h.Decisions(20)
-		return review, err
-	case operation == "review-diff" && !post:
-		var diff string
-		var err error
-		if source := get("skill"); source != "" {
-			diff, err = h.SkillDiff(source)
-		} else {
-			diff, err = h.ReviewDiff(get("path"))
-		}
-		return object{"diff": diff}, err
-	case operation == "review-decision" && !post:
-		decision, diff, err := h.ReviewDecision(get("id"))
-		return object{"decision": decision, "diff": diff}, err
-	case (operation == "review-approve" || operation == "review-reject") && post:
-		var request struct {
-			Paths  []string `json:"paths"`
-			Reason string   `json:"reason"`
-		}
-		if err := decode(&request); err != nil {
+		report.History, err = h.History("", "", 20)
+		if err != nil {
 			return nil, err
 		}
-		act := h.ReviewApprove
-		if operation == "review-reject" {
-			act = h.ReviewReject
+		issues, err := h.Validate(Scope{All: true}, true)
+		if err != nil {
+			return nil, err
 		}
-		count, err := act(request.Paths, request.Reason)
-		return object{"count": count}, err
-	case operation == "review-undo" && post:
+		return object{
+			"items":   report.Items,
+			"skills":  report.Skills,
+			"history": report.History,
+			"issues":  issues,
+		}, nil
+	case operation == "history-diff" && !post:
+		if source := get("skill"); source != "" {
+			diff, err := h.SkillDiff(source)
+			return object{"diff": diff}, err
+		}
+		entry, diff, err := h.CommitDiff(get("id"))
+		return object{"entry": entry, "diff": diff}, err
+	case operation == "history-revert" && post:
 		var request struct{ ID string }
 		if err := decode(&request); err != nil {
 			return nil, err
 		}
-		decision, err := h.ReviewUndo(request.ID)
-		return object{"decision": decision}, err
+		entry, err := h.RevertCommit(request.ID)
+		return object{"entry": entry}, err
 	case operation == "skill-browse" && !post:
 		rel := get("path")
 		if rel == "" {
@@ -402,8 +481,8 @@ func metaFields(meta map[string]any) []object {
 	return fields
 }
 
-func (h Home) Edit(path, content, base string) error {
-	if !documentPath(path) {
+func (h Home) Edit(rel, content, base string) error {
+	if !documentPath(rel) {
 		return ErrInvalidPath
 	}
 	unlock, err := h.Lock()
@@ -411,16 +490,7 @@ func (h Home) Edit(path, content, base string) error {
 		return err
 	}
 	defer unlock()
-	pending, err := h.Pending()
-	if err != nil {
-		return err
-	}
-	for _, change := range pending {
-		if change.Path == path {
-			return errf("%w. 검토 화면에서 대기 중인 변경을 먼저 처리해 주세요", ErrConflict)
-		}
-	}
-	current, err := os.ReadFile(h.path(path))
+	current, err := os.ReadFile(h.path(rel))
 	if os.IsNotExist(err) {
 		return ErrNotFound
 	}
@@ -430,27 +500,23 @@ func (h Home) Edit(path, content, base string) error {
 	if string(current) != base {
 		return errf("%w. 문서를 다시 열어 주세요", ErrConflict)
 	}
-	if err := writeFile(h.path(path), content); err != nil {
+	if err := writeFile(h.path(rel), content); err != nil {
 		return err
 	}
-	return h.commit("직접 수정: "+path, path)
-}
-
-func (h Home) Delete(path string) error {
-	if !documentPath(path) {
-		return ErrInvalidPath
+	paths := []string{rel}
+	if _, layer, _, _ := locate(rel); layer == LayerKnowledge {
+		synced, err := h.syncIndexesUnlocked()
+		if err != nil {
+			return err
+		}
+		logPath, err := h.appendLog("Edited `" + rel + "` (human)")
+		if err != nil {
+			return err
+		}
+		paths = append(paths, logPath)
+		paths = append(paths, synced...)
 	}
-	unlock, err := h.Lock()
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	if err := os.Remove(h.path(path)); os.IsNotExist(err) {
-		return ErrNotFound
-	} else if err != nil {
-		return err
-	}
-	return h.commit("직접 삭제: "+path, path)
+	return h.commit("직접 수정: "+rel, paths...)
 }
 
 func Serve(ctx context.Context, h Home, host string, port int, help []HelpPage, ready func(string)) error {

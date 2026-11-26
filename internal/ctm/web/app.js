@@ -31,14 +31,17 @@ function icon(name, className = "") {
 }
 document.querySelectorAll("[data-icon]").forEach(node => node.replaceWith(icon(node.dataset.icon)));
 
-const LAYERS = {tasks: "작업", notes: "노트", memos: "메모"};
-const KINDS = {added: "추가", modified: "수정", deleted: "삭제"};
-const TYPES = {note: "노트", memo: "메모", skill: "내 스킬"};
+const TABS = {concepts: "지식", tasks: "작업"};
 const STATUSES = {doing: "진행 중", review: "확인 대기", blocked: "막힘", todo: "할 일"};
 const PRIORITIES = {high: "높음", normal: "보통", low: "낮음"};
-const DECISIONS = {approved: "승인", rejected: "되돌림", undone: "번복"};
+function trustLabelOf(trust, verifiedBy) {
+  if (trust === "human-reviewed") return "사람 확인";
+  const lower = (verifiedBy || "").toLowerCase();
+  if (trust === "machine-confirmed") return lower === "agent" || lower.startsWith("agent:") ? "AI 확인" : "자동 확인";
+  return "미확인";
+}
 
-let epoch = 0, doc = null, editing = false, review = null, change = null;
+let epoch = 0, doc = null, editing = false, change = null;
 let statusTimer, searchTimer, searchFocus, lastUrl = location.href;
 
 function el(tag, className = "", text = "") {
@@ -64,28 +67,32 @@ async function api(operation, params = {}, body = null) {
   return result;
 }
 function spaceLabel(id) { return id === "shared" ? "공용" : id; }
-function day(value) { return value ? String(value).slice(0, 10) : ""; }
 function moment(unix) {
   const d = new Date(unix * 1000), two = n => String(n).padStart(2, "0");
   return d.getFullYear() + "-" + two(d.getMonth() + 1) + "-" + two(d.getDate()) + " " + two(d.getHours()) + ":" + two(d.getMinutes());
 }
-function pathsLabel(paths) {
-  const memo = path => /(^|\/)memos\//.test(path), named = paths.filter(path => !memo(path));
-  if (!named.length) return paths.length ? "메모 " + paths.length + "개" : "변경 없음";
-  const first = named[0].startsWith("skills/own/") ? named[0].split("/")[2] : named[0].split("/").pop().replace(/\.(md|markdown)$/, "");
-  return first + (paths.length > 1 ? " 외 " + (paths.length - 1) + "건" : "");
-}
-function decisionSub(decision) { return DECISIONS[decision.kind] + " · " + moment(decision.at); }
 function button(id, action) { $(id).addEventListener("click", () => Promise.resolve().then(action).catch(report)); }
 function busy(node, on) { node.setAttribute("aria-busy", String(on)); node.disabled = on; }
 function empty(node, label) { node.replaceChildren(el("p", "empty-state", label)); }
+
+function trustMarks(item) {
+  const marks = [];
+  if (item.demoted) marks.push({label: "재확인 필요", warn: true});
+  if (item.stale) marks.push({label: "만료됨", warn: true});
+  if (item.status === "deprecated") marks.push({label: "폐기됨", warn: true});
+  return marks;
+}
 
 function row(title, {sub = "", excerpt = "", trailing = "", iconName = "file-text", marks = [], onClick}) {
   const wrap = el("div", "entry-wrap"); wrap.setAttribute("role", "listitem");
   const node = el("button", "file-row"); node.type = "button";
   node.append(icon(iconName, "item-icon"));
   const main = el("span", "item-main"), head = el("span", "item-title", title);
-  for (const mark of marks) head.append(" ", el("span", "mark", mark));
+  for (const mark of marks) {
+    const label = typeof mark === "string" ? mark : mark.label;
+    const cls = typeof mark === "object" && mark.warn ? "mark mark-warn" : "mark";
+    head.append(" ", el("span", cls, label));
+  }
   main.append(head);
   if (sub) main.append(el("span", "item-sub", sub));
   if (excerpt) main.append(el("span", "item-excerpt", excerpt));
@@ -119,16 +126,16 @@ async function render() {
   const p = params(), current = ++epoch;
   closeSearch(false);
   if (p.view) refreshBadge();
-  const views = {space: openSpace, doc: openDoc, review: openReview, change: openChange, "skill-file": openSkillFile, skills: openSkills, help: openHelp};
+  const views = {space: openSpace, doc: openDoc, attention: openAttention, change: openChange, "skill-file": openSkillFile, skills: openSkills, help: openHelp};
   await (views[p.view] || openOverview)(p, current);
 }
 function showBadge(count) {
-  const badge = $("review-badge");
+  const badge = $("attention-badge");
   badge.hidden = !count; badge.textContent = count;
-  $("review-open").setAttribute("aria-label", count ? "검토 " + count + "건" : "검토");
+  $("attention-open").setAttribute("aria-label", count ? "확인 " + count + "건" : "확인");
 }
 async function refreshBadge() {
-  try { showBadge((await api("review-count")).count); } catch (_) {}
+  try { showBadge((await api("attention-count")).count); } catch (_) {}
 }
 
 async function openOverview(_, current) {
@@ -136,14 +143,11 @@ async function openOverview(_, current) {
   try {
     const overview = await api("overview");
     if (current !== epoch) return;
-    showBadge(overview.review);
-    const banner = $("review-banner");
-    banner.hidden = !overview.review;
-    banner.replaceChildren(el("span", "", "검토를 기다리는 변경 " + overview.review + "건"), icon("chevron-right"));
+    showBadge(overview.attention);
     $("spaces").replaceChildren();
     for (const space of overview.spaces) {
-      const counts = ["노트 " + space.notes, space.tasks ? "작업 " + space.tasks : "", "메모 " + space.memos].filter(Boolean).join(" · ");
-      $("spaces").append(row(spaceLabel(space.id), {sub: counts, iconName: "folder", trailing: space.pending ? "검토 " + space.pending : "",
+      const counts = ["지식 " + space.concepts, space.tasks ? "작업 " + space.tasks : ""].filter(Boolean).join(" · ");
+      $("spaces").append(row(spaceLabel(space.id), {sub: counts, iconName: "folder", trailing: space.attention ? "확인 " + space.attention : "",
         onClick: () => go({view: "space", id: space.id})}));
     }
   } catch (error) { if (current === epoch) $("overview-error").textContent = error.message; }
@@ -151,7 +155,7 @@ async function openOverview(_, current) {
 
 async function openSpace(p, current) {
   show("space-view");
-  let tab = LAYERS[p.tab] ? p.tab : "notes";
+  let tab = TABS[p.tab] ? p.tab : "concepts";
   const selectTab = () => {
     for (const node of $("space-tabs").children) {
       const selected = node.dataset.tab === tab;
@@ -161,67 +165,149 @@ async function openSpace(p, current) {
   $("space-title").textContent = spaceLabel(p.id);
   if (p.id === "shared") $("tab-tasks").hidden = true;
   selectTab();
-  $("space-error").textContent = ""; $("space-state").textContent = ""; $("space-list").replaceChildren();
+  $("space-error").textContent = ""; $("space-list").replaceChildren();
   $("space-list").setAttribute("aria-busy", "true");
   try {
     const space = await api("space", {id: p.id});
     if (current !== epoch) return;
     $("tab-tasks").hidden = !space.tasks.length;
-    if (tab === "tasks" && !space.tasks.length) tab = "notes";
+    if (tab === "tasks" && !space.tasks.length) tab = "concepts";
     selectTab();
-    if (space.tidy === "awaiting_review") $("space-state").textContent = "정리 결과 검토 대기";
-    if (space.tidy === "in_progress") $("space-state").textContent = "정리 중";
     const list = $("space-list"), open = path => go({view: "doc", path});
     if (tab === "tasks") for (const task of space.tasks) {
       const meta = [STATUSES[task.status] || task.status, PRIORITIES[task.priority], task.owner && "@" + task.owner].filter(Boolean).join(" · ");
       list.append(row(task.title, {sub: meta, excerpt: task.problem ? "확인 필요: " + task.problem : task.next ? "다음: " + task.next : "", onClick: () => open(task.path)}));
     }
-    if (tab === "notes") for (const note of space.notes) {
-      list.append(row(note.title, {sub: note.description, marks: note.pending ? ["변경 대기"] : [],
-        trailing: "읽힘 " + note.reads, excerpt: note.verified ? "확인 " + note.verified : "", onClick: () => open(note.path)}));
+    if (tab === "concepts") for (const item of space.concepts) {
+      list.append(row(item.title, {
+        sub: item.description,
+        marks: trustMarks(item),
+        trailing: item.type || "",
+        excerpt: item.tags?.length ? "#" + item.tags.join(" #") : "",
+        onClick: () => open(item.path)
+      }));
     }
-    if (tab === "memos") for (const memo of space.memos) {
-      list.append(row(memo.title, {sub: [day(memo.created), memo.source && "근거: " + memo.source].filter(Boolean).join(" · "),
-        marks: memo.pending ? ["변경 대기"] : [], trailing: "다시 읽힘 " + memo.reads, onClick: () => open(memo.path)}));
-    }
-    if (!list.children.length) empty(list, {notes: "노트 없음", memos: "메모 없음"}[tab]);
+    if (!list.children.length) empty(list, {concepts: "지식 없음", tasks: "작업 없음"}[tab]);
   } catch (error) { if (current === epoch) $("space-error").textContent = error.message; }
   finally { if (current === epoch) $("space-list").setAttribute("aria-busy", "false"); }
 }
 
 function docHome(path) {
   const parts = path.split("/");
-  return parts[0] === "shared" ? {view: "space", id: "shared", tab: parts[1]} : {view: "space", id: parts[1], tab: parts[2]};
+  if (parts[0] === "tasks") return {view: "space", id: parts[1], tab: "tasks"};
+  if (parts[0] === "knowledge" && parts[1] === "shared") return {view: "space", id: "shared", tab: "concepts"};
+  if (parts[0] === "knowledge" && parts[1] === "workspaces") return {view: "space", id: parts[2], tab: "concepts"};
+  return {};
 }
 function showDocTab(source) {
   $("doc-tab-content").classList.toggle("selected", !source); $("doc-tab-content").setAttribute("aria-selected", String(!source));
   $("doc-tab-source").classList.toggle("selected", source); $("doc-tab-source").setAttribute("aria-selected", String(source));
   $("doc-content").hidden = source; $("doc-source").hidden = !source;
-  $("doc-actions").hidden = !source || !!doc?.pending;
+  const editable = doc && doc.layer !== "okf";
+  $("doc-actions").hidden = !source || !editable;
+  $("doc-verify-actions").hidden = source || !doc || doc.layer !== "knowledge";
   $("doc-raw").hidden = editing; $("doc-editor").hidden = !editing;
   $("doc-edit").hidden = editing; $("doc-cancel").hidden = !editing; $("doc-save").hidden = !editing;
+}
+function linkKnowledgeDocs(body, base) {
+  for (const link of body.querySelectorAll("a[href]")) {
+    const href = link.getAttribute("href");
+    if (/^([a-z][a-z0-9+.-]*:|#)/i.test(href)) continue;
+    let target;
+    try {
+      const cleanHref = href.split("#")[0].split("?")[0];
+      if (!cleanHref) continue;
+      if (cleanHref.startsWith("/")) {
+        const stripped = cleanHref.replace(/^\/+/, "");
+        target = stripped.startsWith("knowledge/") ? stripped : "knowledge/" + stripped;
+      } else {
+        target = decodeURIComponent(new URL(cleanHref, "http://okf/" + base).pathname.slice(1));
+      }
+    } catch (_) { continue; }
+    if (!target.startsWith("knowledge/")) continue;
+    const next = {view: "doc", path: target};
+    link.href = "/?" + new URLSearchParams(next);
+    link.addEventListener("click", event => { if (event.ctrlKey || event.metaKey || event.shiftKey) return; event.preventDefault(); go(next).catch(report); });
+  }
 }
 async function openDoc(p, current) {
   show("doc-view"); doc = null; editing = false;
   $("doc-title").textContent = ""; $("doc-path").textContent = p.path || ""; $("doc-error").textContent = "";
-  $("doc-content").replaceChildren(); $("doc-raw").textContent = ""; $("doc-pending").hidden = true;
+  $("doc-content").replaceChildren(); $("doc-raw").textContent = "";
+  $("doc-more-wrap").hidden = true;
   showDocTab(false);
   try {
     const loaded = await api("doc", {path: p.path});
     if (current !== epoch) return;
     doc = loaded;
-    $("doc-title").textContent = doc.title; $("doc-path").textContent = spaceLabel(doc.space) + " · " + LAYERS[doc.layer];
+    const isKnowledge = doc.layer === "knowledge", isTask = doc.layer === "tasks";
+    $("doc-title").textContent = doc.title;
+    $("doc-path").textContent = isKnowledge ? spaceLabel(doc.space) + " · " + (doc.type || "concept") : isTask ? spaceLabel(doc.space) + " · 작업" : doc.path;
+    $("doc-more-wrap").hidden = doc.layer === "okf";
+    $("doc-deprecate").hidden = !isKnowledge || doc.status === "deprecated";
+
     const meta = el("dl", "meta");
-    for (const key of ["description", "source", "verified", "created", "status", "priority", "owner", "updated"]) {
-      if (doc.meta[key] === undefined || doc.meta[key] === "") continue;
-      meta.append(el("dt", "", {description: "언제 필요한지", source: "근거", verified: "확인한 날", created: "남긴 때", status: "상태", priority: "우선순위", owner: "담당", updated: "갱신"}[key]), el("dd", "", String(doc.meta[key])));
+    const addMeta = (label, value) => { if (value) meta.append(el("dt", "", label), el("dd", "", value)); };
+    if (isKnowledge) {
+      addMeta("종류", doc.type);
+      const latest = doc.verified?.length ? doc.verified[doc.verified.length - 1] : null;
+      const trustParts = [doc.demoted ? "재확인 필요" : trustLabelOf(doc.trust, latest?.by)];
+      if (doc.stale) trustParts.push("만료됨");
+      if (!doc.demoted && latest) {
+        const actor = latest.by && !["human", "agent", "process"].includes(latest.by.toLowerCase()) ? latest.by : "";
+        const date = latest.at ? String(latest.at).slice(0, 10) : "";
+        const detail = [actor, date].filter(Boolean).join(" · ");
+        if (detail) trustParts.push(detail);
+      }
+      addMeta("확인", trustParts.join(" · "));
+      addMeta("설명", doc.description);
+      const statusText = doc.status === "deprecated" ? "폐기됨" : doc.status;
+      if (statusText || doc.superseded_target) {
+        meta.append(el("dt", "", "상태"));
+        const dd = el("dd", "", statusText || "");
+        if (doc.superseded_target) {
+          const link = el("button", "text-button", "대체 문서 보기"); link.type = "button";
+          link.addEventListener("click", () => go({view: "doc", path: doc.superseded_target}).catch(report));
+          if (statusText) dd.append(" · ");
+          dd.append(link);
+        }
+        meta.append(dd);
+      }
+      if (doc.tags?.length) addMeta("태그", doc.tags.join(", "));
+      addMeta("만료일", doc.stale_after);
+      if (doc.generated) addMeta("작성", [doc.generated.by, doc.generated.at ? String(doc.generated.at).slice(0, 10) : ""].filter(Boolean).join(" · "));
+      if (doc.sources?.length) addMeta("근거", doc.sources.map(s => s.resource || s.title || s.id).filter(Boolean).join("\n"));
+    } else if (isTask) {
+      for (const [k, label] of [["status", "상태"], ["priority", "우선순위"], ["owner", "담당"], ["updated", "갱신"]]) {
+        if (doc.meta[k]) addMeta(label, String(doc.meta[k]));
+      }
     }
     const body = el("div", "markdown"); body.innerHTML = doc.html;
-    $("doc-content").replaceChildren(...(meta.children.length ? [meta] : []), body);
+    if (isKnowledge || doc.layer === "okf") linkKnowledgeDocs(body, doc.path);
+
+    const nodes = [];
+    if (meta.children.length) nodes.push(meta);
+    nodes.push(body);
+    if (doc.outgoing?.length || doc.backlinks?.length) {
+      const graph = el("section", "graph-box");
+      if (doc.outgoing?.length) {
+        graph.append(el("h2", "graph-heading", "연결된 지식"));
+        const list = el("div", "entries"); list.setAttribute("role", "list");
+        for (const n of doc.outgoing) list.append(row(n.title, {sub: n.description || n.path, trailing: n.type || "", onClick: () => go({view: "doc", path: n.path})}));
+        graph.append(list);
+      }
+      if (doc.backlinks?.length) {
+        graph.append(el("h2", "graph-heading", "역링크"));
+        const list = el("div", "entries"); list.setAttribute("role", "list");
+        for (const n of doc.backlinks) list.append(row(n.title, {sub: n.description || n.path, trailing: n.type || "", onClick: () => go({view: "doc", path: n.path})}));
+        graph.append(list);
+      }
+      nodes.push(graph);
+    }
+    $("doc-content").replaceChildren(...nodes);
     $("doc-raw").textContent = doc.source;
-    $("doc-pending").hidden = !doc.pending;
     showDocTab(false);
-  } catch (error) { if (current === epoch) $("doc-error").textContent = error.code === "not_found" ? "문서 없음 · 지워졌거나 승인 전" : error.message; }
+  } catch (error) { if (current === epoch) $("doc-error").textContent = error.code === "not_found" ? "문서 없음" : error.message; }
 }
 function dirty() { return editing && $("doc-editor").value !== doc?.source; }
 async function leaveEdit() {
@@ -240,6 +326,24 @@ async function saveDoc() {
   } catch (error) { $("doc-error").textContent = error.message; }
   finally { busy($("doc-save"), false); }
 }
+async function verifyDoc() {
+  if (!doc) return;
+  busy($("doc-verify"), true);
+  try {
+    await api("doc-verify", {}, {path: doc.path, by: "human"});
+    message("확인 표시됨");
+    await render();
+  } catch (error) { $("doc-error").textContent = error.message; }
+  finally { busy($("doc-verify"), false); }
+}
+async function deprecateDoc() {
+  closeMenu();
+  if (!doc) return;
+  const target = doc;
+  const ok = await fieldDialog({title: "이 문서를 폐기할까요?", target: target.title, label: "대체 문서 경로 (선택)", ok: "폐기 표시",
+    run: sup => api("doc-deprecate", {}, {path: target.path, superseded_by: sup})});
+  if (ok) await render();
+}
 async function deleteDoc() {
   closeMenu();
   if (!doc) return;
@@ -249,43 +353,46 @@ async function deleteDoc() {
   if (ok) await go(docHome(target.path), true);
 }
 
-function decisionText(decision) {
-  if (!decision) return "";
-  if (decision.as === "promoted") return "노트로 올림: " + decision.note;
-  if (decision.as === "dropped") return "버림: " + decision.reason;
-  return "";
-}
-function tidyText(tidy) {
-  const s = tidy.summary;
-  if (!tidy.finished || !s) return spaceLabel(tidy.space) + " 정리 중";
-  return spaceLabel(tidy.space) + " 정리 결과 · 노트로 올림 " + s.promoted + " · 버림 " + s.dropped + " · 본문 " + s.lines_before + "줄 → " + s.lines_after + "줄";
-}
-async function openReview(_, current) {
-  show("review-view"); $("review-error").textContent = ""; $("review-list").replaceChildren(); $("review-tidy").replaceChildren();
-  $("review-history").hidden = true; $("history-list").replaceChildren();
-  $("approve-all").hidden = true; $("review-count").textContent = "";
+async function openAttention(_, current) {
+  show("attention-view"); $("attention-error").textContent = ""; $("attention-list").replaceChildren();
+  $("validation-section").hidden = true; $("validation-list").replaceChildren();
+  $("history-section").hidden = true; $("history-list").replaceChildren();
+  $("attention-count").textContent = "";
   try {
-    review = await api("review");
+    const data = await api("attention");
     if (current !== epoch) return;
-    const total = review.items.length + review.skills.length;
-    $("review-count").textContent = total ? total + "건" : "";
-    $("approve-all").hidden = !review.items.length;
-    for (const tidy of review.tidy) $("review-tidy").append(el("p", "notice", tidyText(tidy)));
-    for (const item of review.items) {
-      $("review-list").append(row(item.title || item.path, {sub: [TYPES[item.type], KINDS[item.kind], item.type === "skill" ? "" : spaceLabel(item.space)].filter(Boolean).join(" · "),
-        excerpt: decisionText(item.decision), onClick: () => go({view: "change", path: item.path})}));
+    const total = data.items.length + data.skills.length;
+    $("attention-count").textContent = total ? total + "건" : "";
+    for (const item of data.items) {
+      $("attention-list").append(row(item.title, {
+        sub: [spaceLabel(item.space), item.type, item.description].filter(Boolean).join(" · "),
+        marks: trustMarks(item),
+        onClick: () => go({view: "doc", path: item.path})
+      }));
     }
-    for (const update of review.skills) {
-      $("review-list").append(row(update.source, {iconName: "layers", sub: update.kind === "modified" ? "직접 수정됨" : "새 버전 · 변경 " + update.behind + "개",
+    for (const update of data.skills) {
+      $("attention-list").append(row(update.source, {iconName: "layers", sub: update.kind === "modified" ? "직접 수정됨" : "새 버전 · 변경 " + update.behind + "개",
         excerpt: update.kind === "modified" ? "" : update.log.split("\n")[0], onClick: () => go({view: "change", skill: update.source})}));
     }
-    if (!total) empty($("review-list"), "검토할 변경 없음");
-    for (const decision of review.history || []) {
-      $("history-list").append(row(pathsLabel(decision.paths), {iconName: "check", sub: decisionSub(decision), marks: decision.undone ? ["번복됨"] : [],
-        excerpt: decision.reason ? "이유: " + decision.reason : "", onClick: () => go({view: "change", decision: decision.id})}));
+    if (!total) empty($("attention-list"), "확인할 항목 없음");
+    for (const issue of data.issues || []) {
+      $("validation-list").append(row(issue.path, {
+        sub: issue.message,
+        marks: [{label: issue.severity === "error" ? "오류" : "경고", warn: true}],
+        onClick: () => go({view: "doc", path: issue.path})
+      }));
     }
-    $("review-history").hidden = !$("history-list").children.length;
-  } catch (error) { if (current === epoch) $("review-error").textContent = error.message; }
+    $("validation-section").hidden = !$("validation-list").children.length;
+    for (const entry of data.history || []) {
+      $("history-list").append(row(entry.subject, {
+        iconName: "check",
+        sub: moment(entry.at) + " · " + entry.id.slice(0, 8),
+        excerpt: entry.body || "",
+        onClick: () => go({view: "change", commit: entry.id})
+      }));
+    }
+    $("history-section").hidden = !$("history-list").children.length;
+  } catch (error) { if (current === epoch) $("attention-error").textContent = error.message; }
 }
 function renderDiff(target, diff, everyFile = false) {
   target.replaceChildren();
@@ -301,58 +408,50 @@ function renderDiff(target, diff, everyFile = false) {
 }
 async function openChange(p, current) {
   show("change-view"); change = null;
-  $("change-error").textContent = ""; $("change-diff").replaceChildren(); $("change-decision").textContent = "";
+  $("change-error").textContent = ""; $("change-diff").replaceChildren(); $("change-detail").textContent = "";
   $("change-title").textContent = ""; $("change-sub").textContent = "";
   $("change-approve").hidden = true; $("change-reject").hidden = true;
   try {
-    if (p.decision) {
-      const result = await api("review-decision", {id: p.decision});
+    if (p.commit) {
+      const result = await api("history-diff", {id: p.commit});
       if (current !== epoch) return;
-      const decision = result.decision, open = decision.kind !== "undone" && !decision.undone;
-      change = {decision: decision.id, kind: decision.kind, title: pathsLabel(decision.paths)};
-      $("change-title").textContent = change.title;
-      $("change-sub").textContent = decisionSub(decision) + " · " + decision.paths.length + "건";
-      $("change-decision").textContent = [decision.reason && "이유: " + decision.reason, decision.undone && "번복된 결정"].filter(Boolean).join(" ");
-      $("change-reject").textContent = decision.kind === "approved" ? "이 변경 되돌리기" : "이 변경 반영하기"; $("change-reject").hidden = !open;
-      renderDiff($("change-diff"), result.diff, decision.paths.length > 1);
+      const entry = result.entry;
+      change = {commit: entry.id, title: entry.subject};
+      $("change-title").textContent = entry.subject;
+      $("change-sub").textContent = moment(entry.at) + " · " + entry.id.slice(0, 10);
+      $("change-detail").textContent = entry.body || "";
+      $("change-reject").textContent = "이 변경 되돌리기"; $("change-reject").hidden = false;
+      renderDiff($("change-diff"), result.diff, (entry.paths?.length || 0) > 1);
       $("change-title").focus();
       return;
     }
-    const [list, detail] = await Promise.all([api("review"), api("review-diff", p.skill ? {skill: p.skill} : {path: p.path})]);
-    if (current !== epoch) return;
     if (p.skill) {
-      const update = list.skills.find(item => item.source === p.skill);
+      const [data, detail] = await Promise.all([api("attention"), api("history-diff", {skill: p.skill})]);
+      if (current !== epoch) return;
+      const update = data.skills.find(item => item.source === p.skill);
       if (!update) throw Object.assign(new Error(), {code: "not_found"});
       change = {skill: p.skill, kind: update.kind};
       $("change-title").textContent = p.skill;
       $("change-sub").textContent = update.kind === "modified" ? "직접 수정됨" : "받아 온 스킬의 새 버전 · 변경 " + update.behind + "개";
       $("change-approve").textContent = "새 버전 반영"; $("change-approve").hidden = update.kind === "modified";
       $("change-reject").textContent = update.kind === "modified" ? "수정 되돌리기" : "이번 버전 건너뛰기";
-    } else {
-      const item = list.items.find(item => item.path === p.path);
-      if (!item) throw Object.assign(new Error(), {code: "not_found"});
-      change = {path: item.path, title: item.title || item.path};
-      $("change-title").textContent = change.title;
-      $("change-sub").textContent = [TYPES[item.type], KINDS[item.kind], item.path].join(" · ");
-      $("change-decision").textContent = decisionText(item.decision);
-      $("change-approve").textContent = "승인"; $("change-approve").hidden = false;
-      $("change-reject").textContent = "되돌리기";
+      $("change-reject").hidden = false;
+      renderDiff($("change-diff"), detail.diff);
+      $("change-title").focus();
+      return;
     }
-    $("change-reject").hidden = false;
-    renderDiff($("change-diff"), detail.diff);
-    $("change-title").focus();
+    throw Object.assign(new Error(), {code: "not_found"});
   } catch (error) {
-    if (current === epoch) $("change-error").textContent = error.code !== "not_found" ? error.message : p.decision ? "결정 없음" : "이미 처리된 변경";
+    if (current === epoch) $("change-error").textContent = error.code !== "not_found" ? error.message : "대상 없음";
   }
 }
 async function decide(approve) {
   if (!change) return;
   const target = change;
-  if (target.decision) {
-    const approved = target.kind === "approved";
-    if (!(await confirmDialog({title: approved ? "승인된 변경을 되돌릴까요?" : "되돌렸던 변경을 반영할까요?", target: target.title,
-      ok: approved ? "되돌리기" : "반영하기", danger: approved, run: () => api("review-undo", {}, {id: target.decision})}))) return;
-    await go({view: "review"}, true);
+  if (target.commit) {
+    if (!(await confirmDialog({title: "이 변경을 되돌릴까요?", target: target.title, ok: "되돌리기", danger: true,
+      run: () => api("history-revert", {}, {id: target.commit})}))) return;
+    await go({view: "attention"}, true);
     return;
   }
   if (target.skill) {
@@ -364,21 +463,8 @@ async function decide(approve) {
       try { await api("skill-resolve", {}, {source: target.skill, action}); }
       finally { busy($("change-approve"), false); busy($("change-reject"), false); }
     }
-  } else if (approve) {
-    busy($("change-approve"), true);
-    try { await api("review-approve", {}, {paths: [target.path]}); } finally { busy($("change-approve"), false); }
-  } else {
-    if (!(await confirmDialog({title: "이 변경을 되돌릴까요?", target: target.title, ok: "되돌리기", danger: true,
-      run: () => api("review-reject", {}, {paths: [target.path]})}))) return;
+    await go({view: "attention"}, true);
   }
-  await go({view: "review"}, true);
-}
-async function approveAll() {
-  const count = review?.items.length || 0;
-  if (!count) return;
-  if (!(await confirmDialog({title: "변경 " + count + "건을 모두 승인할까요?", ok: "모두 승인",
-    run: () => api("review-approve", {}, {paths: []})}))) return;
-  await render();
 }
 
 const LIBRARY = "skills", OWN = "skills/own";
@@ -405,7 +491,7 @@ async function openSkills(p, current) {
   const path = p.path || LIBRARY, root = path === LIBRARY;
   if (fresh) {
     library = null;
-    $("skills-list").replaceChildren(); $("skills-notice").hidden = true; $("skill-use").hidden = true; $("skills-actions").hidden = true;
+    $("skills-list").replaceChildren(); $("skills-update-open").hidden = true; $("skill-use").hidden = true; $("skills-actions").hidden = true;
     $("skills-path").textContent = "";
   }
   $("skills-error").textContent = "";
@@ -416,15 +502,13 @@ async function openSkills(p, current) {
     const folder = await api("skill-browse", {path});
     if (current !== epoch) return;
     library = folder;
-    $("skills-notice").hidden = true; $("skill-use").hidden = true;
+    $("skills-update-open").hidden = true; $("skill-use").hidden = true;
     const sourceRoot = !root && path === sourceRootOf(path);
     $("skills-path").textContent = root ? "" : sourceRoot ? folder.url || "" : skillCrumbs(path).slice(0, -1).join(" / ");
     if (sourceRoot && folder.update) {
-      const notice = $("skills-notice");
-      notice.replaceChildren(folder.update.kind === "modified" ? "직접 수정됨 " : "새 버전 있음 ");
-      const open = el("button", "text-button", "변경 보기"); open.type = "button";
-      open.addEventListener("click", () => go({view: "change", skill: folder.source}).catch(report));
-      notice.append(open); notice.hidden = false;
+      const btn = $("skills-update-open");
+      btn.textContent = folder.update.kind === "modified" ? "수정 보기" : "새 버전 보기";
+      btn.hidden = false;
     }
     if (folder.skill) {
       const skill = folder.skill, toggle = $("skill-switch");
@@ -684,28 +768,30 @@ async function runSearch() {
   if ($("query").value.trim() !== query || $("search-panel").hidden) return;
   $("search-results").replaceChildren(); $("search-count").textContent = result.items.length + "개";
   for (const hit of result.items) {
-    $("search-results").append(row(hit.title, {sub: spaceLabel(hit.space || "shared") + " · " + LAYERS[hit.layer], excerpt: hit.snippet === hit.title ? "" : hit.snippet,
+    const sub = hit.layer === "tasks" ? spaceLabel(hit.space) + " · 작업" : [spaceLabel(hit.space || "shared"), hit.type].filter(Boolean).join(" · ");
+    $("search-results").append(row(hit.title, {sub, marks: hit.layer === "knowledge" ? trustMarks(hit) : [], excerpt: hit.snippet === hit.title ? "" : hit.snippet,
       onClick: () => go({view: "doc", path: hit.path})}));
   }
   if (!result.items.length) empty($("search-results"), "결과 없음");
 }
 
-button("review-open", () => go({view: "review"})); button("review-banner", () => go({view: "review"}));
+button("attention-open", () => go({view: "attention"}));
+button("skills-update-open", () => { if (library?.source) go({view: "change", skill: library.source}); });
+button("open-log", () => go({view: "doc", path: "knowledge/log.md"}));
 button("skills-open", () => go({view: "skills"})); button("help-open", () => go({view: "help"}));
-button("space-back", () => go({})); button("doc-back", () => go(doc ? docHome(doc.path) : docHome(params().path || "shared/notes/x")));
-button("change-back", () => go({view: "review"})); button("help-back", () => go(params().command ? {view: "help"} : {}));
+button("space-back", () => go({})); button("doc-back", () => go(doc ? docHome(doc.path) : docHome(params().path || "")));
+button("change-back", () => go({view: "attention"})); button("help-back", () => go(params().command ? {view: "help"} : {}));
 for (const node of $("space-tabs").children) node.addEventListener("click", () => go({view: "space", id: params().id, tab: node.dataset.tab}, true).catch(report));
 button("doc-tab-content", async () => { if (await leaveEdit()) showDocTab(false); });
 button("doc-tab-source", () => showDocTab(true));
 button("doc-edit", () => { if (!doc) return; editing = true; $("doc-editor").value = doc.source; showDocTab(true); $("doc-editor").focus(); });
 button("doc-cancel", async () => { if (await leaveEdit()) showDocTab(true); });
-button("doc-save", saveDoc); button("doc-delete", deleteDoc);
-button("doc-review", () => go({view: "change", path: doc.path}));
+button("doc-save", saveDoc); button("doc-verify", verifyDoc); button("doc-deprecate", deprecateDoc); button("doc-delete", deleteDoc);
 button("doc-more", () => toggleMenu($("doc-more"), $("doc-menu"))); button("skills-more", () => toggleMenu($("skills-more"), $("skills-menu")));
 button("skills-back", () => goSkills(skillParent(params().path))); button("skill-switch", toggleSkill);
 button("skill-file-back", () => goSkills(skillParent(params().path)));
 button("skill-file-tab-content", () => showSkillFileTab(false)); button("skill-file-tab-source", () => showSkillFileTab(true));
-button("change-approve", () => decide(true)); button("change-reject", () => decide(false)); button("approve-all", approveAll);
+button("change-approve", () => decide(true)); button("change-reject", () => decide(false));
 button("skill-add", () => { $("add-url").value = ""; $("add-error").textContent = ""; $("add-dialog").showModal(); $("add-url").focus(); });
 button("add-cancel", () => { if (!$("add-submit").disabled) { $("add-dialog").close(); $("skill-add").focus(); } });
 $("add-dialog").addEventListener("cancel", event => { if ($("add-submit").disabled) event.preventDefault(); });
@@ -715,7 +801,7 @@ $("add-form").addEventListener("submit", async event => {
   if (!url) { $("add-error").textContent = "저장소 주소를 입력해 주세요."; return; }
   busy($("add-submit"), true); $("add-error").textContent = "";
   try {
-    const source = await api("skill-add", {}, {url});
+    await api("skill-add", {}, {url});
     $("add-dialog").close();
     await render();
   } catch (error) { $("add-error").textContent = error.message; }

@@ -14,7 +14,7 @@
       <a class="brand" id="home" href="/" aria-label="CTM 홈"><span class="brand-mark">C</span><span>CTM</span></a>
       <div class="topbar-actions">
         <button id="search-open" class="icon-button" type="button" aria-label="검색" title="검색"><span data-icon="search"></span></button>
-        <button id="review-open" class="icon-button badge-button" type="button" aria-label="검토" title="검토"><span data-icon="check"></span><span id="review-badge" class="badge" hidden></span></button>
+        <button id="attention-open" class="icon-button badge-button" type="button" aria-label="확인" title="확인"><span data-icon="check"></span><span id="attention-badge" class="badge" hidden></span></button>
         <button id="skills-open" class="icon-button" type="button" aria-label="스킬" title="스킬"><span data-icon="layers"></span></button>
         <button id="theme-toggle" class="icon-button" type="button" aria-label="테마" title="테마" aria-expanded="false" aria-controls="theme-menu"><span data-icon="monitor"></span></button>
         <button id="help-open" class="icon-button" type="button" aria-label="도움말" title="도움말"><span data-icon="book"></span></button>
@@ -27,10 +27,12 @@
     </div>
   </header>
   <main>
-    <section id="overview-view" class="view" aria-label="기억">
+    <section id="overview-view" class="view" aria-label="지식">
       <div class="view-shell">
-        <div class="collection-head"><div class="collection-heading"><h1>기억</h1></div></div>
-        <button id="review-banner" class="banner" type="button" hidden></button>
+        <div class="collection-head">
+          <div class="collection-heading"><h1>지식</h1></div>
+          <div class="collection-actions"><button id="open-log" class="quiet-button" type="button">변경 로그</button></div>
+        </div>
         <p id="overview-error" class="inline-error" role="alert"></p>
         <div id="spaces" class="entries" role="list" aria-label="워크스페이스"></div>
       </div>
@@ -38,16 +40,14 @@
 
     <section id="space-view" class="view" aria-label="워크스페이스" hidden>
       <div class="view-shell">
-        <div class="location-bar"><button id="space-back" class="icon-button" type="button" aria-label="기억 목록" title="기억 목록"><span data-icon="arrow-left"></span></button></div>
+        <div class="location-bar"><button id="space-back" class="icon-button" type="button" aria-label="지식 목록" title="지식 목록"><span data-icon="arrow-left"></span></button></div>
         <div class="collection-head"><div class="collection-heading"><h1 id="space-title"></h1></div></div>
         <div class="reader-subbar">
           <div id="space-tabs" class="tabs" role="tablist" aria-label="종류">
-            <button id="tab-notes" role="tab" aria-controls="space-list" type="button" data-tab="notes">노트</button>
+            <button id="tab-concepts" role="tab" aria-controls="space-list" type="button" data-tab="concepts">지식</button>
             <button id="tab-tasks" role="tab" aria-controls="space-list" type="button" data-tab="tasks" hidden>작업</button>
-            <button id="tab-memos" role="tab" aria-controls="space-list" type="button" data-tab="memos">메모</button>
           </div>
         </div>
-        <p id="space-state" class="state-line" role="status"></p>
         <p id="space-error" class="inline-error" role="alert"></p>
         <div id="space-list" class="entries" role="tabpanel"></div>
       </div>
@@ -58,9 +58,10 @@
         <div class="reader-bar">
           <button id="doc-back" class="icon-button" type="button" aria-label="목록" title="목록"><span data-icon="arrow-left"></span></button>
           <div class="reader-title"><h1 id="doc-title"></h1><p id="doc-path"></p></div>
-          <div class="actions-menu">
+          <div id="doc-more-wrap" class="actions-menu">
             <button id="doc-more" class="icon-button" type="button" aria-label="더보기" aria-haspopup="menu" aria-expanded="false" aria-controls="doc-menu"><span data-icon="more"></span></button>
             <div id="doc-menu" class="dropdown-menu" role="menu" aria-labelledby="doc-more" hidden>
+              <button id="doc-deprecate" type="button" role="menuitem">폐기 표시</button>
               <button id="doc-delete" class="danger-text" type="button" role="menuitem">문서 삭제</button>
             </div>
           </div>
@@ -70,13 +71,15 @@
             <button id="doc-tab-content" role="tab" aria-controls="doc-content" type="button">내용</button>
             <button id="doc-tab-source" role="tab" aria-controls="doc-source" type="button">원문</button>
           </div>
+          <div id="doc-verify-actions" class="editor-actions" hidden>
+            <button id="doc-verify" class="quiet-button" type="button">확인 표시</button>
+          </div>
           <div id="doc-actions" class="editor-actions" hidden>
             <button id="doc-edit" class="quiet-button" type="button"><span data-icon="edit"></span>편집</button>
             <button id="doc-cancel" class="quiet-button" type="button" hidden>취소</button>
             <button id="doc-save" class="primary-button" type="button" hidden>저장</button>
           </div>
         </div>
-        <p id="doc-pending" class="notice" hidden><span>승인된 내용 표시 중 · 검토 대기 변경 있음</span> <button id="doc-review" class="text-button" type="button">변경 보기</button></p>
         <p id="doc-error" class="inline-error" role="alert"></p>
         <article id="doc-content" class="file-content" role="tabpanel" aria-labelledby="doc-tab-content"></article>
         <article id="doc-source" class="file-content raw-file" role="tabpanel" aria-labelledby="doc-tab-source" hidden>
@@ -85,18 +88,20 @@
       </div>
     </section>
 
-    <section id="review-view" class="view" aria-label="검토" hidden>
+    <section id="attention-view" class="view" aria-label="확인" hidden>
       <div class="view-shell">
         <div class="collection-head">
-          <div class="collection-heading"><h1>검토</h1><span id="review-count" class="count"></span></div>
-          <div class="collection-actions"><button id="approve-all" class="primary-button" type="button" hidden>모두 승인</button></div>
+          <div class="collection-heading"><h1>확인</h1><span id="attention-count" class="count"></span></div>
         </div>
-        <p id="review-error" class="inline-error" role="alert"></p>
-        <div id="review-tidy"></div>
-        <div id="review-list" class="entries" role="list" aria-label="검토를 기다리는 변경"></div>
-        <section id="review-history" class="history-group" aria-labelledby="history-title" hidden>
-          <div class="group-head"><div class="group-title"><h2 id="history-title">최근 결정</h2></div></div>
-          <div id="history-list" class="entries" role="list" aria-label="최근 결정"></div>
+        <p id="attention-error" class="inline-error" role="alert"></p>
+        <div id="attention-list" class="entries" role="list" aria-label="확인 필요한 항목"></div>
+        <section id="validation-section" class="history-group" aria-labelledby="validation-title" hidden>
+          <div class="group-head"><div class="group-title"><h2 id="validation-title">문서 검사</h2></div></div>
+          <div id="validation-list" class="entries" role="list" aria-label="문서 검사 결과"></div>
+        </section>
+        <section id="history-section" class="history-group" aria-labelledby="history-title" hidden>
+          <div class="group-head"><div class="group-title"><h2 id="history-title">최근 변경</h2></div></div>
+          <div id="history-list" class="entries" role="list" aria-label="최근 변경"></div>
         </section>
       </div>
     </section>
@@ -104,10 +109,10 @@
     <section id="change-view" class="view" aria-label="변경 내용" hidden>
       <div class="view-shell reader-shell">
         <div class="reader-bar">
-          <button id="change-back" class="icon-button" type="button" aria-label="검토 목록" title="검토 목록"><span data-icon="arrow-left"></span></button>
+          <button id="change-back" class="icon-button" type="button" aria-label="확인 목록" title="확인 목록"><span data-icon="arrow-left"></span></button>
           <div class="reader-title"><h1 id="change-title" tabindex="-1"></h1><p id="change-sub"></p></div>
         </div>
-        <p id="change-decision" class="state-line"></p>
+        <p id="change-detail" class="state-line"></p>
         <p id="change-error" class="inline-error" role="alert"></p>
         <pre id="change-diff" class="history-code" tabindex="0" aria-label="변경 내용"></pre>
         <div class="decision-actions">
@@ -124,6 +129,7 @@
           <div class="collection-heading"><h1 id="skills-title">스킬</h1></div>
           <div class="collection-actions">
             <button id="skill-add" class="primary-button" type="button">묶음 받기</button>
+            <button id="skills-update-open" class="quiet-button" type="button" hidden>변경 보기</button>
             <div id="skills-actions" class="actions-menu" hidden>
               <button id="skills-more" class="icon-button" type="button" aria-label="더보기" aria-haspopup="menu" aria-expanded="false" aria-controls="skills-menu"><span data-icon="more"></span></button>
               <div id="skills-menu" class="dropdown-menu" role="menu" aria-labelledby="skills-more" hidden></div>
@@ -131,7 +137,6 @@
           </div>
         </div>
         <p id="skills-path" class="path-line"></p>
-        <p id="skills-notice" class="notice" hidden></p>
         <div id="skill-use" class="skill-row" hidden>
           <div class="item-main"><span class="item-title">사용</span><span id="skill-use-sub" class="item-sub"></span></div>
           <button id="skill-switch" class="switch" type="button" role="switch" aria-checked="false"><span class="switch-state"></span></button>

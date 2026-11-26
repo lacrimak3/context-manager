@@ -71,7 +71,7 @@ func (h Home) status(paths ...string) ([]Change, error) {
 		if len(entry) < 4 {
 			continue
 		}
-		x, y, path := entry[0], entry[1], entry[3:]
+		x, y, rel := entry[0], entry[1], entry[3:]
 		if x == 'R' || x == 'C' {
 			i++
 		}
@@ -82,7 +82,7 @@ func (h Home) status(paths ...string) ([]Change, error) {
 		case x == 'D' || y == 'D':
 			kind = "deleted"
 		}
-		changes = append(changes, Change{path, kind})
+		changes = append(changes, Change{rel, kind})
 	}
 	sort.Slice(changes, func(i, j int) bool { return changes[i].Path < changes[j].Path })
 	return changes, nil
@@ -108,14 +108,14 @@ func (h Home) approvedAll(paths []string) (map[string]string, error) {
 		return out, nil
 	}
 	input := ""
-	for _, path := range paths {
-		input += "HEAD:" + path + "\n"
+	for _, rel := range paths {
+		input += "HEAD:" + rel + "\n"
 	}
 	raw, err := h.git([]byte(input), "cat-file", "--batch")
 	if err != nil {
 		return nil, err
 	}
-	for _, path := range paths {
+	for _, rel := range paths {
 		line, rest, _ := strings.Cut(raw, "\n")
 		fields := strings.Fields(line)
 		if len(fields) != 3 || fields[1] != "blob" {
@@ -126,13 +126,13 @@ func (h Home) approvedAll(paths []string) (map[string]string, error) {
 		if err != nil || size > len(rest) {
 			return nil, errf("Git 출력을 읽을 수 없습니다")
 		}
-		out[path], raw = rest[:size], strings.TrimPrefix(rest[size:], "\n")
+		out[rel], raw = rest[:size], strings.TrimPrefix(rest[size:], "\n")
 	}
 	return out, nil
 }
 
-func (h Home) approved(path string) (string, bool, error) {
-	out, code, err := runGit(h.Dir, nil, "show", "HEAD:"+path)
+func (h Home) approved(rel string) (string, bool, error) {
+	out, code, err := runGit(h.Dir, nil, "show", "HEAD:"+rel)
 	if code == 128 {
 		return "", false, nil
 	}
@@ -170,19 +170,19 @@ func (h Home) commitTasks(message string) error {
 	return h.commit(message, paths...)
 }
 
-func (h Home) restore(path string) error {
-	if _, ok, err := h.approved(path); err != nil {
+func (h Home) restore(rel string) error {
+	if _, ok, err := h.approved(rel); err != nil {
 		return err
 	} else if !ok {
-		if _, err := h.git(nil, "--literal-pathspecs", "rm", "-q", "--cached", "--ignore-unmatch", "--", path); err != nil {
+		if _, err := h.git(nil, "--literal-pathspecs", "rm", "-q", "--cached", "--ignore-unmatch", "--", rel); err != nil {
 			return err
 		}
-		if err := os.Remove(h.path(path)); err != nil && !os.IsNotExist(err) {
+		if err := os.Remove(h.path(rel)); err != nil && !os.IsNotExist(err) {
 			return err
 		}
 		return nil
 	}
-	_, err := h.git(nil, "--literal-pathspecs", "checkout", "-q", "HEAD", "--", path)
+	_, err := h.git(nil, "--literal-pathspecs", "checkout", "-q", "HEAD", "--", rel)
 	return err
 }
 
@@ -199,15 +199,15 @@ func (h Home) revert(hash, message string) error {
 	return err
 }
 
-func (h Home) diff(path string) (string, error) {
-	if _, ok, err := h.approved(path); err != nil {
+func (h Home) diff(rel string) (string, error) {
+	if _, ok, err := h.approved(rel); err != nil {
 		return "", err
 	} else if !ok {
-		out, code, err := runGit(h.Dir, nil, "diff", "--no-color", "--no-ext-diff", "--no-index", "--", os.DevNull, path)
+		out, code, err := runGit(h.Dir, nil, "diff", "--no-color", "--no-ext-diff", "--no-index", "--", os.DevNull, rel)
 		if code == 1 {
 			return out, nil
 		}
 		return out, err
 	}
-	return h.git(nil, "--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "HEAD", "--", path)
+	return h.git(nil, "--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "HEAD", "--", rel)
 }

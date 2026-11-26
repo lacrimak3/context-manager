@@ -7,9 +7,10 @@
 ```markdown
 ## CTM
 
-세션 간 기억과 작업은 CTM에 있다. 워크스페이스: `<WORKSPACE_ID>`
+세션 간 지식과 작업은 CTM에 있다. 워크스페이스: `<WORKSPACE_ID>`
 - 작업을 시작할 때 `ctm start --scope <WORKSPACE_ID>`를 실행하고, 출력된 사용법을 따른다.
 ```
 
-4. `ctm start --scope <WORKSPACE_ID>`를 실행해 출력을 확인한다.
-5. 고친 진입 문서와 워크스페이스 ID를 사용자에게 알린다.
+4. MCP를 지원하는 에이전트라면 `ctm mcp`를 등록해 도구를 직접 쓸 수 있다.
+5. `ctm start --scope <WORKSPACE_ID>`를 실행해 출력을 확인한다.
+6. 고친 진입 문서와 워크스페이스 ID를 사용자에게 알린다.

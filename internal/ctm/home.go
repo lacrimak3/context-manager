@@ -4,14 +4,19 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 	"unicode"
 
 	"github.com/gofrs/flock"
 )
 
-const Version = "0.2.0"
+const (
+	Version    = "0.3.0"
+	OKFVersion = "0.3"
+)
 
 var errf = fmt.Errorf
 
@@ -22,13 +27,12 @@ var (
 )
 
 const (
-	LayerNotes = "notes"
-	LayerMemos = "memos"
-	LayerTasks = "tasks"
-)
+	LayerKnowledge = "knowledge"
+	LayerTasks     = "tasks"
 
-var sharedLayers = []string{LayerNotes, LayerMemos}
-var workspaceLayers = []string{LayerNotes, LayerMemos, LayerTasks}
+	knowledgeRoot = "knowledge"
+	tasksRoot     = "tasks"
+)
 
 type Home struct{ Dir string }
 
@@ -63,7 +67,14 @@ func (h Home) state(name string) string {
 const ignoreRules = "/.ctm/\n/skills/vendor/\n"
 
 func (h Home) Open() error {
-	for _, dir := range []string{"shared/notes", "shared/memos", "workspaces", "skills/own", "skills/vendor", ".ctm/tidy"} {
+	for _, dir := range []string{
+		knowledgeRoot + "/shared",
+		knowledgeRoot + "/workspaces",
+		tasksRoot,
+		"skills/own",
+		"skills/vendor",
+		".ctm",
+	} {
 		if err := os.MkdirAll(h.path(dir), 0755); err != nil {
 			return err
 		}
@@ -101,16 +112,40 @@ func (h Home) Open() error {
 		}
 		defer unlock()
 		if _, err := os.Stat(h.path(".git")); os.IsNotExist(err) {
+			if err := h.initOKFFiles(); err != nil {
+				return err
+			}
 			if _, err := h.git(nil, "init", "-q", "-b", "main"); err != nil {
 				return err
 			}
-
 			if _, err := h.git(nil, "add", "-A"); err != nil {
 				return err
 			}
 			if _, err := h.git(nil, "commit", "-q", "--allow-empty", "-m", "ctm 시작"); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+func (h Home) initOKFFiles() error {
+	rootIndex := knowledgeRoot + "/index.md"
+	if _, err := os.Stat(h.path(rootIndex)); os.IsNotExist(err) {
+		if err := writeFile(h.path(rootIndex), renderRootIndex(nil)); err != nil {
+			return err
+		}
+	}
+	sharedIndex := knowledgeRoot + "/shared/index.md"
+	if _, err := os.Stat(h.path(sharedIndex)); os.IsNotExist(err) {
+		if err := writeFile(h.path(sharedIndex), renderDirIndex("Shared", nil, nil)); err != nil {
+			return err
+		}
+	}
+	logPath := knowledgeRoot + "/log.md"
+	if _, err := os.Stat(h.path(logPath)); os.IsNotExist(err) {
+		if err := writeFile(h.path(logPath), "# Log\n"); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -138,11 +173,15 @@ func ValidateWorkspace(name string) error {
 	return nil
 }
 
-func spaceRoot(space string) string {
+func knowledgeSpaceRoot(space string) string {
 	if space == "" {
-		return "shared"
+		return knowledgeRoot + "/shared"
 	}
-	return "workspaces/" + space
+	return knowledgeRoot + "/workspaces/" + space
+}
+
+func taskSpaceRoot(space string) string {
+	return tasksRoot + "/" + space
 }
 
 func spaceName(space string) string {
@@ -153,32 +192,35 @@ func spaceName(space string) string {
 }
 
 func (h Home) ensureSpace(space string) error {
-	layers := sharedLayers
 	if space != "" {
 		if err := ValidateWorkspace(space); err != nil {
 			return err
 		}
-		layers = workspaceLayers
-	}
-	for _, layer := range layers {
-		if err := os.MkdirAll(h.path(spaceRoot(space)+"/"+layer), 0755); err != nil {
+		if err := os.MkdirAll(h.path(taskSpaceRoot(space)), 0755); err != nil {
 			return err
 		}
 	}
-	return nil
+	return os.MkdirAll(h.path(knowledgeSpaceRoot(space)), 0755)
 }
 
 func (h Home) Workspaces() ([]string, error) {
-	entries, err := os.ReadDir(h.path("workspaces"))
-	if err != nil && !os.IsNotExist(err) {
-		return nil, err
-	}
-	out := []string{}
-	for _, entry := range entries {
-		if entry.IsDir() && ValidateWorkspace(entry.Name()) == nil {
-			out = append(out, entry.Name())
+	seen := map[string]bool{}
+	for _, base := range []string{knowledgeRoot + "/workspaces", tasksRoot} {
+		entries, err := os.ReadDir(h.path(base))
+		if err != nil && !os.IsNotExist(err) {
+			return nil, err
+		}
+		for _, entry := range entries {
+			if entry.IsDir() && ValidateWorkspace(entry.Name()) == nil {
+				seen[entry.Name()] = true
+			}
 		}
 	}
+	out := make([]string, 0, len(seen))
+	for name := range seen {
+		out = append(out, name)
+	}
+	sort.Strings(out)
 	return out, nil
 }
 
@@ -240,22 +282,38 @@ func appendUnique(items []string, value string) []string {
 	return append(items, value)
 }
 
-func locate(path string) (space, layer, rest string, ok bool) {
-	parts := strings.Split(path, "/")
+func isReservedOKF(rel string) bool {
+	if !strings.HasPrefix(rel, knowledgeRoot+"/") {
+		return false
+	}
+	base := path.Base(rel)
+	return base == "index.md" || base == "log.md"
+}
+
+func locate(rel string) (space, layer, rest string, ok bool) {
+	parts := strings.Split(rel, "/")
 	switch {
-	case len(parts) >= 2 && parts[0] == "shared" && contains(sharedLayers, parts[1]):
-		return "", parts[1], strings.Join(parts[2:], "/"), true
-	case len(parts) >= 3 && parts[0] == "workspaces" && ValidateWorkspace(parts[1]) == nil && contains(workspaceLayers, parts[2]):
-		return parts[1], parts[2], strings.Join(parts[3:], "/"), true
+	case len(parts) >= 3 && parts[0] == knowledgeRoot && parts[1] == "shared":
+		if isReservedOKF(rel) {
+			return "", "", "", false
+		}
+		return "", LayerKnowledge, strings.Join(parts[2:], "/"), true
+	case len(parts) >= 4 && parts[0] == knowledgeRoot && parts[1] == "workspaces" && ValidateWorkspace(parts[2]) == nil:
+		if isReservedOKF(rel) {
+			return "", "", "", false
+		}
+		return parts[2], LayerKnowledge, strings.Join(parts[3:], "/"), true
+	case len(parts) >= 3 && parts[0] == tasksRoot && ValidateWorkspace(parts[1]) == nil:
+		return parts[1], LayerTasks, strings.Join(parts[2:], "/"), true
 	}
 	return "", "", "", false
 }
 
-func cleanRelative(path string) bool {
-	if path == "" || strings.Contains(path, "\\") || filepath.IsAbs(path) {
+func cleanRelative(rel string) bool {
+	if rel == "" || strings.Contains(rel, "\\") || filepath.IsAbs(rel) {
 		return false
 	}
-	for _, part := range strings.Split(path, "/") {
+	for _, part := range strings.Split(rel, "/") {
 		if part == "" || part == ".." || strings.HasPrefix(part, ".") {
 			return false
 		}
@@ -263,23 +321,33 @@ func cleanRelative(path string) bool {
 	return true
 }
 
-func documentPath(path string) bool {
-	_, _, rest, ok := locate(path)
-	ext := filepath.Ext(path)
-	return ok && rest != "" && cleanRelative(path) && (ext == ".md" || ext == ".markdown")
+func isMarkdown(rel string) bool {
+	ext := strings.ToLower(path.Ext(rel))
+	return ext == ".md" || ext == ".markdown"
 }
 
-func reviewed(path string) bool {
-	if !cleanRelative(path) {
-		return false
-	}
-	if strings.HasPrefix(path, "skills/own/") {
-		return true
-	}
-	_, layer, _, _ := locate(path)
-	return documentPath(path) && (layer == LayerNotes || layer == LayerMemos)
+func documentPath(rel string) bool {
+	_, _, rest, ok := locate(rel)
+	return ok && rest != "" && cleanRelative(rel) && isMarkdown(rel)
+}
+
+func readablePath(rel string) bool {
+	return documentPath(rel) || (cleanRelative(rel) && isReservedOKF(rel))
+}
+
+func reviewed(rel string) bool {
+	return cleanRelative(rel) && strings.HasPrefix(rel, "skills/own/")
 }
 
 func (h Home) Info() map[string]any {
-	return map[string]any{"version": Version, "home": h.Dir, "shared": h.path("shared"), "workspaces": h.path("workspaces"), "skills": h.path("skills")}
+	return map[string]any{
+		"version":     Version,
+		"okf_version": OKFVersion,
+		"home":        h.Dir,
+		"knowledge":   h.path(knowledgeRoot),
+		"shared":      h.path(knowledgeRoot + "/shared"),
+		"workspaces":  h.path(knowledgeRoot + "/workspaces"),
+		"tasks":       h.path(tasksRoot),
+		"skills":      h.path("skills"),
+	}
 }

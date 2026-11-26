@@ -3,6 +3,7 @@ package ctm
 import (
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -12,17 +13,48 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-type Doc struct {
-	Path        string         `json:"path"`
-	Absolute    string         `json:"absolute_path"`
-	Space       string         `json:"space"`
-	Layer       string         `json:"layer"`
-	Title       string         `json:"title"`
-	Description string         `json:"description,omitempty"`
-	Meta        map[string]any `json:"meta"`
-	Lines       int            `json:"lines"`
+const (
+	TrustUnverified       = "unverified"
+	TrustMachineConfirmed = "machine-confirmed"
+	TrustHumanReviewed    = "human-reviewed"
+)
 
-	Pending string `json:"pending,omitempty"`
+type ActorTime struct {
+	By string `yaml:"by" json:"by"`
+	At string `yaml:"at" json:"at"`
+}
+
+type SourceRef struct {
+	ID           string `yaml:"id,omitempty" json:"id,omitempty"`
+	Title        string `yaml:"title,omitempty" json:"title,omitempty"`
+	Resource     string `yaml:"resource,omitempty" json:"resource,omitempty"`
+	LastModified string `yaml:"last_modified,omitempty" json:"last_modified,omitempty"`
+	Author       string `yaml:"author,omitempty" json:"author,omitempty"`
+}
+
+type Doc struct {
+	Path         string         `json:"path"`
+	Absolute     string         `json:"absolute_path"`
+	Space        string         `json:"space"`
+	Layer        string         `json:"layer"`
+	Type         string         `json:"type,omitempty"`
+	Title        string         `json:"title"`
+	Description  string         `json:"description,omitempty"`
+	Tags         []string       `json:"tags,omitempty"`
+	Resource     string         `json:"resource,omitempty"`
+	Status       string         `json:"status,omitempty"`
+	StaleAfter   string         `json:"stale_after,omitempty"`
+	SupersededBy string         `json:"superseded_by,omitempty"`
+	Generated    *ActorTime     `json:"generated,omitempty"`
+	Verified     []ActorTime    `json:"verified,omitempty"`
+	Sources      []SourceRef    `json:"sources,omitempty"`
+	Trust        string         `json:"trust,omitempty"`
+	Demoted      bool           `json:"demoted,omitempty"`
+	Stale        bool           `json:"stale,omitempty"`
+	Links        []string       `json:"links,omitempty"`
+	Meta         map[string]any `json:"meta"`
+	Lines        int            `json:"lines"`
+
 	Source  string `json:"-"`
 	Body    string `json:"-"`
 	MetaErr string `json:"meta_error,omitempty"`
@@ -44,6 +76,30 @@ func splitFrontmatter(source string) (header, body string) {
 	return "", text
 }
 
+func normalizeValue(value any) any {
+	switch typed := value.(type) {
+	case time.Time:
+		if typed.Hour() == 0 && typed.Minute() == 0 && typed.Second() == 0 && typed.Nanosecond() == 0 {
+			return typed.Format("2006-01-02")
+		}
+		return typed.Format(time.RFC3339)
+	case map[string]any:
+		out := make(map[string]any, len(typed))
+		for k, v := range typed {
+			out[k] = normalizeValue(v)
+		}
+		return out
+	case []any:
+		out := make([]any, len(typed))
+		for i, v := range typed {
+			out[i] = normalizeValue(v)
+		}
+		return out
+	default:
+		return value
+	}
+}
+
 func parseMeta(header string) (map[string]any, error) {
 	meta := map[string]any{}
 	if strings.TrimSpace(header) == "" {
@@ -53,13 +109,7 @@ func parseMeta(header string) (map[string]any, error) {
 		return map[string]any{}, errf("문서 속성을 읽을 수 없습니다: %v", err)
 	}
 	for key, value := range meta {
-		if t, ok := value.(time.Time); ok {
-			if t.Hour() == 0 && t.Minute() == 0 && t.Second() == 0 {
-				meta[key] = t.Format("2006-01-02")
-			} else {
-				meta[key] = t.Format(time.RFC3339)
-			}
-		}
+		meta[key] = normalizeValue(value)
 	}
 	return meta, nil
 }
@@ -67,6 +117,203 @@ func parseMeta(header string) (map[string]any, error) {
 func metaText(meta map[string]any, key string) string {
 	text, _ := meta[key].(string)
 	return strings.TrimSpace(text)
+}
+
+func metaStrings(meta map[string]any, key string) []string {
+	raw, ok := meta[key]
+	if !ok {
+		return nil
+	}
+	switch list := raw.(type) {
+	case []any:
+		out := []string{}
+		for _, item := range list {
+			if text, ok := item.(string); ok {
+				if text = strings.TrimSpace(text); text != "" {
+					out = append(out, text)
+				}
+			}
+		}
+		return out
+	case string:
+		if text := strings.TrimSpace(list); text != "" {
+			return []string{text}
+		}
+	}
+	return nil
+}
+
+func parseActorTime(raw any) *ActorTime {
+	switch value := raw.(type) {
+	case map[string]any:
+		at := &ActorTime{By: metaText(value, "by"), At: metaText(value, "at")}
+		if at.By == "" && at.At == "" {
+			return nil
+		}
+		return at
+	case string:
+		if text := strings.TrimSpace(value); text != "" {
+			return &ActorTime{At: text}
+		}
+	}
+	return nil
+}
+
+func parseVerified(meta map[string]any) []ActorTime {
+	raw, ok := meta["verified"]
+	if !ok || raw == nil {
+		return nil
+	}
+	out := []ActorTime{}
+	switch value := raw.(type) {
+	case []any:
+		for _, item := range value {
+			if entry := parseActorTime(item); entry != nil {
+				out = append(out, *entry)
+			}
+		}
+	case map[string]any:
+		if entry := parseActorTime(value); entry != nil {
+			out = append(out, *entry)
+		}
+	case string:
+		if text := strings.TrimSpace(value); text != "" {
+			out = append(out, ActorTime{By: "process:legacy", At: text})
+		}
+	}
+	return out
+}
+
+func parseSources(meta map[string]any) []SourceRef {
+	out := []SourceRef{}
+	if raw, ok := meta["sources"]; ok && raw != nil {
+		switch items := raw.(type) {
+		case []any:
+			for _, item := range items {
+				switch entry := item.(type) {
+				case map[string]any:
+					ref := SourceRef{
+						ID:           metaText(entry, "id"),
+						Title:        metaText(entry, "title"),
+						Resource:     metaText(entry, "resource"),
+						LastModified: metaText(entry, "last_modified"),
+						Author:       metaText(entry, "author"),
+					}
+					if ref.ID != "" || ref.Title != "" || ref.Resource != "" {
+						out = append(out, ref)
+					}
+				case string:
+					if text := strings.TrimSpace(entry); text != "" {
+						out = append(out, SourceRef{Resource: text})
+					}
+				}
+			}
+		case string:
+			if text := strings.TrimSpace(items); text != "" {
+				out = append(out, SourceRef{Resource: text})
+			}
+		}
+	}
+	if len(out) == 0 {
+		if legacy := metaText(meta, "source"); legacy != "" {
+			out = append(out, SourceRef{Resource: legacy})
+		}
+	}
+	return out
+}
+
+func parseTimestamp(text string) (time.Time, bool) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return time.Time{}, false
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02"} {
+		if parsed, err := time.Parse(layout, text); err == nil {
+			return parsed, true
+		}
+	}
+	return time.Time{}, false
+}
+
+func computeTrust(generated *ActorTime, verified []ActorTime) (tier string, demoted bool) {
+	if len(verified) == 0 {
+		return TrustUnverified, false
+	}
+	var genTime time.Time
+	hasGen := false
+	if generated != nil {
+		genTime, hasGen = parseTimestamp(generated.At)
+	}
+	tier = TrustUnverified
+	validAny := false
+	for _, entry := range verified {
+		verTime, hasVer := parseTimestamp(entry.At)
+		if hasGen {
+			if !hasVer || verTime.Before(genTime) {
+				continue
+			}
+		}
+		validAny = true
+		lowerBy := strings.ToLower(strings.TrimSpace(entry.By))
+		if lowerBy == "human" || strings.HasPrefix(lowerBy, "human:") {
+			tier = TrustHumanReviewed
+		} else if tier != TrustHumanReviewed {
+			tier = TrustMachineConfirmed
+		}
+	}
+	if !validAny {
+		return TrustUnverified, true
+	}
+	return tier, false
+}
+
+func (d *Doc) SourceSummary() string {
+	parts := []string{}
+	for _, src := range d.Sources {
+		if src.Resource != "" {
+			parts = append(parts, src.Resource)
+		} else if src.Title != "" {
+			parts = append(parts, src.Title)
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
+func (d *Doc) LatestVerified() string {
+	best := ""
+	var bestTime time.Time
+	for _, entry := range d.Verified {
+		if t, ok := parseTimestamp(entry.At); ok {
+			if best == "" || t.After(bestTime) {
+				best, bestTime = entry.At, t
+			}
+		} else if best == "" && entry.At != "" {
+			best = entry.At
+		}
+	}
+	return best
+}
+
+func (d *Doc) LatestVerifiedBy() string {
+	best := ""
+	var bestTime time.Time
+	for _, entry := range d.Verified {
+		if t, ok := parseTimestamp(entry.At); ok {
+			if best == "" || t.After(bestTime) {
+				best, bestTime = entry.By, t
+			}
+		} else if best == "" && entry.By != "" {
+			best = entry.By
+		}
+	}
+	return best
+}
+
+func (d *Doc) NeedsAttention() bool {
+	if d.Layer != LayerKnowledge || strings.EqualFold(d.Status, "deprecated") {
+		return false
+	}
+	return d.Demoted || d.Stale
 }
 
 func lineCount(source string) int {
@@ -84,19 +331,48 @@ func shorten(text string, limit int) string {
 	return string([]rune(text)[:limit-1]) + "…"
 }
 
-func (h Home) parseDoc(path, source string) *Doc {
-	space, layer, _, _ := locate(path)
+func (h Home) parseDoc(rel, source string) *Doc {
+	space, layer, _, _ := locate(rel)
 	header, body := splitFrontmatter(source)
 	meta, err := parseMeta(header)
-	doc := &Doc{Path: path, Absolute: h.path(path), Space: space, Layer: layer, Meta: meta, Lines: lineCount(source), Source: source, Body: body}
+	doc := &Doc{
+		Path:     rel,
+		Absolute: h.path(rel),
+		Space:    space,
+		Layer:    layer,
+		Meta:     meta,
+		Lines:    lineCount(source),
+		Source:   source,
+		Body:     body,
+	}
 	if err != nil {
 		doc.MetaErr = err.Error()
 	}
+	doc.Type = metaText(meta, "type")
 	doc.Description = metaText(meta, "description")
 	doc.Title = metaText(meta, "title")
+	doc.Tags = metaStrings(meta, "tags")
+	doc.Resource = metaText(meta, "resource")
+	doc.Status = metaText(meta, "status")
+	doc.StaleAfter = metaText(meta, "stale_after")
+	doc.SupersededBy = metaText(meta, "superseded_by")
+	doc.Generated = parseActorTime(meta["generated"])
+	if doc.Generated == nil {
+		if created := metaText(meta, "created"); created != "" {
+			doc.Generated = &ActorTime{At: created}
+		}
+	}
+	doc.Verified = parseVerified(meta)
+	doc.Sources = parseSources(meta)
+	if layer == LayerKnowledge {
+		doc.Trust, doc.Demoted = computeTrust(doc.Generated, doc.Verified)
+		if staleAt, ok := parseTimestamp(doc.StaleAfter); ok && time.Now().After(staleAt) {
+			doc.Stale = true
+		}
+		doc.Links = extractLinks(rel, body)
+	}
 	if doc.Title == "" {
 		fenced := false
-		first := ""
 		for _, line := range strings.Split(body, "\n") {
 			trimmed := strings.TrimSpace(line)
 			if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
@@ -109,23 +385,17 @@ func (h Home) parseDoc(path, source string) *Doc {
 				doc.Title = strings.TrimSpace(trimmed[2:])
 				break
 			}
-			if first == "" {
-				first = trimmed
-			}
-		}
-		if doc.Title == "" && layer == LayerMemos {
-			doc.Title = shorten(first, 80)
 		}
 	}
 	if doc.Title == "" {
-		doc.Title = strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+		doc.Title = strings.TrimSuffix(path.Base(rel), path.Ext(rel))
 	}
 	return doc
 }
 
 func (h Home) walkDocs() ([]string, error) {
 	paths := []string{}
-	for _, root := range []string{"shared", "workspaces"} {
+	for _, root := range []string{knowledgeRoot, tasksRoot} {
 		base := h.path(root)
 		err := filepath.WalkDir(base, func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
@@ -161,78 +431,33 @@ func (h Home) walkDocs() ([]string, error) {
 }
 
 type View struct {
-	Docs    []*Doc
-	Pending []Change
+	Docs []*Doc
 }
 
 func (h Home) Load(scope Scope) (*View, error) {
-	pending, err := h.Pending()
-	if err != nil {
-		return nil, err
-	}
-	kinds := map[string]string{}
-	for _, change := range pending {
-		kinds[change.Path] = change.Kind
-	}
 	paths, err := h.walkDocs()
 	if err != nil {
 		return nil, err
 	}
-
-	waiting := []string{}
-	for _, change := range pending {
-		space, _, _, _ := locate(change.Path)
-		if change.Kind != "added" && documentPath(change.Path) && scope.includes(space) {
-			waiting = append(waiting, change.Path)
+	view := &View{Docs: []*Doc{}}
+	for _, rel := range paths {
+		space, layer, _, ok := locate(rel)
+		if !ok || !scope.includes(space) {
+			continue
 		}
-	}
-	approved, err := h.approvedAll(waiting)
-	if err != nil {
-		return nil, err
-	}
-	view := &View{Docs: []*Doc{}, Pending: pending}
-	add := func(path string) error {
-		space, _, _, _ := locate(path)
-		if !scope.includes(space) {
-			return nil
-		}
-		kind := kinds[path]
-		if kind == "added" {
-			return nil
-		}
-		var source string
-		if kind == "" {
-			raw, err := os.ReadFile(h.path(path))
-			if err != nil {
-				return err
-			}
-			source = string(raw)
-		} else {
-			committed, ok := approved[path]
-			if !ok {
-				return nil
-			}
-			source = committed
-		}
-		if !utf8.ValidString(source) {
-			return errf("UTF-8 문서가 아닙니다: %s", path)
-		}
-		doc := h.parseDoc(path, source)
-		doc.Pending = kind
-		view.Docs = append(view.Docs, doc)
-		return nil
-	}
-	for _, path := range paths {
-		if err := add(path); err != nil {
+		raw, err := os.ReadFile(h.path(rel))
+		if err != nil {
 			return nil, err
 		}
-	}
-	for _, change := range pending {
-		if change.Kind == "deleted" && documentPath(change.Path) {
-			if err := add(change.Path); err != nil {
-				return nil, err
-			}
+		source := string(raw)
+		if !utf8.ValidString(source) {
+			return nil, errf("UTF-8 문서가 아닙니다: %s", rel)
 		}
+		doc := h.parseDoc(rel, source)
+		if layer == LayerKnowledge && doc.Type == "" && doc.MetaErr == "" {
+			continue
+		}
+		view.Docs = append(view.Docs, doc)
 	}
 	sort.Slice(view.Docs, func(i, j int) bool { return view.Docs[i].Path < view.Docs[j].Path })
 	return view, nil
@@ -248,13 +473,26 @@ func (v *View) layer(space, layer string) []*Doc {
 	return out
 }
 
-func (v *View) find(path string) *Doc {
+func (v *View) find(rel string) *Doc {
 	for _, doc := range v.Docs {
-		if doc.Path == path {
+		if doc.Path == rel {
 			return doc
 		}
 	}
 	return nil
+}
+
+func (v *View) Backlinks(target string) []*Doc {
+	out := []*Doc{}
+	for _, doc := range v.Docs {
+		if doc.Path == target {
+			continue
+		}
+		if contains(doc.Links, target) {
+			out = append(out, doc)
+		}
+	}
+	return out
 }
 
 func (h Home) resolvePath(target, space string) (string, error) {
@@ -266,86 +504,92 @@ func (h Home) resolvePath(target, space string) (string, error) {
 		}
 		target = filepath.ToSlash(rel)
 	}
-	if documentPath(target) {
+	if readablePath(target) {
 		return target, nil
 	}
-	if candidate := spaceRoot(space) + "/" + target; documentPath(candidate) {
-		return candidate, nil
+	for _, candidate := range []string{
+		knowledgeSpaceRoot(space) + "/" + target,
+		knowledgeRoot + "/" + target,
+	} {
+		if readablePath(candidate) {
+			return candidate, nil
+		}
+	}
+	if space != "" {
+		if candidate := taskSpaceRoot(space) + "/" + target; documentPath(candidate) {
+			return candidate, nil
+		}
 	}
 	return "", errf("문서 경로를 확인하세요: %s", target)
 }
 
 func (h Home) Read(target, space string) (*Doc, error) {
-	path, err := h.resolvePath(target, space)
+	rel, err := h.resolvePath(target, space)
 	if err != nil {
 		return nil, err
 	}
-
-	pending, err := h.Pending(path)
-	if err != nil {
-		return nil, err
-	}
-	kind, source, found := "", "", false
-	if len(pending) > 0 {
-		kind = pending[0].Kind
-		source, found, err = h.approved(path)
-	} else {
-		var raw []byte
-		raw, err = os.ReadFile(h.path(path))
-		source, found = string(raw), err == nil
-		if os.IsNotExist(err) {
-			err = nil
-		}
+	raw, err := os.ReadFile(h.path(rel))
+	if os.IsNotExist(err) {
+		return nil, errf("%w: %s", ErrNotFound, rel)
 	}
 	if err != nil {
 		return nil, err
 	}
-	if !found {
-		return nil, errf("문서를 찾을 수 없습니다: %s", path)
-	}
+	source := string(raw)
 	if !utf8.ValidString(source) {
-		return nil, errf("UTF-8 문서가 아닙니다: %s", path)
+		return nil, errf("UTF-8 문서가 아닙니다: %s", rel)
 	}
-	doc := h.parseDoc(path, source)
-	doc.Pending = kind
+	doc := h.parseDoc(rel, source)
+	if isReservedOKF(rel) {
+		doc.Layer = "okf"
+	}
 	return doc, nil
 }
 
-func (h Home) Counts() (map[string]map[string]int, []Change, error) {
-	pending, err := h.Pending()
-	if err != nil {
-		return nil, nil, err
-	}
-	paths, err := h.walkDocs()
-	if err != nil {
-		return nil, nil, err
-	}
-	kinds := map[string]string{}
-	for _, change := range pending {
-		kinds[change.Path] = change.Kind
-		if change.Kind == "deleted" && documentPath(change.Path) {
-			paths = append(paths, change.Path)
-		}
-	}
-	counts := map[string]map[string]int{}
-	for _, path := range paths {
-		space, layer, _, _ := locate(path)
-		if kinds[path] == "added" {
-			continue
-		}
-		if counts[space] == nil {
-			counts[space] = map[string]int{}
-		}
-		counts[space][layer]++
-	}
-	return counts, pending, nil
+type SpaceStats struct {
+	Concepts   int `json:"concepts"`
+	Tasks      int `json:"tasks"`
+	Attention  int `json:"attention"`
+	Unverified int `json:"unverified"`
+	Demoted    int `json:"demoted"`
+	Stale      int `json:"stale"`
 }
 
-func writeFile(path, content string) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+func (h Home) Stats() (map[string]SpaceStats, error) {
+	view, err := h.Load(Scope{All: true})
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]SpaceStats{}
+	for _, doc := range view.Docs {
+		stats := out[doc.Space]
+		switch doc.Layer {
+		case LayerTasks:
+			stats.Tasks++
+		case LayerKnowledge:
+			stats.Concepts++
+			if doc.NeedsAttention() {
+				stats.Attention++
+			}
+			if doc.Demoted {
+				stats.Demoted++
+			} else if doc.Trust == TrustUnverified && !strings.EqualFold(doc.Status, "deprecated") {
+				stats.Unverified++
+			}
+			if doc.Stale && !strings.EqualFold(doc.Status, "deprecated") {
+				stats.Stale++
+			}
+		}
+		out[doc.Space] = stats
+	}
+	return out, nil
+}
+
+func writeFile(target, content string) error {
+	if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
 		return err
 	}
-	temp, err := os.CreateTemp(filepath.Dir(path), ".ctm-save-")
+	temp, err := os.CreateTemp(filepath.Dir(target), ".ctm-save-")
 	if err != nil {
 		return err
 	}
@@ -359,7 +603,7 @@ func writeFile(path, content string) error {
 	if err != nil {
 		return err
 	}
-	return os.Rename(temp.Name(), path)
+	return os.Rename(temp.Name(), target)
 }
 
 func header(fields ...[2]string) string {
@@ -373,7 +617,7 @@ func header(fields ...[2]string) string {
 	return "---\n" + string(encoded) + "---\n"
 }
 
-func setMeta(source string, fields map[string]string) (string, error) {
+func updateFrontmatter(source string, mutate func(mapping *yaml.Node) error) (string, error) {
 	head, body := splitFrontmatter(source)
 	var root yaml.Node
 	if strings.TrimSpace(head) != "" {
@@ -384,28 +628,60 @@ func setMeta(source string, fields map[string]string) (string, error) {
 	if len(root.Content) != 1 || root.Content[0].Kind != yaml.MappingNode {
 		root = yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode}}}
 	}
-	mapping := root.Content[0]
-	keys := make([]string, 0, len(fields))
-	for key := range fields {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	for _, key := range keys {
-		var target *yaml.Node
-		for i := 0; i+1 < len(mapping.Content); i += 2 {
-			if mapping.Content[i].Value == key {
-				target = mapping.Content[i+1]
-			}
-		}
-		if target == nil {
-			target = &yaml.Node{}
-			mapping.Content = append(mapping.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, target)
-		}
-		target.SetString(fields[key])
+	if err := mutate(root.Content[0]); err != nil {
+		return "", err
 	}
 	encoded, err := yaml.Marshal(&root)
 	if err != nil {
 		return "", err
 	}
 	return "---\n" + string(encoded) + "---\n" + body, nil
+}
+
+func setMappingNode(mapping *yaml.Node, key string, value *yaml.Node) {
+	for i := 0; i+1 < len(mapping.Content); i += 2 {
+		if mapping.Content[i].Value == key {
+			mapping.Content[i+1] = value
+			return
+		}
+	}
+	mapping.Content = append(mapping.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, value)
+}
+
+func findMappingNode(mapping *yaml.Node, key string) *yaml.Node {
+	for i := 0; i+1 < len(mapping.Content); i += 2 {
+		if mapping.Content[i].Value == key {
+			return mapping.Content[i+1]
+		}
+	}
+	return nil
+}
+
+func removeMappingKey(mapping *yaml.Node, key string) {
+	for i := 0; i+1 < len(mapping.Content); i += 2 {
+		if mapping.Content[i].Value == key {
+			mapping.Content = append(mapping.Content[:i], mapping.Content[i+2:]...)
+			return
+		}
+	}
+}
+
+func stringNode(value string) *yaml.Node {
+	node := &yaml.Node{}
+	node.SetString(value)
+	return node
+}
+
+func setMeta(source string, fields map[string]string) (string, error) {
+	return updateFrontmatter(source, func(mapping *yaml.Node) error {
+		keys := make([]string, 0, len(fields))
+		for key := range fields {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			setMappingNode(mapping, key, stringNode(fields[key]))
+		}
+		return nil
+	})
 }

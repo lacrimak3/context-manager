@@ -244,14 +244,16 @@ body.search-open { overflow: hidden; }
 
 .badge-button { position: relative; }
 .badge { position: absolute; top: 5px; right: 3px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 9px; background: var(--blue); color: var(--bg); font-size: 11px; font-weight: 700; line-height: 17px; text-align: center; font-variant-numeric: tabular-nums; }
-.banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 56px; margin: 0 0 18px; padding: 12px 16px; border: 0; border-radius: 12px; background: var(--selected); color: var(--text); font-size: 15px; font-weight: 650; text-align: left; }
-.banner:hover { filter: brightness(.97); }
-.banner .icon { width: 18px; height: 18px; color: var(--blue); }
 .state-line { margin: 14px 0 0; color: var(--secondary); font-size: 13px; overflow-wrap: anywhere; }
 .state-line:empty { display: none; }
 .notice { margin: 14px 0; padding: 12px 16px; border-radius: 10px; background: var(--surface-soft); color: var(--secondary); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
 .notice .text-button { min-height: 0; padding: 0; color: var(--blue); font-weight: 650; vertical-align: baseline; }
 .mark { display: inline-block; padding: 1px 7px; border-radius: 6px; background: var(--selected); color: var(--blue); font-size: 11px; font-weight: 650; white-space: nowrap; vertical-align: 1px; }
+.mark-warn { background: rgba(230, 120, 30, .14); color: #b55400; }
+:root[data-theme="dark"] .mark-warn { background: rgba(255, 165, 60, .18); color: #ffb86c; }
+.graph-box { margin-top: 32px; padding-top: 16px; border-top: 1px solid var(--border); }
+.graph-heading { margin: 16px 0 8px; font-size: 14px; font-weight: 700; color: var(--secondary); }
+.meta dd { margin: 0; overflow-wrap: anywhere; white-space: pre-line; }
 .reader-subbar + .entries, .state-line + .entries { border-top: 0; }
 .meta { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 16px; margin: 0 0 24px; padding: 14px 16px; border-radius: 10px; background: var(--surface-soft); font-size: 13px; line-height: 1.6; }
 .meta dt { color: var(--secondary); }

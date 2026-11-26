@@ -1,5 +1,5 @@
-기억 사용법
-- 찾기: `ctm search --scope <WS> "낱말"`로 찾고 `ctm read <경로>`로 읽습니다. 파일을 직접 열지 않습니다. 읽은 기록이 있어야 정리할 때 쓸모 있는 기억으로 남습니다. 메모는 확인되지 않은 기록이므로 적힌 근거를 확인하고 씁니다.
-- 남기기: 코드, git 기록, 기존 문서와 기억으로는 알 수 없는 사실이나 결정과 그 이유를 알게 되면 `ctm memo --scope <WS> --source "<근거>" "<내용>"`으로 남깁니다. notes와 memos 폴더의 파일은 직접 고치지 않습니다. 틀린 노트를 발견하면 그 경로와 올바른 내용을 메모로 남깁니다.
-- 작업: 이어갈 일은 `ctm task next --scope <WS>`로 읽습니다. 멈추기 전에 `ctm task update <ID> --current "<지금 상황>" --next "<다음 행동>"`을 실행하고, 끝난 작업은 `ctm task done <ID>`로 지웁니다.
-- 자세한 사용법은 `ctm memo -h`와 `ctm task -h`에 있습니다.
+사용법
+- 지식 찾기: `ctm search --scope <WS> "검색어"`로 찾고 `ctm read <경로>`로 읽습니다. 폴더 목차는 `ctm read knowledge/workspaces/<WS>/index.md`, 연결된 문서는 `ctm neighbors <경로>`로 봅니다.
+- 지식 쓰기: `ctm write --scope <WS> <경로> --type concept --description "<요약>" --source "<근거>" --body "<내용>"`으로 남깁니다. 확인된 문서를 수정하면 확인 상태가 풀리므로 필요하면 `ctm verify <경로> --by <확인자>`로 다시 기록합니다. 낡은 문서는 `ctm deprecate <경로> --superseded-by <새 경로>`로 대체하고, 형식·링크·만료 검사는 `ctm validate --drift`로 합니다.
+- 작업(지식과 별개): 이어갈 일은 `ctm task next --scope <WS>`로 읽고, 멈추기 전에 `ctm task update <ID> --current "<지금 상황>" --next "<다음 행동>"`, 끝나면 `ctm task done <ID>`로 지웁니다.
+- 자세한 옵션은 `ctm write -h`, `ctm search -h`, `ctm task -h`에서 확인합니다.
