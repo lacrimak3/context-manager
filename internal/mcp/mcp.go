@@ -1,4 +1,4 @@
-package ctm
+package mcp
 
 import (
 	"bufio"
@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"ctm/internal/core"
 )
 
 type rpcRequest struct {
@@ -296,7 +298,7 @@ func mcpTools() []mcpTool {
 	}
 }
 
-func ServeMCP(ctx context.Context, h Home, in io.Reader, out io.Writer) error {
+func Serve(ctx context.Context, h core.Home, in io.Reader, out io.Writer) error {
 	if err := h.Open(); err != nil {
 		return err
 	}
@@ -343,7 +345,7 @@ func ServeMCP(ctx context.Context, h Home, in io.Reader, out io.Writer) error {
 	}
 }
 
-func handleMCPRequest(h Home, req rpcRequest) rpcResponse {
+func handleMCPRequest(h core.Home, req rpcRequest) rpcResponse {
 	ok := func(result any) rpcResponse {
 		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: result}
 	}
@@ -360,7 +362,7 @@ func handleMCPRequest(h Home, req rpcRequest) rpcResponse {
 			},
 			"serverInfo": map[string]any{
 				"name":    "ctm",
-				"version": Version,
+				"version": core.Version,
 			},
 		})
 	case "ping":
@@ -490,14 +492,14 @@ func argStringPtr(args map[string]any, key string) *string {
 	return nil
 }
 
-func parseMCPScope(raw string) (Scope, error) {
+func parseMCPScope(raw string) (core.Scope, error) {
 	if raw == "" || raw == "all" {
-		return Scope{All: true}, nil
+		return core.Scope{All: true}, nil
 	}
-	return ParseScope(raw)
+	return core.ParseScope(raw)
 }
 
-func callMCPTool(h Home, name string, args map[string]any) (any, error) {
+func callMCPTool(h core.Home, name string, args map[string]any) (any, error) {
 	switch name {
 	case "start":
 		return h.Start(argString(args, "scope"))
@@ -513,7 +515,7 @@ func callMCPTool(h Home, name string, args map[string]any) (any, error) {
 		if tag := argString(args, "tag"); tag != "" {
 			tags = []string{tag}
 		}
-		return h.Search(SearchOptions{
+		return h.Search(core.SearchOptions{
 			Query:             argString(args, "query"),
 			Scope:             scope,
 			Types:             types,
@@ -526,7 +528,7 @@ func callMCPTool(h Home, name string, args map[string]any) (any, error) {
 			Limit:             argInt(args, "limit", 10),
 		})
 	case "read":
-		space, _ := ParseSpace(argString(args, "scope"))
+		space, _ := core.ParseSpace(argString(args, "scope"))
 		detail, err := h.ReadDetail(argString(args, "path"), space)
 		if err != nil {
 			return nil, err
@@ -551,22 +553,22 @@ func callMCPTool(h Home, name string, args map[string]any) (any, error) {
 			"content":       doc.Source,
 		}, nil
 	case "neighbors":
-		space, _ := ParseSpace(argString(args, "scope"))
+		space, _ := core.ParseSpace(argString(args, "scope"))
 		return h.Neighbors(argString(args, "path"), space)
 	case "write":
-		space, err := ParseSpace(argString(args, "scope"))
+		space, err := core.ParseSpace(argString(args, "scope"))
 		if err != nil {
 			return nil, err
 		}
-		sources := []SourceRef{}
+		sources := []core.SourceRef{}
 		for _, s := range argStrings(args, "sources") {
-			sources = append(sources, SourceRef{Resource: s})
+			sources = append(sources, core.SourceRef{Resource: s})
 		}
 		by := argString(args, "by")
 		if by == "" {
 			by = "agent:mcp"
 		}
-		return h.WriteConcept(space, argString(args, "path"), ConceptInput{
+		return h.WriteConcept(space, argString(args, "path"), core.ConceptInput{
 			Type:        argString(args, "type"),
 			Title:       argString(args, "title"),
 			Description: argString(args, "description"),
@@ -578,10 +580,10 @@ func callMCPTool(h Home, name string, args map[string]any) (any, error) {
 			By:          by,
 		})
 	case "verify":
-		space, _ := ParseSpace(argString(args, "scope"))
+		space, _ := core.ParseSpace(argString(args, "scope"))
 		return h.VerifyDoc(argString(args, "path"), space, argString(args, "by"), argString(args, "stale_after"), argString(args, "reason"))
 	case "deprecate":
-		space, _ := ParseSpace(argString(args, "scope"))
+		space, _ := core.ParseSpace(argString(args, "scope"))
 		return h.DeprecateDoc(argString(args, "path"), space, argString(args, "superseded_by"), argString(args, "reason"))
 	case "validate":
 		scope, err := parseMCPScope(argString(args, "scope"))
@@ -602,7 +604,7 @@ func callMCPTool(h Home, name string, args map[string]any) (any, error) {
 		if by == "" {
 			by = "agent:mcp"
 		}
-		in := SpecInput{
+		in := core.SpecInput{
 			Description:  argStringPtr(args, "description"),
 			Status:       argStringPtr(args, "status"),
 			By:           &by,
@@ -628,7 +630,7 @@ func callMCPTool(h Home, name string, args map[string]any) (any, error) {
 		if by == "" {
 			by = "agent:mcp"
 		}
-		in := SpecInput{
+		in := core.SpecInput{
 			Title:        argStringPtr(args, "title"),
 			Description:  argStringPtr(args, "description"),
 			Status:       argStringPtr(args, "status"),
@@ -685,7 +687,7 @@ func callMCPTool(h Home, name string, args map[string]any) (any, error) {
 		if by == "" {
 			by = "agent:mcp"
 		}
-		in := TaskInput{
+		in := core.TaskInput{
 			ID:          argStringPtr(args, "id"),
 			Description: argStringPtr(args, "description"),
 			Spec:        argStringPtr(args, "spec"),
@@ -712,7 +714,7 @@ func callMCPTool(h Home, name string, args map[string]any) (any, error) {
 		if by == "" {
 			by = "agent:mcp"
 		}
-		in := TaskInput{
+		in := core.TaskInput{
 			Title:       argStringPtr(args, "title"),
 			Description: argStringPtr(args, "description"),
 			Spec:        argStringPtr(args, "spec"),

@@ -12,7 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"ctm/internal/ctm"
+	"ctm/internal/core"
+	"ctm/internal/mcp"
+	"ctm/internal/web"
 	"github.com/spf13/cobra"
 )
 
@@ -23,8 +25,8 @@ type app struct {
 	home string
 }
 
-func (a *app) open() (ctm.Home, error) {
-	h, err := ctm.Discover(a.home)
+func (a *app) open() (core.Home, error) {
+	h, err := core.Discover(a.home)
 	if err == nil {
 		err = h.Open()
 	}
@@ -54,7 +56,7 @@ func scopeText(cmd *cobra.Command) string {
 	return os.Getenv("CTM_SCOPE")
 }
 
-func space(cmd *cobra.Command) (string, error) { return ctm.ParseSpace(scopeText(cmd)) }
+func space(cmd *cobra.Command) (string, error) { return core.ParseSpace(scopeText(cmd)) }
 
 func workspace(cmd *cobra.Command) (string, error) {
 	id, err := space(cmd)
@@ -74,7 +76,7 @@ func run(err error) error {
 
 func NewCommand(out, stderr io.Writer) *cobra.Command {
 	a := &app{out: out}
-	root := &cobra.Command{Use: "ctm", Short: "지식, 스펙, 작업, 스킬을 한 곳에서 관리합니다", Version: ctm.Version, SilenceUsage: true, SilenceErrors: true,
+	root := &cobra.Command{Use: "ctm", Short: "지식, 스펙, 작업, 스킬을 한 곳에서 관리합니다", Version: core.Version, SilenceUsage: true, SilenceErrors: true,
 		RunE: func(*cobra.Command, []string) error { return fmt.Errorf("실행할 명령을 지정하세요") }}
 	root.SetOut(out)
 	root.SetErr(stderr)
@@ -109,12 +111,12 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 		if err != nil {
 			return run(err)
 		}
-		guide := ctm.Guide("start", id)
+		guide := core.Guide("start", id)
 		return a.print(*startJSON, struct {
-			*ctm.Summary
+			*core.Summary
 			Guide string `json:"guide"`
 		}{summary, guide}, func() {
-			fmt.Fprint(a.out, ctm.FormatStart(summary, guide))
+			fmt.Fprint(a.out, core.FormatStart(summary, guide))
 		})
 	}
 
@@ -140,7 +142,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 		if err != nil {
 			return err
 		}
-		hits, err := h.Search(ctm.SearchOptions{
+		hits, err := h.Search(core.SearchOptions{
 			Query:             args[0],
 			Scope:             scope,
 			Types:             *searchTypes,
@@ -159,17 +161,17 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 		return a.print(*searchJSON, hits, func() {
 			for _, hit := range hits {
 				meta := hit.Type
-				if badge := ctm.TrustBadge(hit.Trust, hit.Demoted, hit.Stale); badge != "" {
+				if badge := core.TrustBadge(hit.Trust, hit.Demoted, hit.Stale); badge != "" {
 					if meta != "" {
 						meta += " · "
 					}
 					meta += badge
 				}
 				switch hit.Layer {
-				case ctm.LayerTasks:
+				case core.LayerTasks:
 					meta = "작업"
-				case ctm.LayerSpecs:
-					meta = "스펙 · " + ctm.TrustBadge(hit.Trust, hit.Demoted, hit.Stale)
+				case core.LayerSpecs:
+					meta = "스펙 · " + core.TrustBadge(hit.Trust, hit.Demoted, hit.Stale)
 				}
 				a.line("%s  [%s] %s", hit.Path, meta, hit.Title)
 				if hit.Snippet != "" && hit.Snippet != hit.Title {
@@ -186,7 +188,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 		Long: "지정 경로의 문서를 읽습니다. 지식 문서는 종류와 확인 상태를 함께 보여줍니다."}, "경로를 해석할 워크스페이스 (기본: CTM_SCOPE)")
 	readJSON := withJSON(read)
 	read.RunE = func(cmd *cobra.Command, args []string) error {
-		id, _ := ctm.ParseSpace(scopeText(cmd))
+		id, _ := core.ParseSpace(scopeText(cmd))
 		h, err := a.open()
 		if err != nil {
 			return err
@@ -220,8 +222,8 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 			if !strings.HasSuffix(doc.Source, "\n") {
 				a.line("")
 			}
-			if doc.Layer == ctm.LayerKnowledge || doc.Layer == ctm.LayerSpecs {
-				a.line("\n[%s · %s]", doc.Type, ctm.TrustBadge(doc.Trust, doc.Demoted, doc.Stale))
+			if doc.Layer == core.LayerKnowledge || doc.Layer == core.LayerSpecs {
+				a.line("\n[%s · %s]", doc.Type, core.TrustBadge(doc.Trust, doc.Demoted, doc.Stale))
 			}
 		})
 	}
@@ -241,7 +243,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 		if err != nil {
 			return err
 		}
-		docs, err := h.ListKnowledge(ctm.ListOptions{
+		docs, err := h.ListKnowledge(core.ListOptions{
 			Scope:  scope,
 			Types:  *lsTypes,
 			Trust:  *lsTrust,
@@ -257,7 +259,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 				if strings.EqualFold(doc.Status, "deprecated") {
 					meta = append(meta, "deprecated")
 				}
-				if badge := ctm.TrustBadge(doc.Trust, doc.Demoted, doc.Stale); badge != "" {
+				if badge := core.TrustBadge(doc.Trust, doc.Demoted, doc.Stale); badge != "" {
 					meta = append(meta, badge)
 				}
 				a.line("%s  [%s] %s", doc.Path, strings.Join(meta, " · "), doc.Title)
@@ -296,17 +298,17 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 			}
 			body = string(raw)
 		}
-		sources := make([]ctm.SourceRef, 0, len(*wSources))
+		sources := make([]core.SourceRef, 0, len(*wSources))
 		for _, src := range *wSources {
 			if strings.TrimSpace(src) != "" {
-				sources = append(sources, ctm.SourceRef{Resource: strings.TrimSpace(src)})
+				sources = append(sources, core.SourceRef{Resource: strings.TrimSpace(src)})
 			}
 		}
 		h, err := a.open()
 		if err != nil {
 			return err
 		}
-		doc, err := h.WriteConcept(id, args[0], ctm.ConceptInput{
+		doc, err := h.WriteConcept(id, args[0], core.ConceptInput{
 			Type:        *wType,
 			Title:       *wTitle,
 			Description: *wDesc,
@@ -322,7 +324,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 		if err != nil {
 			return run(err)
 		}
-		a.line("%s  [%s · %s]", doc.Path, doc.Type, ctm.TrustBadge(doc.Trust, doc.Demoted, doc.Stale))
+		a.line("%s  [%s · %s]", doc.Path, doc.Type, core.TrustBadge(doc.Trust, doc.Demoted, doc.Stale))
 		return nil
 	}
 
@@ -336,7 +338,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 		if strings.TrimSpace(*vBy) == "" {
 			return fmt.Errorf("--by에 확인자를 지정하세요 (예: human, agent:이름, process:이름)")
 		}
-		id, _ := ctm.ParseSpace(scopeText(cmd))
+		id, _ := core.ParseSpace(scopeText(cmd))
 		h, err := a.open()
 		if err != nil {
 			return err
@@ -346,7 +348,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 			if err != nil {
 				return run(err)
 			}
-			a.line("%s  [%s]", doc.Path, ctm.TrustBadge(doc.Trust, doc.Demoted, doc.Stale))
+			a.line("%s  [%s]", doc.Path, core.TrustBadge(doc.Trust, doc.Demoted, doc.Stale))
 		}
 		return nil
 	}
@@ -356,7 +358,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 	dSup := deprecateCmd.Flags().String("superseded-by", "", "대체 문서 경로")
 	dReason := deprecateCmd.Flags().String("reason", "", "폐기 이유")
 	deprecateCmd.RunE = func(cmd *cobra.Command, args []string) error {
-		id, _ := ctm.ParseSpace(scopeText(cmd))
+		id, _ := core.ParseSpace(scopeText(cmd))
 		h, err := a.open()
 		if err != nil {
 			return err
@@ -372,7 +374,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 	rmCmd := withScope(&cobra.Command{Use: "rm PATH", Short: "지식 문서 삭제", Args: cobra.ExactArgs(1)}, "경로를 해석할 워크스페이스 (기본: CTM_SCOPE)")
 	rmReason := rmCmd.Flags().String("reason", "", "삭제 이유")
 	rmCmd.RunE = func(cmd *cobra.Command, args []string) error {
-		id, _ := ctm.ParseSpace(scopeText(cmd))
+		id, _ := core.ParseSpace(scopeText(cmd))
 		h, err := a.open()
 		if err != nil {
 			return err
@@ -388,7 +390,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 	neighborsCmd := withScope(&cobra.Command{Use: "neighbors PATH", Short: "연결된 문서와 역링크 보기", Args: cobra.ExactArgs(1)}, "경로를 해석할 워크스페이스 (기본: CTM_SCOPE)")
 	neighborsJSON := withJSON(neighborsCmd)
 	neighborsCmd.RunE = func(cmd *cobra.Command, args []string) error {
-		id, _ := ctm.ParseSpace(scopeText(cmd))
+		id, _ := core.ParseSpace(scopeText(cmd))
 		h, err := a.open()
 		if err != nil {
 			return err
@@ -513,7 +515,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 		if len(args) == 1 {
 			target = args[0]
 		}
-		id, _ := ctm.ParseSpace(scopeText(cmd))
+		id, _ := core.ParseSpace(scopeText(cmd))
 		entries, err := h.History(id, target, *historyLimit)
 		if err != nil {
 			return run(err)
@@ -564,11 +566,11 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 	mcpCmd := &cobra.Command{Use: "mcp", Short: "에이전트 연동용 MCP 서버 실행", Args: cobra.NoArgs,
 		Long: "표준 입출력(stdio)으로 MCP 클라이언트와 연결해 지식과 작업 도구를 제공합니다.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			h, err := ctm.Discover(a.home)
+			h, err := core.Discover(a.home)
 			if err != nil {
 				return runtimeError{err}
 			}
-			return run(ctm.ServeMCP(cmd.Context(), h, os.Stdin, a.out))
+			return run(mcp.Serve(cmd.Context(), h, os.Stdin, a.out))
 		}}
 
 	info := &cobra.Command{Use: "info", Short: "홈과 폴더 위치", Args: cobra.NoArgs}
@@ -592,25 +594,25 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 				return err
 			}
 			_ = h
-			fmt.Fprint(a.out, ctm.Setup())
+			fmt.Fprint(a.out, core.Setup())
 			return nil
 		}}
 
 	var host string
 	var port int
-	web := &cobra.Command{Use: "web", Short: "지식·작업·스킬 웹 화면 실행", Args: cobra.NoArgs,
+	webCmd := &cobra.Command{Use: "web", Short: "지식·작업·스킬 웹 화면 실행", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if net.ParseIP(host) == nil || port < 0 || port > 65535 {
 				return fmt.Errorf("수신 주소와 포트를 확인하세요")
 			}
-			h, err := ctm.Discover(a.home)
+			h, err := core.Discover(a.home)
 			if err != nil {
 				return runtimeError{err}
 			}
-			return run(ctm.Serve(cmd.Context(), h, host, port, HelpPages(), func(address string) { a.line("%s", address) }))
+			return run(web.Serve(cmd.Context(), h, host, port, HelpPages(), func(address string) { a.line("%s", address) }))
 		}}
-	web.Flags().StringVar(&host, "host", "127.0.0.1", "수신 주소")
-	web.Flags().IntVar(&port, "port", 7420, "포트")
+	webCmd.Flags().StringVar(&host, "host", "127.0.0.1", "수신 주소")
+	webCmd.Flags().IntVar(&port, "port", 7420, "포트")
 
 	root.AddGroup(
 		&cobra.Group{ID: "knowledge", Title: "지식:"},
@@ -629,35 +631,35 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 	assign("work", a.specCommand(), a.taskCommand())
 	assign("skill", a.skillCommand())
 	assign("audit", validateCmd, syncCmd, logCmd, historyCmd, revertCmd)
-	assign("system", web, mcpCmd, setup, info, migrateCmd)
+	assign("system", webCmd, mcpCmd, setup, info, migrateCmd)
 	root.SetHelpCommandGroupID("system")
 	root.InitDefaultHelpCmd()
 	return root
 }
 
-func queryScope(cmd *cobra.Command) (ctm.Scope, error) {
+func queryScope(cmd *cobra.Command) (core.Scope, error) {
 	text := scopeText(cmd)
 	if text == "" {
-		return ctm.Scope{All: true}, nil
+		return core.Scope{All: true}, nil
 	}
-	return ctm.ParseScope(text)
+	return core.ParseScope(text)
 }
 
-func (a *app) specLine(spec ctm.Spec) {
-	a.line("%s", ctm.FormatSpecLine(spec))
+func (a *app) specLine(spec core.Spec) {
+	a.line("%s", core.FormatSpecLine(spec))
 }
 
-func (a *app) taskLine(task ctm.Task) {
-	a.line("%s", ctm.FormatTaskLine(task))
+func (a *app) taskLine(task core.Task) {
+	a.line("%s", core.FormatTaskLine(task))
 }
 
-func HelpPages() []ctm.HelpPage {
+func HelpPages() []web.HelpPage {
 	root := NewCommand(io.Discard, io.Discard)
 	groupTitle := map[string]string{}
 	for _, g := range root.Groups() {
 		groupTitle[g.ID] = strings.TrimSuffix(g.Title, ":")
 	}
-	pages := []ctm.HelpPage{}
+	pages := []web.HelpPage{}
 	render := func(cmd *cobra.Command) string {
 		cmd.InitDefaultHelpFlag()
 		var text bytes.Buffer
@@ -671,7 +673,7 @@ func HelpPages() []ctm.HelpPage {
 			if child.Hidden || child.Name() == "help" {
 				continue
 			}
-			pages = append(pages, ctm.HelpPage{
+			pages = append(pages, web.HelpPage{
 				Command: child.CommandPath(),
 				Title:   child.Short,
 				Group:   groupTitle[child.GroupID],

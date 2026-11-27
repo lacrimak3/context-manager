@@ -1,4 +1,4 @@
-package ctm
+package core
 
 import (
 	"io/fs"

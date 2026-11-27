@@ -1,0 +1,82 @@
+package mcp
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"ctm/internal/core"
+)
+
+func testHome(t *testing.T) core.Home {
+	t.Helper()
+	root := t.TempDir()
+	t.Setenv("CTM_SKILL_TARGETS", strings.Join([]string{
+		filepath.Join(root, ".agents", "skills"),
+		filepath.Join(root, ".claude", "skills"),
+		filepath.Join(root, ".gemini", "config", "skills"),
+	}, string(os.PathListSeparator)))
+	h := core.Home{Dir: filepath.Join(root, "home")}
+	if err := h.Open(); err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+func TestMCPServer(t *testing.T) {
+	h := testHome(t)
+	requests := []string{
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`,
+		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"write","arguments":{"scope":"demo","path":"auth.md","type":"decision","title":"인증 방식","description":"JWT 대신 세션 쿠키 사용","body":"세션 쿠키를 사용한다.","sources":["adr-01"]}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"search","arguments":{"query":"쿠키","scope":"demo"}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"verify","arguments":{"path":"knowledge/workspaces/demo/auth.md","by":"human"}}}`,
+		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"read","arguments":{"path":"auth.md","scope":"demo"}}}`,
+		`{"jsonrpc":"2.0","id":7,"method":"resources/list"}`,
+		`{"jsonrpc":"2.0","id":8,"method":"resources/read","params":{"uri":"ctm:///knowledge/index.md"}}`,
+		`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"spec_add","arguments":{"scope":"demo","id":"auth-v2","title":"인증 v2","requirements":["세션 미들웨어 동작"],"questions":["쿠키 만료 시간"]}}}`,
+		`{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"spec_resolve","arguments":{"scope":"demo","id":"auth-v2","qid":"Q1","answer":"7일"}}}`,
+		`{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"task_add","arguments":{"scope":"demo","title":"세션 미들웨어 추가","spec":"auth-v2","covers":["R1"],"done_when":["미들웨어 테스트 통과"],"next":"핸들러 작성"}}}`,
+		`{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"write","arguments":{"scope":"demo","path":"auth-ref.md","type":"concept","title":"인증 스펙 참조","description":"auth-v2 스펙 링크","body":"상세는 [인증 v2](../../../specs/demo/auth-v2/spec.md) 참고."}}}`,
+		`{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"read","arguments":{"path":"specs/demo/auth-v2/spec.md"}}}`,
+	}
+	var out bytes.Buffer
+	if err := Serve(context.Background(), h, strings.NewReader(strings.Join(requests, "\n")+"\n"), &out); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 13 {
+		t.Fatalf("got %d responses, want 13", len(lines))
+	}
+	if !strings.Contains(lines[0], `"protocolVersion"`) {
+		t.Fatalf("initialize: %s", lines[0])
+	}
+	if !strings.Contains(lines[1], `"search"`) || !strings.Contains(lines[1], `"spec_add"`) || !strings.Contains(lines[1], `"task_check"`) {
+		t.Fatalf("tools/list: %s", lines[1])
+	}
+	if !strings.Contains(lines[3], `knowledge/workspaces/demo/auth.md`) {
+		t.Fatalf("search: %s", lines[3])
+	}
+	if !strings.Contains(lines[5], `human-reviewed`) {
+		t.Fatalf("read after verify: %s", lines[5])
+	}
+	if !strings.Contains(lines[6], `ctm:///knowledge/index.md`) {
+		t.Fatalf("resources/list: %s", lines[6])
+	}
+	if !strings.Contains(lines[7], `okf_version`) {
+		t.Fatalf("resources/read index.md: %s", lines[7])
+	}
+	if !strings.Contains(lines[8], `auth-v2`) {
+		t.Fatalf("spec_add: %s", lines[8])
+	}
+	if !strings.Contains(lines[10], `세션 미들웨어 추가`) {
+		t.Fatalf("task_add: %s", lines[10])
+	}
+	if !strings.Contains(lines[12], `knowledge/workspaces/demo/auth-ref.md`) {
+		t.Fatalf("mcp read on spec should include backlinks: %s", lines[12])
+	}
+}

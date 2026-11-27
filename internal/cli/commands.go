@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"ctm/internal/ctm"
+	"ctm/internal/core"
 	"github.com/spf13/cobra"
 )
 
@@ -21,7 +21,7 @@ func (a *app) specCommand() *cobra.Command {
 			return fmt.Errorf("spec add, update, resolve, list, show, done, rm 중 하나를 지정하세요")
 		}}
 	const scopeUsage = "워크스페이스 이름 (기본: CTM_SCOPE)"
-	specFields := func(cmd *cobra.Command, update bool) func() (ctm.SpecInput, error) {
+	specFields := func(cmd *cobra.Command, update bool) func() (core.SpecInput, error) {
 		flags := cmd.Flags()
 		flags.String("description", "", "한 줄 요약")
 		flags.String("status", "", "draft, active, done, deprecated")
@@ -37,8 +37,8 @@ func (a *app) specCommand() *cobra.Command {
 		if update {
 			flags.String("title", "", "스펙 제목")
 		}
-		return func() (ctm.SpecInput, error) {
-			in := ctm.SpecInput{}
+		return func() (core.SpecInput, error) {
+			in := core.SpecInput{}
 			text := func(name string) *string {
 				if !flags.Changed(name) {
 					return nil
@@ -186,7 +186,7 @@ func (a *app) specCommand() *cobra.Command {
 			if !strings.HasSuffix(doc.Source, "\n") {
 				a.line("")
 			}
-			a.line("\n[spec · %s · %s]", spec.Status, ctm.TrustBadge(spec.Trust, spec.Demoted, spec.Stale))
+			a.line("\n[spec · %s · %s]", spec.Status, core.TrustBadge(spec.Trust, spec.Demoted, spec.Stale))
 			if len(spec.Items) > 0 {
 				a.line("\n요구사항 커버리지")
 				hasReq := false
@@ -278,7 +278,7 @@ func (a *app) taskCommand() *cobra.Command {
 			return fmt.Errorf("task add, update, check, uncheck, list, show, next, done 중 하나를 지정하세요")
 		}}
 	const scopeUsage = "워크스페이스 이름 (기본: CTM_SCOPE)"
-	fields := func(cmd *cobra.Command, update bool) func() ctm.TaskInput {
+	fields := func(cmd *cobra.Command, update bool) func() core.TaskInput {
 		flags := cmd.Flags()
 		flags.String("description", "", "한 줄 요약")
 		flags.String("spec", "", "연결할 스펙 ID")
@@ -297,8 +297,8 @@ func (a *app) taskCommand() *cobra.Command {
 		} else {
 			flags.String("id", "", "작업 슬러그 ID (생략 시 제목에서 자동 생성)")
 		}
-		return func() ctm.TaskInput {
-			in := ctm.TaskInput{}
+		return func() core.TaskInput {
+			in := core.TaskInput{}
 			text := func(name string) *string {
 				if !flags.Changed(name) {
 					return nil

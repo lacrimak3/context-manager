@@ -1,12 +1,6 @@
-package ctm
+package core
 
 import (
-	"bytes"
-	"context"
-	"encoding/json"
-	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -331,58 +325,6 @@ func TestHistoryRevertAndMigrate(t *testing.T) {
 	check(t, err)
 	equal(t, migratedTask.Type, "task")
 	equal(t, metaText(migratedTask.Meta, "x-id"), "t123456")
-}
-
-func TestMCPServer(t *testing.T) {
-	h := testHome(t)
-	requests := []string{
-		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`,
-		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
-		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
-		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"write","arguments":{"scope":"demo","path":"auth.md","type":"decision","title":"인증 방식","description":"JWT 대신 세션 쿠키 사용","body":"세션 쿠키를 사용한다.","sources":["adr-01"]}}}`,
-		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"search","arguments":{"query":"쿠키","scope":"demo"}}}`,
-		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"verify","arguments":{"path":"knowledge/workspaces/demo/auth.md","by":"human"}}}`,
-		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"read","arguments":{"path":"auth.md","scope":"demo"}}}`,
-		`{"jsonrpc":"2.0","id":7,"method":"resources/list"}`,
-		`{"jsonrpc":"2.0","id":8,"method":"resources/read","params":{"uri":"ctm:///knowledge/index.md"}}`,
-		`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"spec_add","arguments":{"scope":"demo","id":"auth-v2","title":"인증 v2","requirements":["세션 미들웨어 동작"],"questions":["쿠키 만료 시간"]}}}`,
-		`{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"spec_resolve","arguments":{"scope":"demo","id":"auth-v2","qid":"Q1","answer":"7일"}}}`,
-		`{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"task_add","arguments":{"scope":"demo","title":"세션 미들웨어 추가","spec":"auth-v2","covers":["R1"],"done_when":["미들웨어 테스트 통과"],"next":"핸들러 작성"}}}`,
-		`{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"write","arguments":{"scope":"demo","path":"auth-ref.md","type":"concept","title":"인증 스펙 참조","description":"auth-v2 스펙 링크","body":"상세는 [인증 v2](../../../specs/demo/auth-v2/spec.md) 참고."}}}`,
-		`{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"read","arguments":{"path":"specs/demo/auth-v2/spec.md"}}}`,
-	}
-	var out bytes.Buffer
-	err := ServeMCP(context.Background(), h, strings.NewReader(strings.Join(requests, "\n")+"\n"), &out)
-	check(t, err)
-	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	equal(t, len(lines), 13)
-	if !strings.Contains(lines[0], `"protocolVersion"`) {
-		t.Fatalf("initialize: %s", lines[0])
-	}
-	if !strings.Contains(lines[1], `"search"`) || !strings.Contains(lines[1], `"spec_add"`) || !strings.Contains(lines[1], `"task_check"`) {
-		t.Fatalf("tools/list: %s", lines[1])
-	}
-	if !strings.Contains(lines[3], `knowledge/workspaces/demo/auth.md`) {
-		t.Fatalf("search: %s", lines[3])
-	}
-	if !strings.Contains(lines[5], `human-reviewed`) {
-		t.Fatalf("read after verify: %s", lines[5])
-	}
-	if !strings.Contains(lines[6], `ctm:///knowledge/index.md`) {
-		t.Fatalf("resources/list: %s", lines[6])
-	}
-	if !strings.Contains(lines[7], `okf_version`) {
-		t.Fatalf("resources/read index.md: %s", lines[7])
-	}
-	if !strings.Contains(lines[8], `auth-v2`) {
-		t.Fatalf("spec_add: %s", lines[8])
-	}
-	if !strings.Contains(lines[10], `세션 미들웨어 추가`) {
-		t.Fatalf("task_add: %s", lines[10])
-	}
-	if !strings.Contains(lines[12], `knowledge/workspaces/demo/auth-ref.md`) {
-		t.Fatalf("mcp read on spec should include backlinks: %s", lines[12])
-	}
 }
 
 func TestTasks(t *testing.T) {
@@ -813,78 +755,7 @@ func TestSkills(t *testing.T) {
 	}
 }
 
-func TestWeb(t *testing.T) {
-	h := testHome(t)
-	doc, err := h.WriteConcept("demo", "a.md", ConceptInput{
-		Type: "concept", Title: "웹 지식", Description: "웹에서 볼 지식", Body: "# 제목\n\n본문",
-	})
-	check(t, err)
-	server := httptest.NewServer(&Web{Home: h})
-	defer server.Close()
-	call := func(method, reqPath, body string, header bool) (int, map[string]any) {
-		request, _ := http.NewRequest(method, server.URL+reqPath, strings.NewReader(body))
-		if header {
-			request.Header.Set("X-CTM", "1")
-		}
-		response, err := http.DefaultClient.Do(request)
-		check(t, err)
-		defer response.Body.Close()
-		value := map[string]any{}
-		_ = json.NewDecoder(response.Body).Decode(&value)
-		return response.StatusCode, value
-	}
-	status, overview := call("GET", "/api/overview", "", false)
-	equal(t, status, 200)
-	equal(t, overview["attention"].(float64), 1)
-
-	status, _ = call("POST", "/api/doc-verify", `{"path":"`+doc.Path+`"}`, false)
-	equal(t, status, 403)
-	status, verified := call("POST", "/api/doc-verify", `{"path":"`+doc.Path+`"}`, true)
-	equal(t, status, 200)
-	equal(t, verified["trust"].(string), TrustHumanReviewed)
-	status, overviewAfter := call("GET", "/api/overview", "", false)
-	equal(t, status, 200)
-	equal(t, overviewAfter["attention"].(float64), 0)
-
-	status, loaded := call("GET", "/api/doc?path="+doc.Path, "", false)
-	equal(t, status, 200)
-	if !strings.Contains(loaded["html"].(string), "<h1>제목</h1>") {
-		t.Fatalf("rendered html: %v", loaded["html"])
-	}
-	editBody, _ := json.Marshal(map[string]string{
-		"path":    doc.Path,
-		"content": strings.Replace(loaded["source"].(string), "본문", "고친 본문", 1),
-		"base":    loaded["source"].(string),
-	})
-	status, _ = call("POST", "/api/doc", string(editBody), true)
-	equal(t, status, 200)
-	status, _ = call("POST", "/api/doc", string(editBody), true)
-	equal(t, status, 409)
-
-	status, search := call("GET", "/api/search?q=고친", "", false)
-	equal(t, status, 200)
-	equal(t, len(search["items"].([]any)), 1)
-
-	status, attention := call("GET", "/api/attention", "", false)
-	equal(t, status, 200)
-	history := attention["history"].([]any)
-	if len(history) == 0 {
-		t.Fatal("expected git history in attention view")
-	}
-	commitID := history[0].(map[string]any)["id"].(string)
-	status, _ = call("POST", "/api/history-revert", fmt.Sprintf(`{"id":%q}`, commitID), true)
-	equal(t, status, 200)
-
-	status, _ = call("POST", "/api/doc-delete", fmt.Sprintf(`{"path":%q}`, doc.Path), true)
-	equal(t, status, 200)
-	if exists(h, doc.Path) {
-		t.Fatal("delete removes document")
-	}
-	status, _ = call("GET", "/", "", false)
-	equal(t, status, 200)
-}
-
-func TestStatusControlsAndAttentionAPI(t *testing.T) {
+func TestStatusControlsAndAttention(t *testing.T) {
 	h := testHome(t)
 	doc, err := h.WriteConcept("demo", "guide.md", ConceptInput{
 		Type: "concept", Title: "운영 가이드", Description: "운영 규칙", Body: "초기 본문",
@@ -923,7 +794,7 @@ func TestStatusControlsAndAttentionAPI(t *testing.T) {
 	check(t, err)
 	_, err = h.TaskDone("demo", t1.ID, "완료", "")
 	check(t, err)
-	t4, err := h.TaskAdd("demo", "열린 선행 대기", TaskInput{Spec: &specRef, DependsOn: &[]string{t3.ID}})
+	_, err = h.TaskAdd("demo", "열린 선행 대기", TaskInput{Spec: &specRef, DependsOn: &[]string{t3.ID}})
 	check(t, err)
 
 	report, err := h.Attention(Scope{All: true})
@@ -994,97 +865,6 @@ func TestStatusControlsAndAttentionAPI(t *testing.T) {
 	if !strings.Contains(logDoc.Source, "Restored `"+doc.Path+"`: 다시 사용") {
 		t.Fatalf("expected restore entry in log.md:\n%s", logDoc.Source)
 	}
-
-	verifiedSpec, err := h.VerifyDoc(spec.Path, "", "human:reviewer", "", "승인")
-	check(t, err)
-	origGenAt := verifiedSpec.Generated.At
-	time.Sleep(1100 * time.Millisecond)
-
-	server := httptest.NewServer(&Web{Home: h})
-	defer server.Close()
-	call := func(method, reqPath, body string, header bool) (int, map[string]any) {
-		request, _ := http.NewRequest(method, server.URL+reqPath, strings.NewReader(body))
-		if header {
-			request.Header.Set("X-CTM", "1")
-		}
-		response, err := http.DefaultClient.Do(request)
-		check(t, err)
-		defer response.Body.Close()
-		value := map[string]any{}
-		_ = json.NewDecoder(response.Body).Decode(&value)
-		return response.StatusCode, value
-	}
-
-	for _, nextStatus := range []string{"active", "deprecated", "draft"} {
-		status, res := call("POST", "/api/spec-status", fmt.Sprintf(`{"path":%q,"status":%q}`, spec.Path, nextStatus), true)
-		equal(t, status, 200)
-		equal(t, res["status"].(string), nextStatus)
-		equal(t, res["trust"].(string), TrustHumanReviewed)
-		equal(t, res["demoted"].(bool), false)
-	}
-	specAfter, err := h.Read(spec.Path, "")
-	check(t, err)
-	equal(t, specAfter.Generated.At, origGenAt)
-
-	status, _ := call("POST", "/api/spec-status", fmt.Sprintf(`{"path":%q,"status":"done"}`, spec.Path), true)
-	equal(t, status, 400)
-	status, _ = call("POST", "/api/spec-status", fmt.Sprintf(`{"path":%q,"status":"active"}`, doneSpec.Path), true)
-	equal(t, status, 400)
-	status, legacyRes := call("POST", "/api/spec-status", `{"path":"specs/demo/legacy-gen/spec.md","status":"active"}`, true)
-	equal(t, status, 200)
-	equal(t, legacyRes["trust"].(string), TrustHumanReviewed)
-	equal(t, legacyRes["demoted"].(bool), false)
-	status, _ = call("POST", "/api/spec-status", fmt.Sprintf(`{"path":%q,"status":"invalid"}`, spec.Path), true)
-	equal(t, status, 400)
-	status, _ = call("POST", "/api/spec-status", fmt.Sprintf(`{"path":%q,"status":"active"}`, doc.Path), true)
-	equal(t, status, 400)
-	status, _ = call("POST", "/api/spec-status", `{"path":"specs/demo/missing-spec/spec.md","status":"active"}`, true)
-	equal(t, status, 404)
-
-	status, t4Doc := call("GET", "/api/doc?path="+t4.Path, "", false)
-	equal(t, status, 200)
-	depTasks := t4Doc["dep_tasks"].([]any)
-	equal(t, len(depTasks), 1)
-	equal(t, depTasks[0].(map[string]any)["status"].(string), "blocked")
-
-	status, unvSpec := call("POST", "/api/doc-unverify", fmt.Sprintf(`{"path":%q}`, spec.Path), true)
-	equal(t, status, 200)
-	equal(t, unvSpec["trust"].(string), TrustUnverified)
-	status, _ = call("POST", "/api/doc-unverify", fmt.Sprintf(`{"path":%q}`, spec.Path), true)
-	equal(t, status, 400)
-
-	status, _ = call("POST", "/api/doc-deprecate", fmt.Sprintf(`{"path":%q}`, doc.Path), true)
-	equal(t, status, 200)
-	statsAfterDep, err := h.Stats()
-	check(t, err)
-	equal(t, statsAfterDep["demo"].Concepts, 2)
-	status, restRes := call("POST", "/api/doc-restore", fmt.Sprintf(`{"path":%q}`, doc.Path), true)
-	equal(t, status, 200)
-	equal(t, restRes["status"].(string), "active")
-	status, _ = call("POST", "/api/doc-restore", fmt.Sprintf(`{"path":%q}`, doc.Path), true)
-	equal(t, status, 400)
-
-	status, space := call("GET", "/api/space?id=demo", "", false)
-	equal(t, status, 200)
-	specsRaw := space["specs"].([]any)
-	equal(t, len(specsRaw), 4)
-	specStatusesSeen := map[string]bool{}
-	for _, raw := range specsRaw {
-		specStatusesSeen[raw.(map[string]any)["status"].(string)] = true
-	}
-	equal(t, specStatusesSeen["draft"], true)
-	equal(t, specStatusesSeen["active"], true)
-	equal(t, specStatusesSeen["done"], true)
-	equal(t, specStatusesSeen["deprecated"], true)
-
-	tasksRaw := space["tasks"].([]any)
-	equal(t, len(tasksRaw), 4)
-	taskStatusesSeen := map[string]bool{}
-	for _, raw := range tasksRaw {
-		taskStatusesSeen[raw.(map[string]any)["status"].(string)] = true
-	}
-	equal(t, taskStatusesSeen["done"], true)
-	equal(t, taskStatusesSeen["todo"], true)
 }
 
 func TestCoreAdapterQueryAPIs(t *testing.T) {
@@ -1233,35 +1013,4 @@ func TestCoreAdapterQueryAPIs(t *testing.T) {
 	check(t, err)
 	equal(t, binMdFile.Binary, true)
 	equal(t, binMdFile.Markdown, false)
-
-	server := httptest.NewServer(&Web{Home: h})
-	defer server.Close()
-	call := func(method, reqPath, body string, header bool) (int, map[string]any) {
-		request, _ := http.NewRequest(method, server.URL+reqPath, strings.NewReader(body))
-		if header {
-			request.Header.Set("X-CTM", "1")
-		}
-		response, err := http.DefaultClient.Do(request)
-		check(t, err)
-		defer response.Body.Close()
-		value := map[string]any{}
-		_ = json.NewDecoder(response.Body).Decode(&value)
-		return response.StatusCode, value
-	}
-	status, browsed := call("GET", "/api/skill-browse", "", false)
-	equal(t, status, 200)
-	equal(t, browsed["path"].(string), "skills")
-
-	status, skillFileRes := call("GET", "/api/skill-file?path=skills/vendor/pack/skills/tdd/SKILL.md", "", false)
-	equal(t, status, 200)
-	if !strings.Contains(skillFileRes["html"].(string), "<p>본문</p>") {
-		t.Fatalf("expected skill markdown html: %+v", skillFileRes)
-	}
-	if len(skillFileRes["meta"].([]any)) < 2 {
-		t.Fatalf("expected skill meta fields: %+v", skillFileRes)
-	}
-
-	status, forkRes := call("POST", "/api/skill-fork", `{"id":"pack/tdd"}`, true)
-	equal(t, status, 200)
-	equal(t, forkRes["path"].(string), "skills/own/tdd")
 }

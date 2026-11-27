@@ -1,4 +1,4 @@
-package ctm
+package web
 
 import (
 	"bytes"
@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"ctm/internal/core"
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/extension"
 )
@@ -41,7 +42,7 @@ type HelpPage struct {
 }
 
 type Web struct {
-	Home Home
+	Home core.Home
 	Help []HelpPage
 }
 
@@ -96,11 +97,11 @@ func (web *Web) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		status, code := http.StatusBadRequest, "failed"
 		switch {
-		case errors.Is(err, ErrNotFound):
+		case errors.Is(err, core.ErrNotFound):
 			status, code = http.StatusNotFound, "not_found"
-		case errors.Is(err, ErrConflict):
+		case errors.Is(err, core.ErrConflict):
 			status, code = http.StatusConflict, "conflict"
-		case errors.Is(err, ErrSkillConflict):
+		case errors.Is(err, core.ErrSkillConflict):
 			status, code = http.StatusConflict, "skill_conflict"
 		}
 		log.Printf("ctm web %s: %v", operation, err)
@@ -123,13 +124,13 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 	case operation == "overview" && !post:
 		return h.Overview()
 	case operation == "attention-count" && !post:
-		report, err := h.Attention(Scope{All: true})
+		report, err := h.Attention(core.Scope{All: true})
 		if err != nil {
 			return nil, err
 		}
 		return object{"count": report.Count()}, nil
 	case operation == "space" && !post:
-		space, err := ParseSpace(get("id"))
+		space, err := core.ParseSpace(get("id"))
 		if err != nil {
 			return nil, err
 		}
@@ -137,7 +138,7 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 	case operation == "doc" && !post:
 		detail, err := h.ReadDetail(get("path"), "")
 		if err != nil {
-			return nil, ErrNotFound
+			return nil, core.ErrNotFound
 		}
 		doc := detail.Doc
 		result := object{
@@ -264,10 +265,10 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 		rel, err := h.DeleteDoc(request.Path, "", "웹에서 삭제")
 		return object{"path": rel}, err
 	case operation == "search" && !post:
-		scope := Scope{All: true}
+		scope := core.Scope{All: true}
 		if id := get("scope"); id != "" && id != "all" {
 			var err error
-			if scope, err = ParseScope(id); err != nil {
+			if scope, err = core.ParseScope(id); err != nil {
 				return nil, err
 			}
 		}
@@ -275,7 +276,7 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 		if t := get("type"); t != "" {
 			types = []string{t}
 		}
-		hits, err := h.Search(SearchOptions{
+		hits, err := h.Search(core.SearchOptions{
 			Query:             get("q"),
 			Scope:             scope,
 			Types:             types,
@@ -287,7 +288,7 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 		})
 		return object{"items": hits}, err
 	case operation == "attention" && !post:
-		report, err := h.Attention(Scope{All: true})
+		report, err := h.Attention(core.Scope{All: true})
 		if err != nil {
 			return nil, err
 		}
@@ -295,7 +296,7 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 		if err != nil {
 			return nil, err
 		}
-		issues, err := h.Validate(Scope{All: true}, true)
+		issues, err := h.Validate(core.Scope{All: true}, true)
 		if err != nil {
 			return nil, err
 		}
@@ -400,14 +401,14 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 		}
 		return object{"source": request.Source}, h.SkillResolve(request.Source, request.Action)
 	case operation == "help" && !post:
-		return object{"pages": web.Help, "setup": Setup(), "start_guide": Guide("start", "")}, nil
+		return object{"pages": web.Help, "setup": core.Setup(), "start_guide": core.Guide("start", "")}, nil
 	case operation == "start-preview" && !post:
 		ws := strings.TrimSpace(get("scope"))
 		if ws == "" {
 			return object{
 				"workspace": "",
 				"command":   "ctm start --scope <워크스페이스>",
-				"content":   Guide("start", ""),
+				"content":   core.Guide("start", ""),
 			}, nil
 		}
 		summary, err := h.Start(ws)
@@ -417,10 +418,10 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 		return object{
 			"workspace": ws,
 			"command":   "ctm start --scope " + ws,
-			"content":   FormatStart(summary, Guide("start", ws)),
+			"content":   core.FormatStart(summary, core.Guide("start", ws)),
 		}, nil
 	}
-	return nil, ErrNotFound
+	return nil, core.ErrNotFound
 }
 
 func metaFields(meta map[string]any) []object {
@@ -452,7 +453,7 @@ func metaFields(meta map[string]any) []object {
 	return fields
 }
 
-func Serve(ctx context.Context, h Home, host string, port int, help []HelpPage, ready func(string)) error {
+func Serve(ctx context.Context, h core.Home, host string, port int, help []HelpPage, ready func(string)) error {
 	if err := h.Open(); err != nil {
 		return err
 	}
