@@ -10,9 +10,6 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"os"
-	"path"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -34,19 +31,6 @@ func renderHTML(body string) string {
 	}
 	return out.String()
 }
-
-//go:embed builtin
-var builtin embed.FS
-
-func Guide(name, workspace string) string {
-	raw, _ := builtin.ReadFile("builtin/" + name + ".md")
-	if workspace == "" {
-		workspace = "<워크스페이스>"
-	}
-	return strings.ReplaceAll(string(raw), "<WS>", workspace)
-}
-
-func Setup() string { return Guide("setup", "") }
 
 type HelpPage struct {
 	Command string `json:"command"`
@@ -126,68 +110,18 @@ func (web *Web) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	reply(w, http.StatusOK, value)
 }
 
-type docLine struct {
-	Path        string   `json:"path"`
-	Type        string   `json:"type,omitempty"`
-	Title       string   `json:"title"`
-	Description string   `json:"description,omitempty"`
-	Trust       string   `json:"trust,omitempty"`
-	Status      string   `json:"status,omitempty"`
-	Demoted     bool     `json:"demoted,omitempty"`
-	Stale       bool     `json:"stale,omitempty"`
-	StaleAfter  string   `json:"stale_after,omitempty"`
-	Verified    string   `json:"verified,omitempty"`
-	VerifiedBy  string   `json:"verified_by,omitempty"`
-	Tags        []string `json:"tags,omitempty"`
-	Lines       int      `json:"lines"`
-}
-
 func (web *Web) api(method, operation string, get func(string) string, body []byte) (any, error) {
 	h := web.Home
 	post := method == http.MethodPost
 	decode := func(target any) error {
 		if err := json.Unmarshal(body, target); err != nil {
-			return errf("요청 형식을 확인하세요")
+			return errors.New("요청 형식을 확인하세요")
 		}
 		return nil
 	}
 	switch {
 	case operation == "overview" && !post:
-		stats, err := h.Stats()
-		if err != nil {
-			return nil, err
-		}
-		updates, err := h.SkillUpdates()
-		if err != nil {
-			return nil, err
-		}
-		workspaces, err := h.Workspaces()
-		if err != nil {
-			return nil, err
-		}
-		spaces := []object{}
-		totalAttention := len(updates)
-		for _, space := range append([]string{""}, workspaces...) {
-			s := stats[space]
-			totalAttention += s.Attention
-			spaces = append(spaces, object{
-				"id":         spaceName(space),
-				"concepts":   s.Concepts,
-				"specs":      s.Specs,
-				"tasks":      s.Tasks,
-				"attention":  s.Attention,
-				"unverified": s.Unverified,
-				"demoted":    s.Demoted,
-				"stale":      s.Stale,
-			})
-		}
-		return object{
-			"home":        h.Dir,
-			"version":     Version,
-			"okf_version": OKFVersion,
-			"attention":   totalAttention,
-			"spaces":      spaces,
-		}, nil
+		return h.Overview()
 	case operation == "attention-count" && !post:
 		report, err := h.Attention(Scope{All: true})
 		if err != nil {
@@ -199,55 +133,17 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 		if err != nil {
 			return nil, err
 		}
-		view, err := h.Load(Scope{Spaces: []string{space}})
-		if err != nil {
-			return nil, err
-		}
-		concepts := []docLine{}
-		for _, doc := range view.layer(space, LayerKnowledge) {
-			concepts = append(concepts, docLine{
-				Path:        doc.Path,
-				Type:        doc.Type,
-				Title:       doc.Title,
-				Description: doc.Description,
-				Trust:       doc.Trust,
-				Status:      doc.Status,
-				Demoted:     doc.Demoted,
-				Stale:       doc.Stale,
-				StaleAfter:  doc.StaleAfter,
-				Verified:    doc.LatestVerified(),
-				VerifiedBy:  doc.LatestVerifiedBy(),
-				Tags:        doc.Tags,
-				Lines:       doc.Lines,
-			})
-		}
-		return object{
-			"id":       spaceName(space),
-			"concepts": concepts,
-			"specs":    specsIn(view, space, true),
-			"tasks":    tasksIn(view, space, "", true),
-		}, nil
+		return h.SpaceView(space)
 	case operation == "doc" && !post:
-		doc, err := h.Read(get("path"), "")
+		detail, err := h.ReadDetail(get("path"), "")
 		if err != nil {
 			return nil, ErrNotFound
 		}
-		neighbors := &NeighborsResult{Path: doc.Path, Outgoing: []Neighbor{}, Backlinks: []Neighbor{}}
-		if doc.Layer == LayerKnowledge || doc.Layer == LayerSpecs {
-			if n, err := h.Neighbors(doc.Path, ""); err == nil {
-				neighbors = n
-			}
-		}
-		supTarget := ""
-		if doc.SupersededBy != "" {
-			if resolved, ok := resolveMarkdownTarget(path.Dir(doc.Path), doc.SupersededBy); ok {
-				supTarget = resolved
-			}
-		}
+		doc := detail.Doc
 		result := object{
 			"path":              doc.Path,
 			"layer":             doc.Layer,
-			"space":             spaceName(doc.Space),
+			"space":             detail.Space,
 			"type":              doc.Type,
 			"title":             doc.Title,
 			"description":       doc.Description,
@@ -257,62 +153,29 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 			"stale":             doc.Stale,
 			"stale_after":       doc.StaleAfter,
 			"superseded_by":     doc.SupersededBy,
-			"superseded_target": supTarget,
+			"superseded_target": detail.SupersededTarget,
 			"tags":              doc.Tags,
 			"generated":         doc.Generated,
 			"verified":          doc.Verified,
 			"sources":           doc.Sources,
-			"outgoing":          neighbors.Outgoing,
-			"backlinks":         neighbors.Backlinks,
+			"outgoing":          detail.Outgoing,
+			"backlinks":         detail.Backlinks,
 			"meta":              doc.Meta,
 			"html":              renderHTML(doc.Body),
 			"source":            doc.Source,
 		}
-		if doc.Layer == LayerSpecs && isCanonicalSpec(doc.Path) {
-			if view, err := h.Load(Scope{Spaces: []string{doc.Space}}); err == nil {
-				slug := specSlugOf(doc.Path)
-				for _, spec := range specsIn(view, doc.Space, true) {
-					if spec.ID == slug {
-						result["spec"] = spec
-						break
-					}
-				}
-				result["spec_tasks"] = tasksIn(view, doc.Space, slug, true)
-			}
+		if detail.Spec != nil {
+			result["spec"] = *detail.Spec
 		}
-		if doc.Layer == LayerTasks {
-			if view, err := h.Load(Scope{Spaces: []string{doc.Space}}); err == nil {
-				allTasks := tasksIn(view, doc.Space, "", true)
-				byID := map[string]Task{}
-				var current Task
-				for _, t := range allTasks {
-					byID[t.ID] = t
-					if t.Path == doc.Path {
-						current = t
-					}
-				}
-				result["task"] = current
-				if current.Spec != "" {
-					if sp := specDocPath(doc.Space, current.Spec); documentPath(sp) {
-						if _, err := os.Stat(h.path(sp)); err == nil {
-							result["spec_path"] = sp
-						}
-					}
-				}
-				deps := []object{}
-				for _, depID := range current.DependsOn {
-					if depTask, ok := byID[depID]; ok {
-						depStatus := depTask.Status
-						if depTask.Blocked && depTask.Status == "todo" {
-							depStatus = "blocked"
-						}
-						deps = append(deps, object{"id": depTask.ID, "title": depTask.Title, "status": depStatus, "path": depTask.Path})
-					} else {
-						deps = append(deps, object{"id": depID, "title": depID, "status": "missing"})
-					}
-				}
-				result["dep_tasks"] = deps
+		if detail.SpecTasks != nil {
+			result["spec_tasks"] = detail.SpecTasks
+		}
+		if detail.Task != nil {
+			result["task"] = *detail.Task
+			if detail.SpecPath != "" {
+				result["spec_path"] = detail.SpecPath
 			}
+			result["dep_tasks"] = detail.DepTasks
 		}
 		return result, nil
 	case operation == "doc" && post:
@@ -457,21 +320,15 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 		entry, err := h.RevertCommit(request.ID)
 		return object{"entry": entry}, err
 	case operation == "skill-browse" && !post:
-		rel := get("path")
-		if rel == "" {
-			rel = libraryRoot
-		}
-		return h.SkillBrowse(rel)
+		return h.SkillBrowse(get("path"))
 	case operation == "skill-file" && !post:
 		file, err := h.ReadSkillFile(get("path"))
 		if err != nil {
 			return nil, err
 		}
 		result := object{"path": file.Path, "name": file.Name, "source": file.Source, "own": file.Source == "own", "binary": file.Binary, "content": file.Content}
-		if ext := strings.ToLower(path.Ext(file.Name)); !file.Binary && (ext == ".md" || ext == ".markdown") {
-			head, body := splitFrontmatter(file.Content)
-			meta, _ := parseMeta(head)
-			result["meta"], result["html"] = metaFields(meta), renderHTML(body)
+		if file.Markdown {
+			result["meta"], result["html"] = metaFields(file.Meta), renderHTML(file.Body)
 		}
 		return result, nil
 	case operation == "skill-folders" && !post:
@@ -501,12 +358,11 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 		if err := decode(&request); err != nil {
 			return nil, err
 		}
-		dir, err := h.SkillFork(request.ID)
+		forked, err := h.SkillFork(request.ID)
 		if err != nil {
 			return nil, err
 		}
-		rel, _ := filepath.Rel(h.Dir, dir)
-		return object{"path": filepath.ToSlash(rel)}, nil
+		return object{"path": forked.Path}, nil
 	case operation == "skill-set" && post:
 		var request struct {
 			IDs     []string `json:"ids"`
@@ -594,44 +450,6 @@ func metaFields(meta map[string]any) []object {
 		fields = append(fields, object{"key": key, "value": value})
 	}
 	return fields
-}
-
-func (h Home) Edit(rel, content, base string) error {
-	if !documentPath(rel) {
-		return ErrInvalidPath
-	}
-	unlock, err := h.Lock()
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	current, err := os.ReadFile(h.path(rel))
-	if os.IsNotExist(err) {
-		return ErrNotFound
-	}
-	if err != nil {
-		return err
-	}
-	if string(current) != base {
-		return errf("%w. 문서를 다시 열어 주세요", ErrConflict)
-	}
-	if err := writeFile(h.path(rel), content); err != nil {
-		return err
-	}
-	paths := []string{rel}
-	if _, layer, _, _ := locate(rel); layer == LayerKnowledge {
-		synced, err := h.syncIndexesUnlocked()
-		if err != nil {
-			return err
-		}
-		logPath, err := h.appendLog("Edited `" + rel + "` (human)")
-		if err != nil {
-			return err
-		}
-		paths = append(paths, logPath)
-		paths = append(paths, synced...)
-	}
-	return h.commit("직접 수정: "+rel, paths...)
 }
 
 func Serve(ctx context.Context, h Home, host string, port int, help []HelpPage, ready func(string)) error {

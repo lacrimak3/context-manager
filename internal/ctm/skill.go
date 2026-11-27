@@ -687,15 +687,20 @@ func (h Home) SkillNew(name, description string) (string, error) {
 	return h.path(file), h.commit("스킬 추가: "+name, file)
 }
 
-func (h Home) SkillFork(pattern string) (string, error) {
+type SkillForkResult struct {
+	Path     string `json:"path"`
+	Absolute string `json:"absolute_path"`
+}
+
+func (h Home) SkillFork(pattern string) (SkillForkResult, error) {
 	unlock, err := h.Lock()
 	if err != nil {
-		return "", err
+		return SkillForkResult{}, err
 	}
 	sources, err := h.Skills()
 	if err != nil {
 		unlock()
-		return "", err
+		return SkillForkResult{}, err
 	}
 	skills, err := matchSkills(sources, []string{pattern})
 	if err == nil && (len(skills) != 1 || skills[0].Source == "own") {
@@ -703,30 +708,30 @@ func (h Home) SkillFork(pattern string) (string, error) {
 	}
 	if err != nil {
 		unlock()
-		return "", err
+		return SkillForkResult{}, err
 	}
 	skill := skills[0]
 	destination := "skills/own/" + skill.Name
 	if h.ownSkillTaken(skill.Name) {
 		unlock()
-		return "", errf("같은 이름의 스킬이 이미 있습니다: own/%s", skill.Name)
+		return SkillForkResult{}, errf("같은 이름의 스킬이 이미 있습니다: own/%s", skill.Name)
 	}
 	if err := os.CopyFS(h.path(destination), os.DirFS(h.path(skill.Path))); err != nil {
 		unlock()
-		return "", err
+		return SkillForkResult{}, err
 	}
 	err = h.commit("스킬 복사: "+skill.ID, destination)
 	unlock()
 	if err != nil {
-		return "", err
+		return SkillForkResult{}, err
 	}
 	if skill.Enabled {
 		if _, err := h.SkillSet([]string{skill.ID}, false, false); err != nil {
-			return "", err
+			return SkillForkResult{}, err
 		}
 		if _, err := h.SkillSet([]string{"own/" + skill.Name}, true, false); err != nil {
-			return "", err
+			return SkillForkResult{}, err
 		}
 	}
-	return h.path(destination), nil
+	return SkillForkResult{Path: destination, Absolute: h.path(destination)}, nil
 }

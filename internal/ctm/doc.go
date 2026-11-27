@@ -622,6 +622,261 @@ func (h Home) Stats() (map[string]SpaceStats, error) {
 	return out, nil
 }
 
+type OverviewSpace struct {
+	ID         string `json:"id"`
+	Concepts   int    `json:"concepts"`
+	Specs      int    `json:"specs"`
+	Tasks      int    `json:"tasks"`
+	Attention  int    `json:"attention"`
+	Unverified int    `json:"unverified"`
+	Demoted    int    `json:"demoted"`
+	Stale      int    `json:"stale"`
+}
+
+type Overview struct {
+	Home       string          `json:"home"`
+	Version    string          `json:"version"`
+	OKFVersion string          `json:"okf_version"`
+	Attention  int             `json:"attention"`
+	Spaces     []OverviewSpace `json:"spaces"`
+}
+
+func (h Home) Overview() (*Overview, error) {
+	stats, err := h.Stats()
+	if err != nil {
+		return nil, err
+	}
+	updates, err := h.SkillUpdates()
+	if err != nil {
+		return nil, err
+	}
+	workspaces, err := h.Workspaces()
+	if err != nil {
+		return nil, err
+	}
+	spaces := []OverviewSpace{}
+	totalAttention := len(updates)
+	for _, space := range append([]string{""}, workspaces...) {
+		s := stats[space]
+		totalAttention += s.Attention
+		spaces = append(spaces, OverviewSpace{
+			ID:         spaceName(space),
+			Concepts:   s.Concepts,
+			Specs:      s.Specs,
+			Tasks:      s.Tasks,
+			Attention:  s.Attention,
+			Unverified: s.Unverified,
+			Demoted:    s.Demoted,
+			Stale:      s.Stale,
+		})
+	}
+	return &Overview{
+		Home:       h.Dir,
+		Version:    Version,
+		OKFVersion: OKFVersion,
+		Attention:  totalAttention,
+		Spaces:     spaces,
+	}, nil
+}
+
+type SpaceDoc struct {
+	Path        string   `json:"path"`
+	Type        string   `json:"type,omitempty"`
+	Title       string   `json:"title"`
+	Description string   `json:"description,omitempty"`
+	Trust       string   `json:"trust,omitempty"`
+	Status      string   `json:"status,omitempty"`
+	Demoted     bool     `json:"demoted,omitempty"`
+	Stale       bool     `json:"stale,omitempty"`
+	StaleAfter  string   `json:"stale_after,omitempty"`
+	Verified    string   `json:"verified,omitempty"`
+	VerifiedBy  string   `json:"verified_by,omitempty"`
+	Tags        []string `json:"tags,omitempty"`
+	Lines       int      `json:"lines"`
+}
+
+type SpaceView struct {
+	ID       string     `json:"id"`
+	Concepts []SpaceDoc `json:"concepts"`
+	Specs    []Spec     `json:"specs"`
+	Tasks    []Task     `json:"tasks"`
+}
+
+func (h Home) SpaceView(space string) (*SpaceView, error) {
+	if space != "" {
+		if err := ValidateWorkspace(space); err != nil {
+			return nil, err
+		}
+	}
+	view, err := h.Load(Scope{Spaces: []string{space}})
+	if err != nil {
+		return nil, err
+	}
+	concepts := []SpaceDoc{}
+	for _, doc := range view.layer(space, LayerKnowledge) {
+		concepts = append(concepts, SpaceDoc{
+			Path:        doc.Path,
+			Type:        doc.Type,
+			Title:       doc.Title,
+			Description: doc.Description,
+			Trust:       doc.Trust,
+			Status:      doc.Status,
+			Demoted:     doc.Demoted,
+			Stale:       doc.Stale,
+			StaleAfter:  doc.StaleAfter,
+			Verified:    doc.LatestVerified(),
+			VerifiedBy:  doc.LatestVerifiedBy(),
+			Tags:        doc.Tags,
+			Lines:       doc.Lines,
+		})
+	}
+	return &SpaceView{
+		ID:       spaceName(space),
+		Concepts: concepts,
+		Specs:    specsIn(view, space, true),
+		Tasks:    tasksIn(view, space, "", true),
+	}, nil
+}
+
+type TaskDepRef struct {
+	ID     string `json:"id"`
+	Title  string `json:"title"`
+	Status string `json:"status"`
+	Path   string `json:"path,omitempty"`
+}
+
+type DocDetail struct {
+	Doc              *Doc
+	Space            string
+	SupersededTarget string
+	Outgoing         []Neighbor
+	Backlinks        []Neighbor
+	Spec             *Spec
+	SpecTasks        []Task
+	Task             *Task
+	SpecPath         string
+	DepTasks         []TaskDepRef
+}
+
+func (d *DocDetail) BacklinkPaths() []string {
+	out := make([]string, 0, len(d.Backlinks))
+	for _, b := range d.Backlinks {
+		out = append(out, b.Path)
+	}
+	return out
+}
+
+func (h Home) ReadDetail(target, space string) (*DocDetail, error) {
+	doc, err := h.Read(target, space)
+	if err != nil {
+		return nil, err
+	}
+	detail := &DocDetail{
+		Doc:       doc,
+		Space:     spaceName(doc.Space),
+		Outgoing:  []Neighbor{},
+		Backlinks: []Neighbor{},
+	}
+	if doc.SupersededBy != "" {
+		if resolved, ok := resolveMarkdownTarget(path.Dir(doc.Path), doc.SupersededBy); ok {
+			detail.SupersededTarget = resolved
+		}
+	}
+	if doc.Layer == LayerKnowledge || doc.Layer == LayerSpecs {
+		if view, err := h.Load(Scope{All: true}); err == nil {
+			for _, link := range doc.Links {
+				if targetDoc := view.find(link); targetDoc != nil {
+					detail.Outgoing = append(detail.Outgoing, Neighbor{targetDoc.Path, targetDoc.Title, targetDoc.Type, targetDoc.Trust, targetDoc.Description})
+				} else {
+					detail.Outgoing = append(detail.Outgoing, Neighbor{Path: link, Title: path.Base(link)})
+				}
+			}
+			for _, back := range view.Backlinks(doc.Path) {
+				detail.Backlinks = append(detail.Backlinks, Neighbor{back.Path, back.Title, back.Type, back.Trust, back.Description})
+			}
+			if doc.Layer == LayerSpecs && isCanonicalSpec(doc.Path) {
+				slug := specSlugOf(doc.Path)
+				for _, spec := range specsIn(view, doc.Space, true) {
+					if spec.ID == slug {
+						copySpec := spec
+						detail.Spec = &copySpec
+						break
+					}
+				}
+				detail.SpecTasks = tasksIn(view, doc.Space, slug, true)
+			}
+		}
+	}
+	if doc.Layer == LayerTasks {
+		if view, err := h.Load(Scope{Spaces: []string{doc.Space}}); err == nil {
+			allTasks := tasksIn(view, doc.Space, "", true)
+			byID := map[string]Task{}
+			var current Task
+			for _, t := range allTasks {
+				byID[t.ID] = t
+				if t.Path == doc.Path {
+					current = t
+				}
+			}
+			detail.Task = &current
+			if current.Spec != "" {
+				if sp := specDocPath(doc.Space, current.Spec); documentPath(sp) {
+					if _, err := os.Stat(h.path(sp)); err == nil {
+						detail.SpecPath = sp
+					}
+				}
+			}
+			deps := []TaskDepRef{}
+			for _, depID := range current.DependsOn {
+				if depTask, ok := byID[depID]; ok {
+					depStatus := depTask.Status
+					if depTask.Blocked && depTask.Status == "todo" {
+						depStatus = "blocked"
+					}
+					deps = append(deps, TaskDepRef{ID: depTask.ID, Title: depTask.Title, Status: depStatus, Path: depTask.Path})
+				} else {
+					deps = append(deps, TaskDepRef{ID: depID, Title: depID, Status: "missing"})
+				}
+			}
+			detail.DepTasks = deps
+		}
+	}
+	return detail, nil
+}
+
+type Resource struct {
+	Path        string `json:"path"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
+
+func (h Home) Resources() ([]Resource, error) {
+	resources := []Resource{}
+	for _, reserved := range []string{knowledgeRoot + "/index.md", knowledgeRoot + "/log.md"} {
+		if _, err := os.Stat(h.path(reserved)); err == nil {
+			resources = append(resources, Resource{
+				Path: reserved,
+				Name: reserved,
+			})
+		}
+	}
+	view, err := h.Load(Scope{All: true})
+	if err != nil {
+		return resources, err
+	}
+	for _, doc := range view.Docs {
+		if doc.Layer != LayerKnowledge && doc.Layer != LayerSpecs {
+			continue
+		}
+		resources = append(resources, Resource{
+			Path:        doc.Path,
+			Name:        doc.Title,
+			Description: doc.Description,
+		})
+	}
+	return resources, nil
+}
+
 func writeFile(target, content string) error {
 	if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
 		return err

@@ -348,12 +348,14 @@ func TestMCPServer(t *testing.T) {
 		`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"spec_add","arguments":{"scope":"demo","id":"auth-v2","title":"인증 v2","requirements":["세션 미들웨어 동작"],"questions":["쿠키 만료 시간"]}}}`,
 		`{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"spec_resolve","arguments":{"scope":"demo","id":"auth-v2","qid":"Q1","answer":"7일"}}}`,
 		`{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"task_add","arguments":{"scope":"demo","title":"세션 미들웨어 추가","spec":"auth-v2","covers":["R1"],"done_when":["미들웨어 테스트 통과"],"next":"핸들러 작성"}}}`,
+		`{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"write","arguments":{"scope":"demo","path":"auth-ref.md","type":"concept","title":"인증 스펙 참조","description":"auth-v2 스펙 링크","body":"상세는 [인증 v2](../../../specs/demo/auth-v2/spec.md) 참고."}}}`,
+		`{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"read","arguments":{"path":"specs/demo/auth-v2/spec.md"}}}`,
 	}
 	var out bytes.Buffer
 	err := ServeMCP(context.Background(), h, strings.NewReader(strings.Join(requests, "\n")+"\n"), &out)
 	check(t, err)
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	equal(t, len(lines), 11)
+	equal(t, len(lines), 13)
 	if !strings.Contains(lines[0], `"protocolVersion"`) {
 		t.Fatalf("initialize: %s", lines[0])
 	}
@@ -377,6 +379,9 @@ func TestMCPServer(t *testing.T) {
 	}
 	if !strings.Contains(lines[10], `세션 미들웨어 추가`) {
 		t.Fatalf("task_add: %s", lines[10])
+	}
+	if !strings.Contains(lines[12], `knowledge/workspaces/demo/auth-ref.md`) {
+		t.Fatalf("mcp read on spec should include backlinks: %s", lines[12])
 	}
 }
 
@@ -798,9 +803,10 @@ func TestSkills(t *testing.T) {
 	if !linked(agents, "tdd") {
 		t.Fatal("enabled vendor skill is linked")
 	}
-	dir, err := h.SkillFork("pack/tdd")
+	forked, err := h.SkillFork("pack/tdd")
 	check(t, err)
-	equal(t, dir, h.path("skills/own/tdd"))
+	equal(t, forked.Path, "skills/own/tdd")
+	equal(t, forked.Absolute, h.path("skills/own/tdd"))
 	check(t, h.SkillRemove("pack"))
 	if exists(h, "skills/vendor/pack") || !linked(agents, "tdd") {
 		t.Fatal("removing a source keeps forked own skills")
@@ -1079,4 +1085,143 @@ func TestStatusControlsAndAttentionAPI(t *testing.T) {
 	}
 	equal(t, taskStatusesSeen["done"], true)
 	equal(t, taskStatusesSeen["todo"], true)
+}
+
+func TestCoreAdapterQueryAPIs(t *testing.T) {
+	h := testHome(t)
+	_, err := h.WriteConcept("", "shared-rule.md", ConceptInput{
+		Type: "policy", Title: "공용 정책", Description: "공용 설명", Tags: []string{"Ops"}, Body: "공용 본문", By: "human:reviewer", Verify: true,
+	})
+	check(t, err)
+	docA, err := h.WriteConcept("demo", "a.md", ConceptInput{
+		Type: "runbook", Title: "문서 A", Description: "A 설명", Tags: []string{"db", "ops"}, Body: "참고: [공용 정책](../../../shared/shared-rule.md)", By: "agent:ci", Verify: true,
+	})
+	check(t, err)
+	docB, err := h.WriteConcept("demo", "b.md", ConceptInput{
+		Type: "concept", Title: "문서 B", Description: "B 설명", Tags: []string{"ui"}, StaleAfter: "2020-01-01", Body: "링크: [문서 A](./a.md) 및 [스펙](../../../specs/demo/alpha/spec.md)",
+	})
+	check(t, err)
+	_, err = h.DeprecateDoc(docB.Path, "", "a.md", "대체")
+	check(t, err)
+
+	spec, err := h.SpecAdd("demo", "alpha", "알파 스펙", SpecInput{})
+	check(t, err)
+	specID := spec.ID
+	t1, err := h.TaskAdd("demo", "작업 1", TaskInput{Spec: &specID})
+	check(t, err)
+	t2, err := h.TaskAdd("demo", "작업 2", TaskInput{Spec: &specID, DependsOn: &[]string{t1.ID}})
+	check(t, err)
+	t3, err := h.TaskAdd("demo", "작업 3", TaskInput{Spec: &specID, DependsOn: &[]string{t2.ID}})
+	check(t, err)
+
+	ov, err := h.Overview()
+	check(t, err)
+	equal(t, ov.Home, h.Dir)
+	equal(t, len(ov.Spaces), 2)
+	equal(t, ov.Spaces[0].ID, "shared")
+	equal(t, ov.Spaces[1].ID, "demo")
+	equal(t, ov.Spaces[1].Concepts, 1)
+	equal(t, ov.Spaces[1].Specs, 1)
+	equal(t, ov.Spaces[1].Tasks, 3)
+
+	sv, err := h.SpaceView("demo")
+	check(t, err)
+	equal(t, sv.ID, "demo")
+	equal(t, len(sv.Concepts), 2)
+	equal(t, len(sv.Specs), 1)
+	equal(t, len(sv.Tasks), 3)
+
+	detailB, err := h.ReadDetail(docB.Path, "")
+	check(t, err)
+	equal(t, detailB.Space, "demo")
+	equal(t, detailB.SupersededTarget, docA.Path)
+	equal(t, len(detailB.Outgoing), 2)
+
+	detailSpec, err := h.ReadDetail(spec.Path, "")
+	check(t, err)
+	if detailSpec.Spec == nil || detailSpec.Spec.ID != "alpha" {
+		t.Fatalf("expected spec detail, got %+v", detailSpec.Spec)
+	}
+	equal(t, len(detailSpec.SpecTasks), 3)
+	equal(t, len(detailSpec.BacklinkPaths()), 1)
+	equal(t, detailSpec.BacklinkPaths()[0], docB.Path)
+
+	detailT3, err := h.ReadDetail(t3.Path, "")
+	check(t, err)
+	equal(t, detailT3.SpecPath, spec.Path)
+	equal(t, len(detailT3.DepTasks), 1)
+	equal(t, detailT3.DepTasks[0].ID, t2.ID)
+	equal(t, detailT3.DepTasks[0].Status, "blocked")
+
+	resList, err := h.Resources()
+	check(t, err)
+	resPaths := map[string]bool{}
+	for _, r := range resList {
+		resPaths[r.Path] = true
+	}
+	equal(t, resPaths["knowledge/index.md"], true)
+	equal(t, resPaths["knowledge/log.md"], true)
+	equal(t, resPaths[docA.Path], true)
+	equal(t, resPaths[spec.Path], true)
+	equal(t, resPaths[t1.Path], false)
+
+	verifiedDocs, err := h.ListKnowledge(ListOptions{Scope: Scope{All: true}, Trust: "verified"})
+	check(t, err)
+	equal(t, len(verifiedDocs), 2)
+	tagDocs, err := h.ListKnowledge(ListOptions{Scope: Scope{All: true}, Tags: []string{"OPS"}})
+	check(t, err)
+	equal(t, len(tagDocs), 2)
+	staleDocs, err := h.ListKnowledge(ListOptions{Scope: Scope{All: true}, Trust: "stale"})
+	check(t, err)
+	equal(t, len(staleDocs), 1)
+	equal(t, staleDocs[0].Path, docB.Path)
+
+	origin := gitRepo(t, map[string]string{
+		"skills/tdd/SKILL.md":  skillFile("tdd", "테스트 우선"),
+		"skills/tdd/notes.txt": "plain text",
+	})
+	_, err = h.SkillAdd(origin, "pack")
+	check(t, err)
+	rootBrowse, err := h.SkillBrowse("")
+	check(t, err)
+	equal(t, rootBrowse.Path, "skills")
+
+	mdFile, err := h.ReadSkillFile("skills/vendor/pack/skills/tdd/SKILL.md")
+	check(t, err)
+	equal(t, mdFile.Markdown, true)
+	equal(t, metaText(mdFile.Meta, "name"), "tdd")
+	txtFile, err := h.ReadSkillFile("skills/vendor/pack/skills/tdd/notes.txt")
+	check(t, err)
+	equal(t, txtFile.Markdown, false)
+
+	server := httptest.NewServer(&Web{Home: h})
+	defer server.Close()
+	call := func(method, reqPath, body string, header bool) (int, map[string]any) {
+		request, _ := http.NewRequest(method, server.URL+reqPath, strings.NewReader(body))
+		if header {
+			request.Header.Set("X-CTM", "1")
+		}
+		response, err := http.DefaultClient.Do(request)
+		check(t, err)
+		defer response.Body.Close()
+		value := map[string]any{}
+		_ = json.NewDecoder(response.Body).Decode(&value)
+		return response.StatusCode, value
+	}
+	status, browsed := call("GET", "/api/skill-browse", "", false)
+	equal(t, status, 200)
+	equal(t, browsed["path"].(string), "skills")
+
+	status, skillFileRes := call("GET", "/api/skill-file?path=skills/vendor/pack/skills/tdd/SKILL.md", "", false)
+	equal(t, status, 200)
+	if !strings.Contains(skillFileRes["html"].(string), "<p>본문</p>") {
+		t.Fatalf("expected skill markdown html: %+v", skillFileRes)
+	}
+	if len(skillFileRes["meta"].([]any)) < 2 {
+		t.Fatalf("expected skill meta fields: %+v", skillFileRes)
+	}
+
+	status, forkRes := call("POST", "/api/skill-fork", `{"id":"pack/tdd"}`, true)
+	equal(t, status, 200)
+	equal(t, forkRes["path"].(string), "skills/own/tdd")
 }

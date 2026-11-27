@@ -4,8 +4,8 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
-	"os"
 	"strings"
 )
 
@@ -391,26 +391,17 @@ func handleMCPRequest(h Home, req rpcRequest) rpcResponse {
 		})
 	case "resources/list":
 		resources := []map[string]any{}
-		for _, reserved := range []string{knowledgeRoot + "/index.md", knowledgeRoot + "/log.md"} {
-			if _, err := os.Stat(h.path(reserved)); err == nil {
-				resources = append(resources, map[string]any{
-					"uri":      "ctm:///" + reserved,
-					"name":     reserved,
+		if items, err := h.Resources(); err == nil {
+			for _, item := range items {
+				entry := map[string]any{
+					"uri":      "ctm:///" + item.Path,
+					"name":     item.Name,
 					"mimeType": "text/markdown",
-				})
-			}
-		}
-		if view, err := h.Load(Scope{All: true}); err == nil {
-			for _, doc := range view.Docs {
-				if doc.Layer != LayerKnowledge && doc.Layer != LayerSpecs {
-					continue
 				}
-				resources = append(resources, map[string]any{
-					"uri":         "ctm:///" + doc.Path,
-					"name":        doc.Title,
-					"description": doc.Description,
-					"mimeType":    "text/markdown",
-				})
+				if item.Description != "" {
+					entry["description"] = item.Description
+				}
+				resources = append(resources, entry)
 			}
 		}
 		return ok(map[string]any{"resources": resources})
@@ -537,18 +528,11 @@ func callMCPTool(h Home, name string, args map[string]any) (any, error) {
 		})
 	case "read":
 		space, _ := ParseSpace(argString(args, "scope"))
-		doc, err := h.Read(argString(args, "path"), space)
+		detail, err := h.ReadDetail(argString(args, "path"), space)
 		if err != nil {
 			return nil, err
 		}
-		backlinks := []string{}
-		if doc.Layer == LayerKnowledge {
-			if view, err := h.Load(Scope{All: true}); err == nil {
-				for _, b := range view.Backlinks(doc.Path) {
-					backlinks = append(backlinks, b.Path)
-				}
-			}
-		}
+		doc := detail.Doc
 		return map[string]any{
 			"path":          doc.Path,
 			"type":          doc.Type,
@@ -564,7 +548,7 @@ func callMCPTool(h Home, name string, args map[string]any) (any, error) {
 			"generated":     doc.Generated,
 			"verified":      doc.Verified,
 			"links":         doc.Links,
-			"backlinks":     backlinks,
+			"backlinks":     detail.BacklinkPaths(),
 			"content":       doc.Source,
 		}, nil
 	case "neighbors":
@@ -767,6 +751,6 @@ func callMCPTool(h Home, name string, args map[string]any) (any, error) {
 		}
 		return h.TaskDone(argString(args, "scope"), argString(args, "id"), argString(args, "summary"), by)
 	default:
-		return nil, errf("알 수 없는 도구입니다: %s", name)
+		return nil, fmt.Errorf("알 수 없는 도구입니다: %s", name)
 	}
 }

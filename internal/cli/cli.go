@@ -72,26 +72,6 @@ func run(err error) error {
 	return runtimeError{err}
 }
 
-var trustLabel = map[string]string{
-	ctm.TrustHumanReviewed:    "human-reviewed",
-	ctm.TrustMachineConfirmed: "machine-confirmed",
-	ctm.TrustUnverified:       "unverified",
-}
-
-func trustBadge(trust string, demoted, stale bool) string {
-	parts := []string{}
-	if label := trustLabel[trust]; label != "" {
-		parts = append(parts, label)
-	}
-	if demoted {
-		parts = append(parts, "demoted")
-	}
-	if stale {
-		parts = append(parts, "stale")
-	}
-	return strings.Join(parts, "·")
-}
-
 func NewCommand(out, stderr io.Writer) *cobra.Command {
 	a := &app{out: out}
 	root := &cobra.Command{Use: "ctm", Short: "지식, 스펙, 작업, 스킬을 한 곳에서 관리합니다", Version: ctm.Version, SilenceUsage: true, SilenceErrors: true,
@@ -179,7 +159,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 		return a.print(*searchJSON, hits, func() {
 			for _, hit := range hits {
 				meta := hit.Type
-				if badge := trustBadge(hit.Trust, hit.Demoted, hit.Stale); badge != "" {
+				if badge := ctm.TrustBadge(hit.Trust, hit.Demoted, hit.Stale); badge != "" {
 					if meta != "" {
 						meta += " · "
 					}
@@ -189,7 +169,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 				case ctm.LayerTasks:
 					meta = "작업"
 				case ctm.LayerSpecs:
-					meta = "스펙 · " + trustBadge(hit.Trust, hit.Demoted, hit.Stale)
+					meta = "스펙 · " + ctm.TrustBadge(hit.Trust, hit.Demoted, hit.Stale)
 				}
 				a.line("%s  [%s] %s", hit.Path, meta, hit.Title)
 				if hit.Snippet != "" && hit.Snippet != hit.Title {
@@ -211,18 +191,11 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 		if err != nil {
 			return err
 		}
-		doc, err := h.Read(args[0], id)
+		detail, err := h.ReadDetail(args[0], id)
 		if err != nil {
 			return run(err)
 		}
-		backlinks := []string{}
-		if doc.Layer == ctm.LayerKnowledge || doc.Layer == ctm.LayerSpecs {
-			if view, err := h.Load(ctm.Scope{All: true}); err == nil {
-				for _, b := range view.Backlinks(doc.Path) {
-					backlinks = append(backlinks, b.Path)
-				}
-			}
-		}
+		doc := detail.Doc
 		return a.print(*readJSON, map[string]any{
 			"path":          doc.Path,
 			"layer":         doc.Layer,
@@ -239,7 +212,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 			"generated":     doc.Generated,
 			"verified":      doc.Verified,
 			"links":         doc.Links,
-			"backlinks":     backlinks,
+			"backlinks":     detail.BacklinkPaths(),
 			"meta":          doc.Meta,
 			"content":       doc.Source,
 		}, func() {
@@ -248,7 +221,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 				a.line("")
 			}
 			if doc.Layer == ctm.LayerKnowledge || doc.Layer == ctm.LayerSpecs {
-				a.line("\n[%s · %s]", doc.Type, trustBadge(doc.Trust, doc.Demoted, doc.Stale))
+				a.line("\n[%s · %s]", doc.Type, ctm.TrustBadge(doc.Trust, doc.Demoted, doc.Stale))
 			}
 		})
 	}
@@ -268,28 +241,15 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 		if err != nil {
 			return err
 		}
-		view, err := h.Load(scope)
+		docs, err := h.ListKnowledge(ctm.ListOptions{
+			Scope:  scope,
+			Types:  *lsTypes,
+			Trust:  *lsTrust,
+			Status: *lsStatus,
+			Tags:   *lsTags,
+		})
 		if err != nil {
 			return run(err)
-		}
-		docs := []*ctm.Doc{}
-		for _, doc := range view.Docs {
-			if doc.Layer != ctm.LayerKnowledge {
-				continue
-			}
-			if len(*lsTypes) > 0 && !containsFold(*lsTypes, doc.Type) {
-				continue
-			}
-			if *lsStatus != "" && !strings.EqualFold(doc.Status, *lsStatus) {
-				continue
-			}
-			if *lsTrust != "" && !matchesTrustCLI(doc, *lsTrust) {
-				continue
-			}
-			if len(*lsTags) > 0 && !hasTagCLI(doc.Tags, *lsTags) {
-				continue
-			}
-			docs = append(docs, doc)
 		}
 		return a.print(*lsJSON, docs, func() {
 			for _, doc := range docs {
@@ -297,7 +257,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 				if strings.EqualFold(doc.Status, "deprecated") {
 					meta = append(meta, "deprecated")
 				}
-				if badge := trustBadge(doc.Trust, doc.Demoted, doc.Stale); badge != "" {
+				if badge := ctm.TrustBadge(doc.Trust, doc.Demoted, doc.Stale); badge != "" {
 					meta = append(meta, badge)
 				}
 				a.line("%s  [%s] %s", doc.Path, strings.Join(meta, " · "), doc.Title)
@@ -362,7 +322,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 		if err != nil {
 			return run(err)
 		}
-		a.line("%s  [%s · %s]", doc.Path, doc.Type, trustBadge(doc.Trust, doc.Demoted, doc.Stale))
+		a.line("%s  [%s · %s]", doc.Path, doc.Type, ctm.TrustBadge(doc.Trust, doc.Demoted, doc.Stale))
 		return nil
 	}
 
@@ -386,7 +346,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 			if err != nil {
 				return run(err)
 			}
-			a.line("%s  [%s]", doc.Path, trustBadge(doc.Trust, doc.Demoted, doc.Stale))
+			a.line("%s  [%s]", doc.Path, ctm.TrustBadge(doc.Trust, doc.Demoted, doc.Stale))
 		}
 		return nil
 	}
@@ -681,39 +641,6 @@ func queryScope(cmd *cobra.Command) (ctm.Scope, error) {
 		return ctm.Scope{All: true}, nil
 	}
 	return ctm.ParseScope(text)
-}
-
-func containsFold(items []string, value string) bool {
-	for _, item := range items {
-		if strings.EqualFold(item, value) {
-			return true
-		}
-	}
-	return false
-}
-
-func hasTagCLI(docTags, filter []string) bool {
-	for _, want := range filter {
-		if containsFold(docTags, want) {
-			return true
-		}
-	}
-	return false
-}
-
-func matchesTrustCLI(doc *ctm.Doc, filter string) bool {
-	switch strings.ToLower(strings.TrimSpace(filter)) {
-	case "", "all":
-		return true
-	case "verified":
-		return doc.Trust == ctm.TrustHumanReviewed || doc.Trust == ctm.TrustMachineConfirmed
-	case "demoted":
-		return doc.Demoted
-	case "stale":
-		return doc.Stale
-	default:
-		return strings.EqualFold(doc.Trust, filter)
-	}
 }
 
 func (a *app) specLine(spec ctm.Spec) {

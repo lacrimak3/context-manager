@@ -186,7 +186,7 @@ func (a *app) specCommand() *cobra.Command {
 			if !strings.HasSuffix(doc.Source, "\n") {
 				a.line("")
 			}
-			a.line("\n[spec · %s · %s]", spec.Status, trustBadge(spec.Trust, spec.Demoted, spec.Stale))
+			a.line("\n[spec · %s · %s]", spec.Status, ctm.TrustBadge(spec.Trust, spec.Demoted, spec.Stale))
 			if len(spec.Items) > 0 {
 				a.line("\n요구사항 커버리지")
 				hasReq := false
@@ -684,11 +684,11 @@ func (a *app) skillCommand() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		dir, err := h.SkillFork(args[0])
+		forked, err := h.SkillFork(args[0])
 		if err != nil {
 			return run(err)
 		}
-		a.line("%s", dir)
+		a.line("%s", forked.Absolute)
 		return nil
 	}
 	root.AddCommand(ls, add, remove, toggle("on", "스킬 켜기", true), toggle("off", "스킬 끄기", false), update, diffCmd, create, fork)

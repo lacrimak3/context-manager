@@ -43,11 +43,14 @@ type SkillFolder struct {
 }
 
 type SkillFile struct {
-	Path    string `json:"path"`
-	Name    string `json:"name"`
-	Source  string `json:"source"`
-	Content string `json:"content,omitempty"`
-	Binary  bool   `json:"binary,omitempty"`
+	Path     string         `json:"path"`
+	Name     string         `json:"name"`
+	Source   string         `json:"source"`
+	Content  string         `json:"content,omitempty"`
+	Binary   bool           `json:"binary,omitempty"`
+	Markdown bool           `json:"markdown,omitempty"`
+	Meta     map[string]any `json:"meta,omitempty"`
+	Body     string         `json:"body,omitempty"`
 }
 
 func skillLocation(rel string) (source string, ok bool) {
@@ -100,6 +103,9 @@ func below(skillPath, folder string) bool {
 }
 
 func (h Home) SkillBrowse(rel string) (*SkillFolder, error) {
+	if strings.TrimSpace(rel) == "" {
+		rel = libraryRoot
+	}
 	sources, err := h.Skills()
 	if err != nil {
 		return nil, err
@@ -239,6 +245,13 @@ func (h Home) ReadSkillFile(rel string) (*SkillFile, error) {
 		return file, nil
 	}
 	file.Content = string(raw)
+	if isMarkdown(file.Name) {
+		file.Markdown = true
+		head, body := splitFrontmatter(file.Content)
+		meta, _ := parseMeta(head)
+		file.Meta = meta
+		file.Body = body
+	}
 	return file, nil
 }
 

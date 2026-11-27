@@ -90,7 +90,7 @@ func matchesTrustFilter(doc *Doc, filter string) bool {
 	case "stale":
 		return doc.Stale
 	default:
-		return doc.Trust == filter
+		return strings.EqualFold(doc.Trust, strings.TrimSpace(filter))
 	}
 }
 
@@ -318,4 +318,39 @@ func (h Home) Search(opts SearchOptions) ([]Hit, error) {
 		hits = hits[:limit]
 	}
 	return hits, nil
+}
+
+type ListOptions struct {
+	Scope  Scope
+	Types  []string
+	Trust  string
+	Status string
+	Tags   []string
+}
+
+func (h Home) ListKnowledge(opts ListOptions) ([]*Doc, error) {
+	view, err := h.Load(opts.Scope)
+	if err != nil {
+		return nil, err
+	}
+	docs := []*Doc{}
+	for _, doc := range view.Docs {
+		if doc.Layer != LayerKnowledge {
+			continue
+		}
+		if !matchesTypeFilter(doc.Type, opts.Types) {
+			continue
+		}
+		if opts.Status != "" && !strings.EqualFold(doc.Status, opts.Status) {
+			continue
+		}
+		if !matchesTrustFilter(doc, opts.Trust) {
+			continue
+		}
+		if !hasAnyTag(doc.Tags, opts.Tags) {
+			continue
+		}
+		docs = append(docs, doc)
+	}
+	return docs, nil
 }

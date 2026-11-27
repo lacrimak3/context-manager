@@ -54,6 +54,12 @@ func TestOKFAgentFlow(t *testing.T) {
 	if out := ok(t, "read", "staging.md"); !strings.Contains(out, "03:00") || !strings.Contains(out, "human-reviewed") {
 		t.Fatalf("read:\n%s", out)
 	}
+	if out := ok(t, "ls", "--type", "runbook", "--trust", "verified", "--tag", "OPS"); !strings.Contains(out, "staging.md") || !strings.Contains(out, "human-reviewed") {
+		t.Fatalf("ls filtered:\n%s", out)
+	}
+	if out := ok(t, "ls", "--trust", "unverified"); !strings.Contains(out, "문서 없음") {
+		t.Fatalf("ls unverified:\n%s", out)
+	}
 	if out := ok(t, "validate", "--drift"); !strings.Contains(out, "문제 없음") {
 		t.Fatalf("validate:\n%s", out)
 	}
