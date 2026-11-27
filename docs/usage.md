@@ -13,11 +13,12 @@
     log.md                         최신순 변경·검증 이력 (## YYYY-MM-DD)
     shared/                        공용 지식
     workspaces/<이름>/              워크스페이스별 지식 (자유 하위 폴더 + index.md)
-  tasks/<이름>/                    진행 중인 작업 (지식과 별개)
+  specs/<이름>/<슬러그>/            진행 중인 변화의 스펙 (spec.md + 보조 문서)
+  tasks/<이름>/                    실행 작업 (OKF type: task, 체크리스트·의존성)
   skills/own, skills/vendor        스킬 보관소 (지식과 별개)
 ```
 
-홈은 Git 저장소이며, 지식·작업·스킬 설정 변경은 즉시 커밋됩니다.
+홈은 Git 저장소이며, 지식·스펙·작업·스킬 설정 변경은 즉시 커밋됩니다.
 
 ## OKF v0.3 지식 관리
 
@@ -50,16 +51,40 @@ ctm revert <ID>
 ctm mcp
 ```
 
-Claude Code, Codex, Cursor 등의 MCP 설정에 `ctm mcp`를 등록하면 `start`, `search`, `read`, `neighbors`, `write`, `verify`, `deprecate`, `validate`, `task_*` 도구와 `ctm:///` 리소스를 바로 쓸 수 있습니다.
+Claude Code, Codex, Cursor 등의 MCP 설정에 `ctm mcp`를 등록하면 `start`, `search`, `read`, `neighbors`, `write`, `verify`, `deprecate`, `validate`, `spec_*`, `task_*` 도구와 `ctm:///` 리소스를 바로 쓸 수 있습니다.
 
-## 작업 (지식과 별개)
+## 스펙 (진행 중인 변화의 명세)
 
 ```sh
-ctm task add --scope my-workspace "제목" --goal "..." --done-when "..." --next "..."
+ctm spec add --scope my-workspace raw-ingest "raw 원본 보관" \
+  --description "외부 원문을 보관하고 근거 대조 후 지식으로 정리" \
+  --req "원본 보관·조회·삭제" --decision "raw/는 .gitignore 제외" --question "업로드 크기 제한"
+ctm spec resolve --scope my-workspace raw-ingest Q1 "8MB 유지"
+ctm verify --scope my-workspace raw-ingest --by human
+ctm spec show --scope my-workspace raw-ingest
+ctm spec done --scope my-workspace raw-ingest
+```
+
+- 스펙 문서는 OKF v0.3 형식(`type: spec`)으로 `specs/<워크스페이스>/<슬러그>/spec.md`에 저장합니다. 필요하면 같은 폴더에 보조 문서를 추가합니다.
+- 요구사항(`US`/`R`), 설계 결정(`D`), 미정 사항(`Q`)에는 문서별 불변 ID를 붙이며 재번호하지 않습니다.
+- 미해결 `Q`나 미완료 하위 작업이 있으면 `spec done`이 차단됩니다. 완료 시 설계 결정(`D`) 목록이 출력되므로 남길 결정만 `ctm write`로 지식에 승격합니다.
+
+## 작업 (실행 단위 및 세션 핸드오프)
+
+```sh
+ctm task add --scope my-workspace "원본 보관 CLI 동작" --spec raw-ingest --covers R1 \
+  --goal "CLI로 원본 보관·조회·삭제. 범위 밖: 웹 UI" \
+  --done-when "ctm raw add|ls|read|rm 동작 테스트 통과" \
+  --next "internal/ctm/raw.go 구현 시작"
 ctm task next --scope my-workspace
-ctm task update --scope my-workspace <ID> --status doing --current "..." --next "..."
+ctm task update --scope my-workspace <ID> --status doing --owner claude --current "..." --next "..."
+ctm task check --scope my-workspace <ID> 1
 ctm task done --scope my-workspace <ID>
 ```
+
+- 작업 문서는 OKF v0.3 형식(`type: task`)과 `x-id`, `x-spec`, `x-covers`, `x-depends-on`, `x-priority`, `x-owner` 확장 필드를 사용합니다.
+- `ctm task next`는 내 진행 중 작업이 없으면 `x-depends-on`이 모두 완료되고 미선점인(프론티어) 작업 중 우선순위가 가장 높은 작업을 선택합니다.
+- 완료 조건 체크리스트에 미체크 항목이 있으면 `task done`이 차단됩니다. 참조 없는 단독 완료 작업은 즉시 정리되고, 스펙 소속이나 선행 참조 중인 완료 작업은 참조가 끝나면 자동 정리됩니다.
 
 ## 스킬 (지식과 별개)
 

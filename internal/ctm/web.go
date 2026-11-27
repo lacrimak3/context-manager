@@ -170,6 +170,7 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 			spaces = append(spaces, object{
 				"id":        spaceName(space),
 				"concepts":  s.Concepts,
+				"specs":     s.Specs,
 				"tasks":     s.Tasks,
 				"attention": s.Attention,
 				"demoted":   s.Demoted,
@@ -216,14 +217,19 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 				Lines:       doc.Lines,
 			})
 		}
-		return object{"id": spaceName(space), "concepts": concepts, "tasks": tasksIn(view, space)}, nil
+		return object{
+			"id":       spaceName(space),
+			"concepts": concepts,
+			"specs":    specsIn(view, space, false),
+			"tasks":    tasksIn(view, space, "", false),
+		}, nil
 	case operation == "doc" && !post:
 		doc, err := h.Read(get("path"), "")
 		if err != nil {
 			return nil, ErrNotFound
 		}
 		neighbors := &NeighborsResult{Path: doc.Path, Outgoing: []Neighbor{}, Backlinks: []Neighbor{}}
-		if doc.Layer == LayerKnowledge {
+		if doc.Layer == LayerKnowledge || doc.Layer == LayerSpecs {
 			if n, err := h.Neighbors(doc.Path, ""); err == nil {
 				neighbors = n
 			}
@@ -234,7 +240,7 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 				supTarget = resolved
 			}
 		}
-		return object{
+		result := object{
 			"path":              doc.Path,
 			"layer":             doc.Layer,
 			"space":             spaceName(doc.Space),
@@ -257,7 +263,50 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 			"meta":              doc.Meta,
 			"html":              renderHTML(doc.Body),
 			"source":            doc.Source,
-		}, nil
+		}
+		if doc.Layer == LayerSpecs && isCanonicalSpec(doc.Path) {
+			if view, err := h.Load(Scope{Spaces: []string{doc.Space}}); err == nil {
+				slug := specSlugOf(doc.Path)
+				for _, spec := range specsIn(view, doc.Space, true) {
+					if spec.ID == slug {
+						result["spec"] = spec
+						break
+					}
+				}
+				result["spec_tasks"] = tasksIn(view, doc.Space, slug, true)
+			}
+		}
+		if doc.Layer == LayerTasks {
+			if view, err := h.Load(Scope{Spaces: []string{doc.Space}}); err == nil {
+				allTasks := tasksIn(view, doc.Space, "", true)
+				byID := map[string]Task{}
+				var current Task
+				for _, t := range allTasks {
+					byID[t.ID] = t
+					if t.Path == doc.Path {
+						current = t
+					}
+				}
+				result["task"] = current
+				if current.Spec != "" {
+					if sp := specDocPath(doc.Space, current.Spec); documentPath(sp) {
+						if _, err := os.Stat(h.path(sp)); err == nil {
+							result["spec_path"] = sp
+						}
+					}
+				}
+				deps := []object{}
+				for _, depID := range current.DependsOn {
+					if depTask, ok := byID[depID]; ok {
+						deps = append(deps, object{"id": depTask.ID, "title": depTask.Title, "status": depTask.Status, "path": depTask.Path})
+					} else {
+						deps = append(deps, object{"id": depID, "title": depID, "status": "missing"})
+					}
+				}
+				result["dep_tasks"] = deps
+			}
+		}
+		return result, nil
 	case operation == "doc" && post:
 		var request struct{ Path, Content, Base string }
 		if err := decode(&request); err != nil {
@@ -322,6 +371,7 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 			Types:             types,
 			Trust:             get("trust"),
 			IncludeDeprecated: get("deprecated") == "1",
+			IncludeSpecs:      true,
 			IncludeTasks:      true,
 			Limit:             50,
 		})

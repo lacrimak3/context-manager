@@ -1,0 +1,820 @@
+package ctm
+
+import (
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"go.yaml.in/yaml/v3"
+)
+
+var (
+	specStatuses         = []string{"draft", "active", "done", "deprecated"}
+	specCheckItemPattern = regexp.MustCompile(`^- \[([ xX])\] \*\*([A-Z]+[0-9]+)\*\*:\s*(.*)$`)
+	specPlainItemPattern = regexp.MustCompile(`^- \*\*([A-Z]+[0-9]+)\*\*:\s*(.*)$`)
+	specRawIDPattern     = regexp.MustCompile(`^([A-Z]+[0-9]+):\s*(.*)$`)
+)
+
+const (
+	sectionIntent       = "의도"
+	sectionRequirements = "요구사항"
+	sectionDecisions    = "설계 결정"
+	sectionQuestions    = "미정 사항"
+	sectionVerification = "검증 기준"
+)
+
+type SpecItem struct {
+	ID      string `json:"id"`
+	Kind    string `json:"kind"`
+	Text    string `json:"text"`
+	Checked *bool  `json:"checked,omitempty"`
+}
+
+type Spec struct {
+	ID            string              `json:"id"`
+	Path          string              `json:"path"`
+	Absolute      string              `json:"absolute_path"`
+	Title         string              `json:"title"`
+	Description   string              `json:"description,omitempty"`
+	Status        string              `json:"status"`
+	Trust         string              `json:"trust,omitempty"`
+	Demoted       bool                `json:"demoted,omitempty"`
+	Stale         bool                `json:"stale,omitempty"`
+	Sources       []SourceRef         `json:"sources,omitempty"`
+	Generated     *ActorTime          `json:"generated,omitempty"`
+	Verified      []ActorTime         `json:"verified,omitempty"`
+	Items         []SpecItem          `json:"items,omitempty"`
+	OpenQuestions []SpecItem          `json:"open_questions,omitempty"`
+	Decisions     []SpecItem          `json:"decisions,omitempty"`
+	TasksTotal    int                 `json:"tasks_total"`
+	TasksDone     int                 `json:"tasks_done"`
+	TasksOpen     int                 `json:"tasks_open"`
+	Coverage      map[string][]string `json:"coverage,omitempty"`
+	Uncovered     []string            `json:"uncovered,omitempty"`
+	Files         []string            `json:"files,omitempty"`
+	Problem       string              `json:"problem,omitempty"`
+}
+
+type SpecInput struct {
+	Title        *string
+	Description  *string
+	Status       *string
+	By           *string
+	Intent       *string
+	Verification *string
+	Requirements *[]string
+	Decisions    *[]string
+	Questions    *[]string
+	Sources      *[]string
+	Body         *string
+}
+
+type SpecDoneResult struct {
+	Spec         Spec       `json:"spec"`
+	Decisions    []SpecItem `json:"decisions"`
+	CleanedTasks []string   `json:"cleaned_tasks"`
+}
+
+func (in SpecInput) empty() bool {
+	return in.Title == nil && in.Description == nil && in.Status == nil && in.Intent == nil &&
+		in.Verification == nil && in.Requirements == nil && in.Decisions == nil &&
+		in.Questions == nil && in.Sources == nil && in.Body == nil
+}
+
+func (in SpecInput) validate() error {
+	if in.Title != nil {
+		*in.Title = strings.TrimSpace(*in.Title)
+		if err := validateSpecTitle(*in.Title); err != nil {
+			return err
+		}
+	}
+	if in.Status != nil && !contains(specStatuses, *in.Status) {
+		return errf("status는 %s 중 하나여야 합니다", strings.Join(specStatuses, ", "))
+	}
+	if in.By != nil && strings.TrimSpace(*in.By) != "" && !validActor(*in.By) {
+		return errf("--by는 human, agent:<이름>, process:<이름> 형식이어야 합니다")
+	}
+	for _, list := range []*[]string{in.Requirements, in.Decisions, in.Questions} {
+		if list != nil {
+			for _, item := range *list {
+				if strings.TrimSpace(item) == "" {
+					return errf("빈 항목을 넣을 수 없습니다")
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func validateSpecTitle(title string) error {
+	if strings.TrimSpace(title) == "" || utf8.RuneCountInString(title) > 200 || strings.IndexFunc(title, unicode.IsControl) >= 0 {
+		return errf("스펙 제목은 줄바꿈 없이 1자부터 200자까지 작성하세요")
+	}
+	return nil
+}
+
+func isCanonicalSpec(rel string) bool {
+	parts := strings.Split(rel, "/")
+	return len(parts) == 4 && parts[0] == specsRoot && parts[3] == "spec.md"
+}
+
+func specSlugOf(rel string) string {
+	parts := strings.Split(rel, "/")
+	if len(parts) >= 4 && parts[0] == specsRoot {
+		return parts[2]
+	}
+	return ""
+}
+
+func specItemKind(id string) string {
+	return strings.TrimRight(id, "0123456789")
+}
+
+func parseSpecItems(body string) ([]SpecItem, []string) {
+	items := []SpecItem{}
+	seen := map[string]bool{}
+	dups := []string{}
+	fenced := false
+	for _, rawLine := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(rawLine)
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			fenced = !fenced
+			continue
+		}
+		if fenced {
+			continue
+		}
+		if m := specCheckItemPattern.FindStringSubmatch(trimmed); m != nil {
+			checked := m[1] == "x" || m[1] == "X"
+			id := m[2]
+			if seen[id] {
+				dups = appendUnique(dups, id)
+			}
+			seen[id] = true
+			items = append(items, SpecItem{ID: id, Kind: specItemKind(id), Text: strings.TrimSpace(m[3]), Checked: &checked})
+			continue
+		}
+		if m := specPlainItemPattern.FindStringSubmatch(trimmed); m != nil {
+			id := m[1]
+			if seen[id] {
+				dups = appendUnique(dups, id)
+			}
+			seen[id] = true
+			items = append(items, SpecItem{ID: id, Kind: specItemKind(id), Text: strings.TrimSpace(m[2])})
+		}
+	}
+	return items, dups
+}
+
+func reservedNumbers(body, prefix string) map[int]bool {
+	used := map[int]bool{}
+	items, _ := parseSpecItems(body)
+	for _, item := range items {
+		if item.Kind == prefix {
+			if n, err := strconv.Atoi(strings.TrimPrefix(item.ID, prefix)); err == nil {
+				used[n] = true
+			}
+		}
+	}
+	return used
+}
+
+func formatSpecList(items []string, defaultPrefix string, checkbox bool, reserved map[int]bool) string {
+	used := map[int]bool{}
+	for n := range reserved {
+		used[n] = true
+	}
+	type parsedEntry struct {
+		checked  bool
+		explicit string
+		raw      bool
+		text     string
+	}
+	entries := make([]parsedEntry, 0, len(items))
+	for _, raw := range items {
+		line := strings.TrimSpace(raw)
+		line = strings.TrimPrefix(line, "- ")
+		line = strings.TrimSpace(line)
+		checked := false
+		if checkbox {
+			switch {
+			case strings.HasPrefix(line, "[x] ") || strings.HasPrefix(line, "[X] "):
+				checked = true
+				line = strings.TrimSpace(line[4:])
+			case strings.HasPrefix(line, "[ ] "):
+				line = strings.TrimSpace(line[4:])
+			}
+		}
+		if strings.HasPrefix(line, "**범위 밖**:") || strings.HasPrefix(line, "범위 밖:") {
+			rest := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(line, "**범위 밖**:"), "범위 밖:"))
+			entries = append(entries, parsedEntry{raw: true, text: "**범위 밖**: " + rest})
+			continue
+		}
+		if m := specPlainItemPattern.FindStringSubmatch("- " + line); m != nil {
+			id := m[1]
+			if strings.HasPrefix(id, defaultPrefix) {
+				if n, err := strconv.Atoi(strings.TrimPrefix(id, defaultPrefix)); err == nil {
+					used[n] = true
+				}
+			}
+			entries = append(entries, parsedEntry{checked: checked, explicit: id, text: strings.TrimSpace(m[2])})
+			continue
+		}
+		if m := specRawIDPattern.FindStringSubmatch(line); m != nil {
+			id := m[1]
+			if strings.HasPrefix(id, defaultPrefix) {
+				if n, err := strconv.Atoi(strings.TrimPrefix(id, defaultPrefix)); err == nil {
+					used[n] = true
+				}
+			}
+			entries = append(entries, parsedEntry{checked: checked, explicit: id, text: strings.TrimSpace(m[2])})
+			continue
+		}
+		entries = append(entries, parsedEntry{checked: checked, text: line})
+	}
+	nextNum := 1
+	alloc := func() string {
+		for used[nextNum] {
+			nextNum++
+		}
+		used[nextNum] = true
+		return fmt.Sprintf("%s%d", defaultPrefix, nextNum)
+	}
+	lines := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if entry.raw {
+			lines = append(lines, "- "+strings.ReplaceAll(entry.text, "\n", "\n  "))
+			continue
+		}
+		id := entry.explicit
+		if id == "" {
+			id = alloc()
+		}
+		prefix := "- "
+		if checkbox {
+			if entry.checked {
+				prefix = "- [x] "
+			} else {
+				prefix = "- [ ] "
+			}
+		}
+		lines = append(lines, prefix+"**"+id+"**: "+strings.ReplaceAll(entry.text, "\n", "\n  "))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func specOf(doc *Doc) Spec {
+	slug := specSlugOf(doc.Path)
+	items, dups := parseSpecItems(doc.Body)
+	openQ := []SpecItem{}
+	decisions := []SpecItem{}
+	for _, item := range items {
+		if item.Kind == "Q" && (item.Checked == nil || !*item.Checked) {
+			openQ = append(openQ, item)
+		}
+		if item.Kind == "D" {
+			decisions = append(decisions, item)
+		}
+	}
+	spec := Spec{
+		ID:            slug,
+		Path:          doc.Path,
+		Absolute:      doc.Absolute,
+		Title:         doc.Title,
+		Description:   doc.Description,
+		Status:        doc.Status,
+		Trust:         doc.Trust,
+		Demoted:       doc.Demoted,
+		Stale:         doc.Stale,
+		Sources:       doc.Sources,
+		Generated:     doc.Generated,
+		Verified:      doc.Verified,
+		Items:         items,
+		OpenQuestions: openQ,
+		Decisions:     decisions,
+		Coverage:      map[string][]string{},
+	}
+	if spec.Status == "" {
+		spec.Status = "draft"
+	}
+	switch {
+	case doc.MetaErr != "":
+		spec.Problem = doc.MetaErr
+	case doc.Type != "spec":
+		spec.Problem = "스펙 문서의 type은 spec이어야 합니다"
+	case !contains(specStatuses, spec.Status):
+		spec.Problem = "status는 " + strings.Join(specStatuses, ", ") + " 중 하나여야 합니다"
+	case len(dups) > 0:
+		spec.Problem = "중복된 스펙 항목 ID가 있습니다: " + strings.Join(dups, ", ")
+	}
+	return spec
+}
+
+func specsIn(view *View, space string, includeClosed bool) []Spec {
+	auxFiles := map[string][]string{}
+	canonical := []*Doc{}
+	for _, doc := range view.layer(space, LayerSpecs) {
+		slug := specSlugOf(doc.Path)
+		if isCanonicalSpec(doc.Path) {
+			canonical = append(canonical, doc)
+		} else if slug != "" {
+			auxFiles[slug] = append(auxFiles[slug], doc.Path)
+		}
+	}
+	allTasks := tasksIn(view, space, "", true)
+	bySpec := map[string][]Task{}
+	for _, task := range allTasks {
+		if task.Spec != "" {
+			bySpec[task.Spec] = append(bySpec[task.Spec], task)
+		}
+	}
+	specs := []Spec{}
+	for _, doc := range canonical {
+		spec := specOf(doc)
+		if !includeClosed && (spec.Status == "done" || spec.Status == "deprecated") {
+			continue
+		}
+		if files := auxFiles[spec.ID]; len(files) > 0 {
+			sort.Strings(files)
+			spec.Files = files
+		}
+		linked := bySpec[spec.ID]
+		spec.TasksTotal = len(linked)
+		for _, task := range linked {
+			if task.Status == "done" {
+				spec.TasksDone++
+			} else {
+				spec.TasksOpen++
+			}
+			for _, cov := range task.Covers {
+				spec.Coverage[cov] = appendUnique(spec.Coverage[cov], task.ID)
+			}
+		}
+		for _, item := range spec.Items {
+			if (item.Kind == "R" || item.Kind == "US") && len(spec.Coverage[item.ID]) == 0 {
+				spec.Uncovered = append(spec.Uncovered, item.ID)
+			}
+		}
+		specs = append(specs, spec)
+	}
+	order := map[string]int{"active": 0, "draft": 1, "done": 2, "deprecated": 3}
+	sort.SliceStable(specs, func(i, j int) bool {
+		if order[specs[i].Status] != order[specs[j].Status] {
+			return order[specs[i].Status] < order[specs[j].Status]
+		}
+		return specs[i].ID < specs[j].ID
+	})
+	return specs
+}
+
+func (h Home) Specs(space string, includeClosed bool) ([]Spec, error) {
+	if err := ValidateWorkspace(space); err != nil {
+		return nil, err
+	}
+	view, err := h.Load(Scope{Spaces: []string{space}})
+	if err != nil {
+		return nil, err
+	}
+	return specsIn(view, space, includeClosed), nil
+}
+
+func (h Home) findSpec(space, target string) (Spec, error) {
+	specs, err := h.Specs(space, true)
+	if err != nil {
+		return Spec{}, err
+	}
+	for _, spec := range specs {
+		if spec.ID == target || spec.Path == target {
+			return spec, nil
+		}
+	}
+	return Spec{}, errf("스펙을 찾을 수 없습니다: %s", target)
+}
+
+func (h Home) SpecShow(space, target string) (Spec, *Doc, []Task, error) {
+	if err := ValidateWorkspace(space); err != nil {
+		return Spec{}, nil, nil, err
+	}
+	view, err := h.Load(Scope{Spaces: []string{space}})
+	if err != nil {
+		return Spec{}, nil, nil, err
+	}
+	specs := specsIn(view, space, true)
+	for _, spec := range specs {
+		if spec.ID == target || spec.Path == target {
+			doc, err := h.Read(spec.Path, space)
+			if err != nil {
+				return spec, nil, nil, err
+			}
+			tasks := tasksIn(view, space, spec.ID, true)
+			return spec, doc, tasks, nil
+		}
+	}
+	return Spec{}, nil, nil, errf("스펙을 찾을 수 없습니다: %s", target)
+}
+
+func applySpec(source string, in SpecInput, now time.Time) (string, error) {
+	by := "agent:ctm"
+	if in.By != nil && strings.TrimSpace(*in.By) != "" {
+		by = strings.TrimSpace(*in.By)
+	}
+	updated, err := updateFrontmatter(source, func(mapping *yaml.Node) error {
+		setMappingNode(mapping, "type", stringNode("spec"))
+		if in.Title != nil {
+			setMappingNode(mapping, "title", stringNode(*in.Title))
+		}
+		if in.Description != nil {
+			setMappingNode(mapping, "description", stringNode(strings.TrimSpace(*in.Description)))
+		}
+		if in.Status != nil {
+			setMappingNode(mapping, "status", stringNode(*in.Status))
+		} else if findMappingNode(mapping, "status") == nil {
+			setMappingNode(mapping, "status", stringNode("draft"))
+		}
+		if in.Sources != nil {
+			refs := make([]SourceRef, 0, len(*in.Sources))
+			for _, s := range *in.Sources {
+				if trimmed := strings.TrimSpace(s); trimmed != "" {
+					refs = append(refs, SourceRef{Resource: trimmed})
+				}
+			}
+			if len(refs) > 0 {
+				setMappingNode(mapping, "sources", sourcesNode(refs))
+			} else {
+				removeMappingKey(mapping, "sources")
+			}
+		}
+		setMappingNode(mapping, "generated", actorTimeNode(ActorTime{By: by, At: now.UTC().Format(time.RFC3339)}))
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	head, body := splitFrontmatter(updated)
+	if in.Body != nil {
+		body = "\n" + strings.TrimSpace(strings.ReplaceAll(*in.Body, "\r\n", "\n")) + "\n"
+		return "---\n" + head + "---\n" + body, nil
+	}
+	if in.Title != nil {
+		lines := strings.SplitAfter(body, "\n")
+		for i, line := range lines {
+			if strings.HasPrefix(line, "# ") {
+				lines[i] = "# " + *in.Title + "\n"
+				break
+			}
+		}
+		body = strings.Join(lines, "")
+	}
+	if in.Intent != nil {
+		body = setSection(body, sectionIntent, *in.Intent)
+	}
+	if in.Requirements != nil {
+		body = setSection(body, sectionRequirements, formatSpecList(*in.Requirements, "R", false, reservedNumbers(body, "R")))
+	}
+	if in.Decisions != nil {
+		body = setSection(body, sectionDecisions, formatSpecList(*in.Decisions, "D", false, reservedNumbers(body, "D")))
+	}
+	if in.Questions != nil {
+		body = setSection(body, sectionQuestions, formatSpecList(*in.Questions, "Q", true, reservedNumbers(body, "Q")))
+	}
+	if in.Verification != nil {
+		body = setSection(body, sectionVerification, *in.Verification)
+	}
+	return "---\n" + head + "---\n" + body, nil
+}
+
+func (h Home) SpecAdd(space, slug, title string, in SpecInput) (Spec, error) {
+	if space == "" {
+		return Spec{}, errf("스펙은 워크스페이스에 만듭니다. --scope에 워크스페이스를 지정하세요")
+	}
+	if err := ValidateWorkspace(space); err != nil {
+		return Spec{}, err
+	}
+	slug = strings.TrimSpace(slug)
+	if err := ValidateSpecID(slug); err != nil {
+		return Spec{}, err
+	}
+	title = strings.TrimSpace(title)
+	if err := validateSpecTitle(title); err != nil {
+		return Spec{}, err
+	}
+	if in.Title != nil {
+		return Spec{}, errf("새 스펙의 제목은 TITLE 인자로 지정하세요")
+	}
+	if err := in.validate(); err != nil {
+		return Spec{}, err
+	}
+	if err := h.ensureSpace(space); err != nil {
+		return Spec{}, err
+	}
+	unlock, err := h.Lock()
+	if err != nil {
+		return Spec{}, err
+	}
+	defer unlock()
+	rel := specDocPath(space, slug)
+	if _, err := os.Stat(h.path(rel)); err == nil {
+		return Spec{}, errf("이미 존재하는 스펙입니다: %s", slug)
+	}
+	in.Title = &title
+	base := "---\ntype: spec\n---\n\n# " + title + "\n\n## " + sectionIntent + "\n\n## " + sectionRequirements + "\n\n## " + sectionDecisions + "\n\n## " + sectionQuestions + "\n\n## " + sectionVerification + "\n"
+	source, err := applySpec(base, in, time.Now().UTC())
+	if err != nil {
+		return Spec{}, err
+	}
+	doc := h.parseDoc(rel, source)
+	if _, dups := parseSpecItems(doc.Body); len(dups) > 0 {
+		return Spec{}, errf("중복된 스펙 항목 ID가 있습니다: %s", strings.Join(dups, ", "))
+	}
+	if err := writeFile(h.path(rel), source); err != nil {
+		return Spec{}, err
+	}
+	if err := h.commit("스펙 추가: "+title, rel); err != nil {
+		return Spec{}, err
+	}
+	return specOf(doc), nil
+}
+
+func (h Home) SpecUpdate(space, target string, in SpecInput) (Spec, error) {
+	if in.empty() {
+		return Spec{}, errf("바꿀 항목을 하나 이상 지정하세요. 사용법은 ctm spec update -h에서 확인합니다")
+	}
+	if err := in.validate(); err != nil {
+		return Spec{}, err
+	}
+	unlock, err := h.Lock()
+	if err != nil {
+		return Spec{}, err
+	}
+	defer unlock()
+	spec, err := h.findSpec(space, target)
+	if err != nil {
+		return Spec{}, err
+	}
+	raw, err := os.ReadFile(h.path(spec.Path))
+	if err != nil {
+		return Spec{}, err
+	}
+	source, err := applySpec(string(raw), in, time.Now().UTC())
+	if err != nil {
+		return Spec{}, err
+	}
+	doc := h.parseDoc(spec.Path, source)
+	updatedItems, dups := parseSpecItems(doc.Body)
+	if len(dups) > 0 {
+		return Spec{}, errf("중복된 스펙 항목 ID가 있습니다: %s", strings.Join(dups, ", "))
+	}
+	itemSet := map[string]bool{}
+	for _, item := range updatedItems {
+		itemSet[item.ID] = true
+	}
+	view, err := h.Load(Scope{Spaces: []string{space}})
+	if err != nil {
+		return Spec{}, err
+	}
+	for _, task := range tasksIn(view, space, spec.ID, true) {
+		for _, cov := range task.Covers {
+			if !itemSet[cov] {
+				return Spec{}, errf("작업 %s이(가) 참조 중인 스펙 항목 ID를 제거할 수 없습니다: %s", task.ID, cov)
+			}
+		}
+	}
+	if err := writeFile(h.path(spec.Path), source); err != nil {
+		return Spec{}, err
+	}
+	if err := h.commit("스펙 갱신: "+doc.Title, spec.Path); err != nil {
+		return Spec{}, err
+	}
+	return specOf(doc), nil
+}
+
+func (h Home) SpecResolveQuestion(space, target, qid, answer, by string) (Spec, error) {
+	qid = strings.TrimSpace(qid)
+	if qid == "" || specItemKind(strings.ToUpper(qid)) != "Q" {
+		return Spec{}, errf("해결할 미정 사항 ID를 지정하세요 (예: Q1): %s", qid)
+	}
+	if strings.TrimSpace(by) != "" && !validActor(by) {
+		return Spec{}, errf("--by는 human, agent:<이름>, process:<이름> 형식이어야 합니다")
+	}
+	unlock, err := h.Lock()
+	if err != nil {
+		return Spec{}, err
+	}
+	defer unlock()
+	spec, err := h.findSpec(space, target)
+	if err != nil {
+		return Spec{}, err
+	}
+	raw, err := os.ReadFile(h.path(spec.Path))
+	if err != nil {
+		return Spec{}, err
+	}
+	head, body := splitFrontmatter(string(raw))
+	lines := strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n")
+	found := false
+	fenced := false
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			fenced = !fenced
+			continue
+		}
+		if fenced {
+			continue
+		}
+		if m := specCheckItemPattern.FindStringSubmatch(trimmed); m != nil && strings.EqualFold(m[2], qid) {
+			if m[1] == "x" || m[1] == "X" {
+				return Spec{}, errf("이미 해소된 미정 사항입니다: %s", m[2])
+			}
+			text := strings.TrimSpace(m[3])
+			if ans := strings.TrimSpace(strings.ReplaceAll(answer, "\r\n", "\n")); ans != "" {
+				text += " → " + strings.ReplaceAll(ans, "\n", "\n  ")
+			}
+			lines[i] = "- [x] **" + m[2] + "**: " + text
+			found = true
+			break
+		}
+		if m := specPlainItemPattern.FindStringSubmatch(trimmed); m != nil && strings.EqualFold(m[1], qid) {
+			text := strings.TrimSpace(m[2])
+			if ans := strings.TrimSpace(strings.ReplaceAll(answer, "\r\n", "\n")); ans != "" {
+				text += " → " + strings.ReplaceAll(ans, "\n", "\n  ")
+			}
+			lines[i] = "- [x] **" + m[1] + "**: " + text
+			found = true
+			break
+		}
+	}
+	if !found {
+		return Spec{}, errf("스펙 '%s'에서 미정 사항을 찾을 수 없습니다: %s", spec.ID, qid)
+	}
+	actor := strings.TrimSpace(by)
+	if actor == "" {
+		actor = "agent:ctm"
+	}
+	source := "---\n" + head + "---\n" + strings.Join(lines, "\n")
+	source, err = updateFrontmatter(source, func(mapping *yaml.Node) error {
+		setMappingNode(mapping, "generated", actorTimeNode(ActorTime{By: actor, At: time.Now().UTC().Format(time.RFC3339)}))
+		return nil
+	})
+	if err != nil {
+		return Spec{}, err
+	}
+	if err := writeFile(h.path(spec.Path), source); err != nil {
+		return Spec{}, err
+	}
+	if err := h.commit("스펙 미정 사항 해결: "+spec.ID+" "+qid, spec.Path); err != nil {
+		return Spec{}, err
+	}
+	return specOf(h.parseDoc(spec.Path, source)), nil
+}
+
+func (h Home) removeSpecUnlocked(space, slug string) (commitPaths []string, cleanedTasks []string, err error) {
+	dirRel := specDir(space, slug)
+	commitPaths = []string{}
+	_ = filepath.WalkDir(h.path(dirRel), func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			return nil
+		}
+		if rel, relErr := filepath.Rel(h.Dir, p); relErr == nil {
+			commitPaths = append(commitPaths, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	if err = os.RemoveAll(h.path(dirRel)); err != nil {
+		return nil, nil, err
+	}
+	cleanedTasks, err = h.gcDoneTasksUnlocked(space)
+	if err != nil {
+		return nil, nil, err
+	}
+	commitPaths = append(commitPaths, cleanedTasks...)
+	view, err := h.Load(Scope{Spaces: []string{space}})
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, task := range tasksIn(view, space, slug, true) {
+		raw, readErr := os.ReadFile(h.path(task.Path))
+		if readErr != nil {
+			return nil, nil, readErr
+		}
+		detached, updErr := updateFrontmatter(string(raw), func(mapping *yaml.Node) error {
+			removeMappingKey(mapping, "x-spec")
+			removeMappingKey(mapping, "spec")
+			removeMappingKey(mapping, "x-covers")
+			return nil
+		})
+		if updErr != nil {
+			return nil, nil, updErr
+		}
+		if err = writeFile(h.path(task.Path), detached); err != nil {
+			return nil, nil, err
+		}
+		commitPaths = appendUnique(commitPaths, task.Path)
+	}
+	return commitPaths, cleanedTasks, nil
+}
+
+func (h Home) SpecDone(space, target string) (SpecDoneResult, error) {
+	unlock, err := h.Lock()
+	if err != nil {
+		return SpecDoneResult{}, err
+	}
+	defer unlock()
+	view, err := h.Load(Scope{Spaces: []string{space}})
+	if err != nil {
+		return SpecDoneResult{}, err
+	}
+	var spec *Spec
+	for _, item := range specsIn(view, space, true) {
+		if item.ID == target || item.Path == target {
+			copyItem := item
+			spec = &copyItem
+			break
+		}
+	}
+	if spec == nil {
+		return SpecDoneResult{}, errf("스펙을 찾을 수 없습니다: %s", target)
+	}
+	if len(spec.OpenQuestions) > 0 {
+		lines := make([]string, 0, len(spec.OpenQuestions))
+		for _, q := range spec.OpenQuestions {
+			lines = append(lines, "- [ ] "+q.ID+": "+q.Text)
+		}
+		return SpecDoneResult{}, errf("미해결 미정 사항이 남아 있어 스펙을 완료할 수 없습니다:\n%s", strings.Join(lines, "\n"))
+	}
+	linked := tasksIn(view, space, spec.ID, true)
+	openTasks := []string{}
+	for _, task := range linked {
+		if task.Status != "done" {
+			openTasks = append(openTasks, fmt.Sprintf("- %s [%s] %s", task.ID, task.Status, task.Title))
+		}
+	}
+	if len(openTasks) > 0 {
+		return SpecDoneResult{}, errf("완료되지 않은 작업이 남아 있어 스펙을 완료할 수 없습니다:\n%s", strings.Join(openTasks, "\n"))
+	}
+	commitPaths, cleaned, err := h.removeSpecUnlocked(space, spec.ID)
+	if err != nil {
+		return SpecDoneResult{}, err
+	}
+	if err := h.commit("스펙 완료: "+spec.Title, commitPaths...); err != nil {
+		return SpecDoneResult{}, err
+	}
+	return SpecDoneResult{
+		Spec:         *spec,
+		Decisions:    spec.Decisions,
+		CleanedTasks: cleaned,
+	}, nil
+}
+
+func (h Home) SpecRemove(space, target, reason string) (Spec, error) {
+	unlock, err := h.Lock()
+	if err != nil {
+		return Spec{}, err
+	}
+	defer unlock()
+	view, err := h.Load(Scope{Spaces: []string{space}})
+	if err != nil {
+		return Spec{}, err
+	}
+	var spec *Spec
+	for _, item := range specsIn(view, space, true) {
+		if item.ID == target || item.Path == target {
+			copyItem := item
+			spec = &copyItem
+			break
+		}
+	}
+	if spec == nil {
+		return Spec{}, errf("스펙을 찾을 수 없습니다: %s", target)
+	}
+	linked := tasksIn(view, space, spec.ID, true)
+	openTasks := []string{}
+	for _, task := range linked {
+		if task.Status != "done" {
+			openTasks = append(openTasks, fmt.Sprintf("- %s [%s] %s", task.ID, task.Status, task.Title))
+		}
+	}
+	if len(openTasks) > 0 {
+		return Spec{}, errf("열린 작업이 참조하고 있어 스펙을 삭제할 수 없습니다:\n%s", strings.Join(openTasks, "\n"))
+	}
+	commitPaths, _, err := h.removeSpecUnlocked(space, spec.ID)
+	if err != nil {
+		return Spec{}, err
+	}
+	msg := "스펙 삭제: " + spec.Title
+	if reason = strings.TrimSpace(reason); reason != "" {
+		msg += "\n\n" + reason
+	}
+	if err := h.commit(msg, commitPaths...); err != nil {
+		return Spec{}, err
+	}
+	return *spec, nil
+}

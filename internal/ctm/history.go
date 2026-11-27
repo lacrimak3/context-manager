@@ -28,7 +28,7 @@ func (h Home) History(space, rel string, limit int) ([]CommitEntry, error) {
 		}
 		args = append(args, "--", resolved)
 	} else {
-		args = append(args, "--", knowledgeRoot)
+		args = append(args, "--", knowledgeRoot, specsRoot, tasksRoot)
 	}
 	out, err := h.git(nil, args...)
 	if err != nil {

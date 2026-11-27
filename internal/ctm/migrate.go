@@ -4,6 +4,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -55,6 +56,80 @@ func upgradeFrontmatter(source, defaultType, defaultStatus string, now time.Time
 	})
 }
 
+func upgradeTaskSource(source string, now time.Time) (string, error) {
+	head, body := splitFrontmatter(source)
+	meta, err := parseMeta(head)
+	if err != nil {
+		return source, err
+	}
+	updated, err := updateFrontmatter(source, func(mapping *yaml.Node) error {
+		setMappingNode(mapping, "type", stringNode("task"))
+		if status := metaText(meta, "status"); status == "" {
+			setMappingNode(mapping, "status", stringNode("todo"))
+		} else if status == "blocked" {
+			setMappingNode(mapping, "status", stringNode("waiting"))
+		}
+		if findMappingNode(mapping, "generated") == nil {
+			at := metaText(meta, "updated")
+			if at == "" {
+				at = now.UTC().Format(time.RFC3339)
+			}
+			setMappingNode(mapping, "generated", actorTimeNode(ActorTime{By: "process:ctm-migrate", At: at}))
+		}
+		removeMappingKey(mapping, "updated")
+		for _, pair := range [][2]string{
+			{"id", "x-id"},
+			{"priority", "x-priority"},
+			{"owner", "x-owner"},
+			{"spec", "x-spec"},
+		} {
+			oldKey, newKey := pair[0], pair[1]
+			if val := metaText(meta, oldKey); val != "" {
+				if findMappingNode(mapping, newKey) == nil {
+					setMappingNode(mapping, newKey, stringNode(val))
+				}
+				removeMappingKey(mapping, oldKey)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return source, err
+	}
+	newHead, _ := splitFrontmatter(updated)
+	checks := parseChecklist(body)
+	if len(checks) > 0 {
+		items := make([]string, 0, len(checks))
+		for _, item := range checks {
+			if item.Checked {
+				items = append(items, "[x] "+item.Text)
+			} else {
+				items = append(items, "[ ] "+item.Text)
+			}
+		}
+		body = setSection(body, sectionDone, checklistText(items))
+	}
+	return "---\n" + newHead + "---\n" + body, nil
+}
+func needsTaskMigration(doc *Doc) bool {
+	if doc.Type != "task" || doc.Status == "blocked" || doc.Generated == nil {
+		return true
+	}
+	for _, legacy := range []string{"id", "updated", "priority", "owner", "spec"} {
+		if metaText(doc.Meta, legacy) != "" {
+			return true
+		}
+	}
+	sec := section(doc.Body, sectionDone)
+	for _, line := range strings.Split(strings.ReplaceAll(sec, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if plainBulletRegexp.MatchString(trimmed) && !checkItemPattern.MatchString(trimmed) {
+			return true
+		}
+	}
+	return false
+}
+
 func (h Home) Migrate() (*MigrateResult, error) {
 	unlock, err := h.Lock()
 	if err != nil {
@@ -99,6 +174,10 @@ func (h Home) Migrate() (*MigrateResult, error) {
 				}
 				result.Drafts++
 			case LayerTasks:
+				content, err = upgradeTaskSource(content, now)
+				if err != nil {
+					return err
+				}
 				result.Tasks++
 			}
 			if err := writeFile(h.path(newRel), content); err != nil {
@@ -146,12 +225,33 @@ func (h Home) Migrate() (*MigrateResult, error) {
 	}
 	for _, rel := range existingPaths {
 		_, layer, _, ok := locate(rel)
-		if !ok || layer != LayerKnowledge {
+		if !ok {
 			continue
 		}
 		raw, err := os.ReadFile(h.path(rel))
 		if err != nil {
 			return nil, err
+		}
+		if layer == LayerTasks {
+			doc := h.parseDoc(rel, string(raw))
+			if !needsTaskMigration(doc) {
+				continue
+			}
+			updated, err := upgradeTaskSource(string(raw), now)
+			if err != nil {
+				return nil, err
+			}
+			if updated != string(raw) {
+				if err := writeFile(h.path(rel), updated); err != nil {
+					return nil, err
+				}
+				touched = appendUnique(touched, rel)
+				result.Tasks++
+			}
+			continue
+		}
+		if layer != LayerKnowledge {
+			continue
 		}
 		doc := h.parseDoc(rel, string(raw))
 		if doc.Type != "" && metaText(doc.Meta, "source") == "" {

@@ -2,32 +2,296 @@ package cli
 
 import (
 	"fmt"
+	"os"
+	"strconv"
 	"strings"
 
 	"ctm/internal/ctm"
 	"github.com/spf13/cobra"
 )
 
+func (a *app) specCommand() *cobra.Command {
+	root := &cobra.Command{Use: "spec", Short: "진행 중인 변화의 스펙 문서 관리", Args: cobra.NoArgs,
+		Long: "스펙 문서는 진행 중인 변화의 의도, 요구사항, 설계 결정, 미정 사항, 검증 기준을 OKF v0.3 형식(type: spec)으로 담습니다. 장기 지식(knowledge/)과 별개로 specs/<워크스페이스>/<슬러그>/spec.md에 둡니다.\n\n" +
+			"- 쓰기: 의도, 요구사항(선택 US·R 및 범위 밖), 설계 결정(D), 미정 사항(Q), 검증 기준을 작성합니다. 문서별 ID(R1, D1, Q1)는 재번호하지 않으며, 파일 경로 대신 외부 행동과 계약 중심으로 적습니다.\n" +
+			"- 승인: 미정 사항을 spec resolve로 해소한 뒤 ctm verify <슬러그> --by human으로 확인합니다. 승인된 스펙을 수정하면 확인 상태가 풀립니다.\n" +
+			"- 나누기: task add --spec <슬러그> --covers R1로 단독 검증 가능한 수직 슬라이스 작업을 만듭니다. 작업 목록과 커버리지는 tasks/에서 자동 집계됩니다.\n" +
+			"- 끝내기: 미해결 Q와 미완료 작업이 없어야 spec done으로 완료할 수 있습니다. 출력되는 설계 결정(D) 중 남길 내용은 ctm write로 지식에 기록합니다.",
+		RunE: func(*cobra.Command, []string) error {
+			return fmt.Errorf("spec add, update, resolve, list, show, done, rm 중 하나를 지정하세요")
+		}}
+	const scopeUsage = "워크스페이스 이름 (기본: CTM_SCOPE)"
+	specFields := func(cmd *cobra.Command, update bool) func() (ctm.SpecInput, error) {
+		flags := cmd.Flags()
+		flags.String("description", "", "한 줄 요약")
+		flags.String("status", "", "draft, active, done, deprecated")
+		flags.String("by", "", "작성자 식별자 (기본: agent:ctm)")
+		flags.String("intent", "", "변화의 의도와 배경")
+		flags.StringArray("req", nil, "요구사항·유저 스토리·범위 밖 (여러 번 지정)")
+		flags.StringArray("decision", nil, "확정된 설계 결정 (여러 번 지정)")
+		flags.StringArray("question", nil, "미정 사항 (여러 번 지정)")
+		flags.String("verify", "", "검증 기준")
+		flags.StringArray("source", nil, "참고 지식·근거 경로 (여러 번 지정)")
+		flags.String("body", "", "마크다운 본문 전체")
+		flags.String("file", "", "본문을 읽어 올 파일 경로")
+		if update {
+			flags.String("title", "", "스펙 제목")
+		}
+		return func() (ctm.SpecInput, error) {
+			in := ctm.SpecInput{}
+			text := func(name string) *string {
+				if !flags.Changed(name) {
+					return nil
+				}
+				v, _ := flags.GetString(name)
+				return &v
+			}
+			arr := func(name string) *[]string {
+				if !flags.Changed(name) {
+					return nil
+				}
+				v, _ := flags.GetStringArray(name)
+				return &v
+			}
+			in.Description, in.Status, in.By = text("description"), text("status"), text("by")
+			in.Intent, in.Verification = text("intent"), text("verify")
+			in.Requirements, in.Decisions, in.Questions, in.Sources = arr("req"), arr("decision"), arr("question"), arr("source")
+			in.Body = text("body")
+			if update {
+				in.Title = text("title")
+			}
+			if flags.Changed("file") {
+				filePath, _ := flags.GetString("file")
+				raw, err := os.ReadFile(filePath)
+				if err != nil {
+					return in, run(err)
+				}
+				content := string(raw)
+				in.Body = &content
+			}
+			return in, nil
+		}
+	}
+	add := &cobra.Command{Use: "add SLUG TITLE", Short: "스펙 만들기", Args: cobra.ExactArgs(2),
+		Example: `  ctm spec add --scope my-workspace raw-ingest "raw 원본 보관" --description "외부 원문 보관 및 정리" --req "원본 보관·조회·삭제" --decision "raw/는 .gitignore 제외" --question "업로드 크기 제한"`}
+	addInput := specFields(add, false)
+	add.RunE = func(cmd *cobra.Command, args []string) error {
+		id, err := workspace(cmd)
+		if err != nil {
+			return err
+		}
+		in, err := addInput()
+		if err != nil {
+			return err
+		}
+		h, err := a.open()
+		if err != nil {
+			return err
+		}
+		spec, err := h.SpecAdd(id, args[0], args[1], in)
+		if err != nil {
+			return run(err)
+		}
+		a.line("%s  %s", spec.ID, spec.Path)
+		return nil
+	}
+	update := &cobra.Command{Use: "update SLUG", Short: "스펙 상태와 내용 바꾸기", Args: cobra.ExactArgs(1),
+		Long: "지정한 항목만 바뀌고 나머지는 유지됩니다. 승인된 스펙을 수정하면 확인 상태가 풀립니다."}
+	updateInput := specFields(update, true)
+	update.RunE = func(cmd *cobra.Command, args []string) error {
+		id, err := workspace(cmd)
+		if err != nil {
+			return err
+		}
+		in, err := updateInput()
+		if err != nil {
+			return err
+		}
+		h, err := a.open()
+		if err != nil {
+			return err
+		}
+		spec, err := h.SpecUpdate(id, args[0], in)
+		if err != nil {
+			return run(err)
+		}
+		a.line("%s  %s", spec.ID, spec.Path)
+		return nil
+	}
+	resolve := &cobra.Command{Use: "resolve SLUG QID [ANSWER]", Short: "스펙의 미정 사항 해소", Args: cobra.RangeArgs(2, 3),
+		Example: `  ctm spec resolve --scope my-workspace raw-ingest Q1 ".gitignore 제외 확정"`}
+	resolveBy := resolve.Flags().String("by", "", "작성자 식별자 (기본: agent:ctm)")
+	resolve.RunE = func(cmd *cobra.Command, args []string) error {
+		id, err := workspace(cmd)
+		if err != nil {
+			return err
+		}
+		answer := ""
+		if len(args) == 3 {
+			answer = args[2]
+		}
+		h, err := a.open()
+		if err != nil {
+			return err
+		}
+		spec, err := h.SpecResolveQuestion(id, args[0], args[1], answer, *resolveBy)
+		if err != nil {
+			return run(err)
+		}
+		a.line("해소: %s %s (남은 미정 %d건)", spec.ID, args[1], len(spec.OpenQuestions))
+		return nil
+	}
+	list := &cobra.Command{Use: "list", Short: "스펙 목록", Args: cobra.NoArgs}
+	listAll := list.Flags().Bool("all", false, "완료·폐기 스펙 포함")
+	listJSON := list.Flags().Bool("json", false, "JSON 결과 출력")
+	list.RunE = func(cmd *cobra.Command, _ []string) error {
+		id, err := workspace(cmd)
+		if err != nil {
+			return err
+		}
+		h, err := a.open()
+		if err != nil {
+			return err
+		}
+		specs, err := h.Specs(id, *listAll)
+		if err != nil {
+			return run(err)
+		}
+		return a.print(*listJSON, specs, func() {
+			for _, spec := range specs {
+				a.specLine(spec)
+			}
+			if len(specs) == 0 {
+				a.line("스펙 없음")
+			}
+		})
+	}
+	show := &cobra.Command{Use: "show SLUG", Short: "스펙 문서와 작업 커버리지 보기", Args: cobra.ExactArgs(1)}
+	showJSON := show.Flags().Bool("json", false, "JSON 결과 출력")
+	show.RunE = func(cmd *cobra.Command, args []string) error {
+		id, err := workspace(cmd)
+		if err != nil {
+			return err
+		}
+		h, err := a.open()
+		if err != nil {
+			return err
+		}
+		spec, doc, tasks, err := h.SpecShow(id, args[0])
+		if err != nil {
+			return run(err)
+		}
+		return a.print(*showJSON, map[string]any{"spec": spec, "content": doc.Source, "tasks": tasks}, func() {
+			fmt.Fprint(a.out, doc.Source)
+			if !strings.HasSuffix(doc.Source, "\n") {
+				a.line("")
+			}
+			a.line("\n[spec · %s · %s]", spec.Status, trustBadge(spec.Trust, spec.Demoted, spec.Stale))
+			if len(spec.Items) > 0 {
+				a.line("\n요구사항 커버리지")
+				hasReq := false
+				for _, item := range spec.Items {
+					if item.Kind != "R" && item.Kind != "US" {
+						continue
+					}
+					hasReq = true
+					covered := spec.Coverage[item.ID]
+					if len(covered) == 0 {
+						a.line("- %s: 미배정", item.ID)
+					} else {
+						a.line("- %s: %s", item.ID, strings.Join(covered, ", "))
+					}
+				}
+				if !hasReq {
+					a.line("- 없음")
+				}
+			}
+			if len(tasks) > 0 {
+				a.line("\n연결된 작업 (%d/%d 완료)", spec.TasksDone, spec.TasksTotal)
+				for _, task := range tasks {
+					a.taskLine(task)
+				}
+			}
+		})
+	}
+	done := &cobra.Command{Use: "done SLUG", Short: "끝난 스펙 완료 및 정리", Args: cobra.ExactArgs(1),
+		Long: "미해결 미정 사항(Q)과 미완료 작업이 없을 때만 완료할 수 있습니다. 스펙 폴더와 참조 없는 완료 작업을 정리하고 이력에 남깁니다."}
+	done.RunE = func(cmd *cobra.Command, args []string) error {
+		id, err := workspace(cmd)
+		if err != nil {
+			return err
+		}
+		h, err := a.open()
+		if err != nil {
+			return err
+		}
+		res, err := h.SpecDone(id, args[0])
+		if err != nil {
+			return run(err)
+		}
+		a.line("완료: %s (%s)", res.Spec.Title, res.Spec.ID)
+		if len(res.CleanedTasks) > 0 {
+			a.line("정리된 작업: %d건", len(res.CleanedTasks))
+		}
+		if len(res.Decisions) > 0 {
+			a.line("\n지식(knowledge/)으로 승격할 설계 결정을 확인하세요:")
+			for _, d := range res.Decisions {
+				a.line("- %s: %s", d.ID, d.Text)
+			}
+		}
+		return nil
+	}
+	rm := &cobra.Command{Use: "rm SLUG", Short: "스펙 삭제", Args: cobra.ExactArgs(1)}
+	rmReason := rm.Flags().String("reason", "", "삭제 이유")
+	rm.RunE = func(cmd *cobra.Command, args []string) error {
+		id, err := workspace(cmd)
+		if err != nil {
+			return err
+		}
+		h, err := a.open()
+		if err != nil {
+			return err
+		}
+		spec, err := h.SpecRemove(id, args[0], *rmReason)
+		if err != nil {
+			return run(err)
+		}
+		a.line("삭제: %s (%s)", spec.Title, spec.ID)
+		return nil
+	}
+	for _, cmd := range []*cobra.Command{add, update, resolve, list, show, done, rm} {
+		cmd.Flags().String("scope", "", scopeUsage)
+		root.AddCommand(cmd)
+	}
+	return root
+}
+
 func (a *app) taskCommand() *cobra.Command {
 	root := &cobra.Command{Use: "task", Short: "여러 세션에 걸친 작업을 기록하고 이어가기", Args: cobra.NoArgs,
-		Long: "작업 문서는 지식 번들과 별개로 진행 중인 일의 현재 상태를 담습니다. 이어받는 세션이 이 문서만 읽고 시작할 수 있어야 합니다. 각 항목은 이전 내용을 대체하고, 끝난 작업은 done으로 지웁니다.\n\n" +
-			"- 이어가기: 사용자의 지시가 우선입니다. 지시가 없거나 이어가라고 했을 때 next로 작업을 읽고, 맡은 작업은 update --status doing --owner <내 이름>으로 표시합니다. owner가 다른 작업은 건드리지 않습니다.\n" +
-			"- 넘기기: 멈추기 전에 update --current와 --next를 갱신합니다. 다른 문서에 있는 내용은 복사하지 않고 경로로 가리킵니다. 사용자의 입력이 필요하면 --status blocked, 확인을 기다리면 --status review로 둡니다.\n" +
-			"- 끝내기: 완료 조건을 모두 확인한 뒤 done으로 지웁니다. 끝난 뒤에도 남길 지식은 ctm write로 기록합니다.\n" +
-			"- 나누기: 독립적으로 진행할 수 있는 단위마다 add로 작업을 만듭니다. 한 작업은 한 에이전트만 맡습니다.",
+		Long: "작업 문서는 OKF v0.3 형식(type: task)으로 진행 중인 실행 단위의 계약과 세션 핸드오프를 담습니다. 이어받는 세션이 이 문서만 읽고 시작할 수 있어야 합니다.\n\n" +
+			"- 나누기: 신선한 세션 1~2회 안에서 단독 검증 가능한 수직 슬라이스마다 add로 만듭니다. 선행 작업이 필요하면 --depends-on으로, 스펙에 속하면 --spec과 --covers(예: R1)로 연결합니다.\n" +
+			"- 쓰기: 목표(범위 밖 포함)와 완료 조건(체크리스트)은 외부에서 검증 가능한 행동으로 적고 파일 경로를 피합니다. 현재 상황과 다음 행동에만 방금 확인한 사실과 바로 열 파일 경로·명령을 적습니다.\n" +
+			"- 이어가기: 사용자의 지시가 우선입니다. 지시가 없거나 이어가라고 했을 때 next로 내 진행 중 작업이나 프론티어(선행 완료·미선점) 작업을 읽고, 맡은 작업은 update --status doing --owner <내 이름>으로 표시합니다. owner가 다른 작업은 건드리지 않습니다.\n" +
+			"- 넘기기: 실제 검증을 통과한 완료 조건만 check로 표시합니다. 멈추기 전에 --current와 --next를 갱신하고, 사용자 입력을 기다리면 --status waiting, 확인을 기다리면 --status review로 둡니다.\n" +
+			"- 끝내기: 모든 완료 조건이 체크돼야 done으로 완료할 수 있습니다(미체크 항목이 있으면 차단). 참조 없는 단독 작업은 즉시 정리되고, 스펙 소속 작업은 spec done 시 함께 정리됩니다.",
 		RunE: func(*cobra.Command, []string) error {
-			return fmt.Errorf("task add, update, list, show, next, done 중 하나를 지정하세요")
+			return fmt.Errorf("task add, update, check, uncheck, list, show, next, done 중 하나를 지정하세요")
 		}}
 	const scopeUsage = "워크스페이스 이름 (기본: CTM_SCOPE)"
 	fields := func(cmd *cobra.Command, update bool) func() ctm.TaskInput {
 		flags := cmd.Flags()
-		flags.String("goal", "", "목표와 제약")
-		flags.StringArray("done-when", nil, "완료 조건 (여러 번 지정)")
+		flags.String("description", "", "한 줄 요약")
+		flags.String("spec", "", "연결할 스펙 ID")
+		flags.StringSlice("covers", nil, "다루는 스펙 항목 ID (예: R1,R3)")
+		flags.StringSlice("depends-on", nil, "선행 작업 ID (예: t1a8c0)")
+		flags.String("goal", "", "목표와 범위 밖")
+		flags.StringArray("done-when", nil, "완료 조건 체크리스트 (여러 번 지정)")
 		flags.String("current", "", "지금 사실인 상황")
-		flags.String("next", "", "다음 행동")
+		flags.String("next", "", "다음 행동 (구체 파일 경로·명령 포함)")
 		flags.String("owner", "", "맡은 에이전트 이름")
 		flags.String("priority", "", "high, normal, low")
-		flags.String("status", "", "todo, doing, blocked, review")
+		flags.String("status", "", "todo, doing, waiting, review")
+		flags.String("by", "", "작성자 식별자 (기본: agent:ctm)")
 		if update {
 			flags.String("title", "", "작업 제목")
 		}
@@ -40,10 +304,19 @@ func (a *app) taskCommand() *cobra.Command {
 				value, _ := flags.GetString(name)
 				return &value
 			}
+			in.Description, in.Spec, in.By = text("description"), text("spec"), text("by")
 			in.Goal, in.Current, in.Next = text("goal"), text("current"), text("next")
 			in.Owner, in.Priority, in.Status = text("owner"), text("priority"), text("status")
 			if update {
 				in.Title = text("title")
+			}
+			if flags.Changed("covers") {
+				items, _ := flags.GetStringSlice("covers")
+				in.Covers = &items
+			}
+			if flags.Changed("depends-on") {
+				items, _ := flags.GetStringSlice("depends-on")
+				in.DependsOn = &items
 			}
 			if flags.Changed("done-when") {
 				items, _ := flags.GetStringArray("done-when")
@@ -53,7 +326,7 @@ func (a *app) taskCommand() *cobra.Command {
 		}
 	}
 	add := &cobra.Command{Use: "add TITLE", Short: "작업 만들기", Args: cobra.ExactArgs(1),
-		Example: `  ctm task add --scope my-workspace "검색 결과 정렬 수정" --goal "동점일 때 순서가 일정해야 한다" --done-when "동점 순서 테스트 통과" --next "정렬 함수를 확인한다"`}
+		Example: `  ctm task add --scope my-workspace "검색 결과 정렬 수정" --spec search-fix --covers R1 --goal "동점일 때 순서가 일정하다. 범위 밖: UI 변경" --done-when "동점 순서 테스트 통과" --next "internal/ctm/search.go 정렬 조건 확인"`}
 	addInput := fields(add, false)
 	add.RunE = func(cmd *cobra.Command, args []string) error {
 		id, err := workspace(cmd)
@@ -72,8 +345,8 @@ func (a *app) taskCommand() *cobra.Command {
 		return nil
 	}
 	update := &cobra.Command{Use: "update ID", Short: "작업의 상태와 내용 바꾸기", Args: cobra.ExactArgs(1),
-		Long:    "지정한 항목만 바뀌고 나머지는 유지됩니다. 본문 항목은 그 절 전체를 대체합니다.",
-		Example: `  ctm task update --scope my-workspace t3f9a2 --status doing --current "정렬 조건 반영, 경계 조건 미확인" --next "동점 결과를 확인한다"`}
+		Long:    "지정한 항목만 바뀌고 나머지는 유지됩니다. 본문 항목은 그 절 전체를 대체합니다. 완료 조건 체크는 check/uncheck를 사용합니다.",
+		Example: `  ctm task update --scope my-workspace t3f9a2 --status doing --current "정렬 조건 반영, 경계 조건 미확인" --next "internal/ctm/ctm_test.go 동점 테스트 추가"`}
 	updateInput := fields(update, true)
 	update.RunE = func(cmd *cobra.Command, args []string) error {
 		id, err := workspace(cmd)
@@ -91,7 +364,39 @@ func (a *app) taskCommand() *cobra.Command {
 		a.line("%s  %s", task.ID, task.Path)
 		return nil
 	}
+	checkCmd := func(use, short string, checked bool) *cobra.Command {
+		cmd := &cobra.Command{Use: use + " ID INDEX...", Short: short, Args: cobra.MinimumNArgs(2),
+			Example: fmt.Sprintf("  ctm task %s --scope my-workspace t3f9a2 1 2", use)}
+		by := cmd.Flags().String("by", "", "작성자 식별자 (기본: agent:ctm)")
+		cmd.RunE = func(cmd *cobra.Command, args []string) error {
+			id, err := workspace(cmd)
+			if err != nil {
+				return err
+			}
+			indices := make([]int, 0, len(args)-1)
+			for _, raw := range args[1:] {
+				n, err := strconv.Atoi(raw)
+				if err != nil {
+					return fmt.Errorf("항목 번호는 숫자여야 합니다: %s", raw)
+				}
+				indices = append(indices, n)
+			}
+			h, err := a.open()
+			if err != nil {
+				return err
+			}
+			task, err := h.TaskCheck(id, args[0], indices, checked, *by)
+			if err != nil {
+				return run(err)
+			}
+			a.line("%s  완료 조건 %d/%d", task.ID, task.CheckDone, task.CheckTotal)
+			return nil
+		}
+		return cmd
+	}
 	list := &cobra.Command{Use: "list", Short: "작업 목록", Args: cobra.NoArgs}
+	listSpec := list.Flags().String("spec", "", "특정 스펙의 작업만 보기")
+	listAll := list.Flags().Bool("all", false, "완료된 작업 포함")
 	listJSON := list.Flags().Bool("json", false, "JSON 결과 출력")
 	list.RunE = func(cmd *cobra.Command, _ []string) error {
 		id, err := workspace(cmd)
@@ -102,7 +407,7 @@ func (a *app) taskCommand() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		tasks, err := h.Tasks(id)
+		tasks, err := h.TasksFiltered(id, *listSpec, *listAll)
 		if err != nil {
 			return run(err)
 		}
@@ -133,7 +438,7 @@ func (a *app) taskCommand() *cobra.Command {
 		return a.print(*showJSON, map[string]any{"task": task, "content": doc.Source}, func() { fmt.Fprint(a.out, doc.Source) })
 	}
 	next := &cobra.Command{Use: "next", Short: "이어갈 작업 읽기", Args: cobra.NoArgs,
-		Long: "진행 중인 작업이 하나면 그 작업을, 없으면 할 일 중 우선순위가 가장 높은 작업을 읽습니다. --owner를 주면 다른 에이전트가 맡은 작업은 제외합니다."}
+		Long: "진행 중인 작업이 하나면 그 작업을, 없으면 선행 작업이 모두 완료되고 미선점인(프론티어) 작업 중 우선순위가 가장 높은 작업을 읽습니다. --owner를 주면 다른 에이전트가 맡은 작업은 제외합니다."}
 	nextJSON := next.Flags().Bool("json", false, "JSON 결과 출력")
 	nextOwner := next.Flags().String("owner", "", "내 이름")
 	next.RunE = func(cmd *cobra.Command, _ []string) error {
@@ -164,8 +469,10 @@ func (a *app) taskCommand() *cobra.Command {
 			}
 		})
 	}
-	done := &cobra.Command{Use: "done ID", Short: "끝난 작업 지우기", Args: cobra.ExactArgs(1),
-		Long: "작업 문서를 지웁니다. 마지막 상태는 이력에 남습니다."}
+	done := &cobra.Command{Use: "done ID", Short: "끝난 작업 완료 처리", Args: cobra.ExactArgs(1),
+		Long: "완료 조건이 모두 체크된 작업만 완료할 수 있습니다. 참조 없는 단독 작업은 즉시 정리되고, 스펙 소속이나 선행 참조 중인 작업은 완료 상태로 유지되다 참조가 끝나면 자동 정리됩니다."}
+	doneSummary := done.Flags().String("summary", "", "후속 작업이 참고할 짧은 완료 결과 요약")
+	doneBy := done.Flags().String("by", "", "작성자 식별자 (기본: agent:ctm)")
 	done.RunE = func(cmd *cobra.Command, args []string) error {
 		id, err := workspace(cmd)
 		if err != nil {
@@ -175,14 +482,22 @@ func (a *app) taskCommand() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		task, err := h.TaskDone(id, args[0])
+		res, err := h.TaskDone(id, args[0], *doneSummary, *doneBy)
 		if err != nil {
 			return run(err)
 		}
-		a.line("완료: %s", task.Title)
+		a.line("완료: %s", res.Task.Title)
+		if res.SpecReady {
+			a.line("스펙 '%s'의 작업이 모두 끝났습니다. ctm spec done --scope %s %s로 마무리하세요.", res.Task.Spec, id, res.Task.Spec)
+		}
 		return nil
 	}
-	for _, cmd := range []*cobra.Command{add, update, list, show, next, done} {
+	for _, cmd := range []*cobra.Command{
+		add, update,
+		checkCmd("check", "완료 조건 체크", true),
+		checkCmd("uncheck", "완료 조건 체크 해제", false),
+		list, show, next, done,
+	} {
 		cmd.Flags().String("scope", "", scopeUsage)
 		root.AddCommand(cmd)
 	}

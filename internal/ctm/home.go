@@ -28,9 +28,11 @@ var (
 
 const (
 	LayerKnowledge = "knowledge"
+	LayerSpecs     = "specs"
 	LayerTasks     = "tasks"
 
 	knowledgeRoot = "knowledge"
+	specsRoot     = "specs"
 	tasksRoot     = "tasks"
 )
 
@@ -70,6 +72,7 @@ func (h Home) Open() error {
 	for _, dir := range []string{
 		knowledgeRoot + "/shared",
 		knowledgeRoot + "/workspaces",
+		specsRoot,
 		tasksRoot,
 		"skills/own",
 		"skills/vendor",
@@ -173,11 +176,34 @@ func ValidateWorkspace(name string) error {
 	return nil
 }
 
+func ValidateSpecID(name string) error {
+	valid := name != "" && name != "." && name != ".."
+	for _, r := range name {
+		valid = valid && (unicode.IsLetter(r) || unicode.IsNumber(r) || r == '-' || r == '_')
+	}
+	if !valid {
+		return errf("스펙 ID에는 문자, 숫자, '-'와 '_'를 사용하세요: %s", name)
+	}
+	return nil
+}
+
 func knowledgeSpaceRoot(space string) string {
 	if space == "" {
 		return knowledgeRoot + "/shared"
 	}
 	return knowledgeRoot + "/workspaces/" + space
+}
+
+func specSpaceRoot(space string) string {
+	return specsRoot + "/" + space
+}
+
+func specDir(space, slug string) string {
+	return specSpaceRoot(space) + "/" + slug
+}
+
+func specDocPath(space, slug string) string {
+	return specDir(space, slug) + "/spec.md"
 }
 
 func taskSpaceRoot(space string) string {
@@ -196,6 +222,9 @@ func (h Home) ensureSpace(space string) error {
 		if err := ValidateWorkspace(space); err != nil {
 			return err
 		}
+		if err := os.MkdirAll(h.path(specSpaceRoot(space)), 0755); err != nil {
+			return err
+		}
 		if err := os.MkdirAll(h.path(taskSpaceRoot(space)), 0755); err != nil {
 			return err
 		}
@@ -205,7 +234,7 @@ func (h Home) ensureSpace(space string) error {
 
 func (h Home) Workspaces() ([]string, error) {
 	seen := map[string]bool{}
-	for _, base := range []string{knowledgeRoot + "/workspaces", tasksRoot} {
+	for _, base := range []string{knowledgeRoot + "/workspaces", specsRoot, tasksRoot} {
 		entries, err := os.ReadDir(h.path(base))
 		if err != nil && !os.IsNotExist(err) {
 			return nil, err
@@ -303,6 +332,8 @@ func locate(rel string) (space, layer, rest string, ok bool) {
 			return "", "", "", false
 		}
 		return parts[2], LayerKnowledge, strings.Join(parts[3:], "/"), true
+	case len(parts) >= 4 && parts[0] == specsRoot && ValidateWorkspace(parts[1]) == nil && ValidateSpecID(parts[2]) == nil:
+		return parts[1], LayerSpecs, strings.Join(parts[2:], "/"), true
 	case len(parts) >= 3 && parts[0] == tasksRoot && ValidateWorkspace(parts[1]) == nil:
 		return parts[1], LayerTasks, strings.Join(parts[2:], "/"), true
 	}
@@ -347,6 +378,7 @@ func (h Home) Info() map[string]any {
 		"knowledge":   h.path(knowledgeRoot),
 		"shared":      h.path(knowledgeRoot + "/shared"),
 		"workspaces":  h.path(knowledgeRoot + "/workspaces"),
+		"specs":       h.path(specsRoot),
 		"tasks":       h.path(tasksRoot),
 		"skills":      h.path("skills"),
 	}

@@ -1,10 +1,10 @@
 # ctm
 
-ctm은 코딩 에이전트(Claude Code, Codex, Cursor 등)를 위해 **OKF(Open Knowledge Format) v0.3 지식 번들**, **진행 중인 작업**, **스킬 보관소**를 한 홈 폴더에서 관리하는 순수 Go 명령줄 도구입니다. 단일 실행 파일에 CLI, 인메모리 BM25 검색, 내장 stdio MCP 서버, 웹 뷰어가 모두 포함돼 있습니다.
+ctm은 코딩 에이전트(Claude Code, Codex, Cursor 등)를 위해 **OKF(Open Knowledge Format) v0.3 지식 번들**, **진행 중인 스펙과 작업**, **스킬 보관소**를 한 홈 폴더에서 관리하는 순수 Go 명령줄 도구입니다. 단일 실행 파일에 CLI, 인메모리 BM25 검색, 내장 stdio MCP 서버, 웹 뷰어가 모두 포함돼 있습니다.
 
 ## 구조
 
-지식(OKF 번들), 작업, 스킬은 한 홈 폴더(Git 저장소) 안에 서로 분리되어 놓입니다.
+지식(OKF 번들), 스펙, 작업, 스킬은 한 홈 폴더(Git 저장소) 안에 서로 분리되어 놓입니다. 지식·스펙·작업 문서는 모두 OKF v0.3 형식(`type` 필수)을 따릅니다.
 
 ```text
 <홈>/
@@ -13,15 +13,16 @@ ctm은 코딩 에이전트(Claude Code, Codex, Cursor 등)를 위해 **OKF(Open 
     log.md                   최신순 변경·검증 이력 (ISO 8601)
     shared/                  공용 지식 (하위 index.md + 개념 문서 + 에셋)
     workspaces/<이름>/        워크스페이스별 지식 (하위 index.md + 개념 문서 + 에셋)
-  tasks/<이름>/              세션 간 작업 핸드오프 (지식 번들과 별개)
-  skills/                    스킬 보관소 (지식 번들과 별개)
+  specs/<이름>/<슬러그>/      진행 중인 변화의 스펙 (spec.md + 보조 문서)
+  tasks/<이름>/              의존성·체크리스트 기반 실행 작업 및 세션 핸드오프
+  skills/                    스킬 보관소
 ```
 
 - **OKF v0.3 네이티브 지식 번들**: 모든 지식은 YAML 1.2 프론트매터(`type` 필수, `title`, `description`, `tags`, `sources`, `generated`, `verified`, `status`, `stale_after`, `superseded_by`)를 가진 Markdown 파일이며, 상대 마크다운 링크로 지식 그래프를 이룹니다. 알 수 없는 키와 `x-*` 확장 필드는 그대로 보존됩니다.
-- **신뢰 등급과 자동 강등**: `verified[].at >= generated.at` 규칙에 따라 `unverified` → `machine-confirmed` → `human-reviewed` 등급이 자동 계산됩니다. 검증된 문서를 에이전트가 수정하면 신뢰 등급이 자동으로 내려가므로, 확인된 사실이 조용히 추측으로 덮이지 않습니다.
+- **신뢰 등급과 자동 강등**: `verified[].at >= generated.at` 규칙에 따라 `unverified` → `machine-confirmed` → `human-reviewed` 등급이 자동 계산됩니다. 검증된 지식이나 승인된 스펙을 에이전트가 수정하면 신뢰 등급이 자동으로 내려가므로, 확인된 내용이 조용히 덮이지 않습니다.
 - **로컬 BM25 검색 + 내장 MCP 서버**: 외부 DB나 임베딩 API 없이 인메모리 BM25로 검색하며, `ctm mcp`로 에이전트에 바로 연결합니다.
-- **규격·드리프트 검사**: `ctm validate --drift`가 YAML·`index.md`·`log.md` 규격, 깨진 상대 링크, `stale_after` 만료, 신뢰 등급 강등, 원본 근거 파일 변경을 한 번에 찾습니다.
-- **작업과 스킬은 별개 기능**: 진행 중 작업(`ctm task`)과 스킬 보관소(`ctm skill`)는 `knowledge/` 밖에서 독립적으로 관리됩니다.
+- **규격·드리프트 검사**: `ctm validate --drift`가 YAML·`index.md`·`log.md` 규격, 깨진 상대 링크, `stale_after` 만료, 신뢰 등급 강등, 원본 근거 파일 변경, 스펙 ID·작업 의존성 순환과 깨진 참조를 한 번에 찾습니다.
+- **스펙과 작업은 지식과 분리**: 진행 중 변화의 명세(`ctm spec`)와 실행 작업(`ctm task`)은 `knowledge/` 밖에서 OKF v0.3 형식으로 관리하고, 완료 시 참조가 끝나면 자동 정리됩니다. 스킬 보관소(`ctm skill`)도 독립적으로 관리됩니다.
 
 ## 설치
 

@@ -31,9 +31,14 @@ function icon(name, className = "") {
 }
 document.querySelectorAll("[data-icon]").forEach(node => node.replaceWith(icon(node.dataset.icon)));
 
-const TABS = {concepts: "지식", tasks: "작업"};
-const STATUSES = {doing: "진행 중", review: "확인 대기", blocked: "막힘", todo: "할 일"};
+const TABS = {concepts: "지식", specs: "스펙", tasks: "작업"};
+const STATUSES = {doing: "진행 중", review: "확인 대기", waiting: "대기", blocked: "대기", todo: "할 일", done: "완료", draft: "초안", active: "진행 중", deprecated: "폐기됨"};
 const PRIORITIES = {high: "높음", normal: "보통", low: "낮음"};
+function taskStateLabel(task) {
+  if (task.frontier) return "착수 가능";
+  if (task.blocked && task.status === "todo") return "선행 대기";
+  return STATUSES[task.status] || task.status;
+}
 function trustLabelOf(trust, verifiedBy) {
   if (trust === "human-reviewed") return "사람 확인";
   const lower = (verifiedBy || "").toLowerCase();
@@ -146,7 +151,7 @@ async function openOverview(_, current) {
     showBadge(overview.attention);
     $("spaces").replaceChildren();
     for (const space of overview.spaces) {
-      const counts = ["지식 " + space.concepts, space.tasks ? "작업 " + space.tasks : ""].filter(Boolean).join(" · ");
+      const counts = ["지식 " + space.concepts, space.specs ? "스펙 " + space.specs : "", space.tasks ? "작업 " + space.tasks : ""].filter(Boolean).join(" · ");
       $("spaces").append(row(spaceLabel(space.id), {sub: counts, iconName: "folder", trailing: space.attention ? "확인 " + space.attention : "",
         onClick: () => go({view: "space", id: space.id})}));
     }
@@ -163,19 +168,41 @@ async function openSpace(p, current) {
     }
   };
   $("space-title").textContent = spaceLabel(p.id);
-  if (p.id === "shared") $("tab-tasks").hidden = true;
+  const isShared = p.id === "shared";
+  $("tab-specs").hidden = isShared;
+  $("tab-tasks").hidden = isShared;
+  if (isShared && tab !== "concepts") tab = "concepts";
   selectTab();
   $("space-error").textContent = ""; $("space-list").replaceChildren();
   $("space-list").setAttribute("aria-busy", "true");
   try {
     const space = await api("space", {id: p.id});
     if (current !== epoch) return;
-    $("tab-tasks").hidden = !space.tasks.length;
-    if (tab === "tasks" && !space.tasks.length) tab = "concepts";
     selectTab();
     const list = $("space-list"), open = path => go({view: "doc", path});
-    if (tab === "tasks") for (const task of space.tasks) {
-      const meta = [STATUSES[task.status] || task.status, PRIORITIES[task.priority], task.owner && "@" + task.owner].filter(Boolean).join(" · ");
+    if (tab === "specs") for (const spec of space.specs || []) {
+      const latest = spec.verified?.length ? spec.verified[spec.verified.length - 1] : null;
+      const meta = [
+        STATUSES[spec.status] || spec.status,
+        trustLabelOf(spec.trust, latest?.by),
+        spec.tasks_total ? "작업 " + spec.tasks_done + "/" + spec.tasks_total : "",
+        spec.open_questions?.length ? "미정 " + spec.open_questions.length : ""
+      ].filter(Boolean).join(" · ");
+      list.append(row(spec.title, {
+        sub: meta,
+        marks: trustMarks(spec),
+        excerpt: spec.problem ? "확인 필요: " + spec.problem : spec.description || "",
+        onClick: () => open(spec.path)
+      }));
+    }
+    if (tab === "tasks") for (const task of space.tasks || []) {
+      const meta = [
+        taskStateLabel(task),
+        PRIORITIES[task.priority],
+        task.check_total ? task.check_done + "/" + task.check_total : "",
+        task.spec ? "스펙:" + task.spec : "",
+        task.owner && "@" + task.owner
+      ].filter(Boolean).join(" · ");
       list.append(row(task.title, {sub: meta, excerpt: task.problem ? "확인 필요: " + task.problem : task.next ? "다음: " + task.next : "", onClick: () => open(task.path)}));
     }
     if (tab === "concepts") for (const item of space.concepts) {
@@ -187,13 +214,14 @@ async function openSpace(p, current) {
         onClick: () => open(item.path)
       }));
     }
-    if (!list.children.length) empty(list, {concepts: "지식 없음", tasks: "작업 없음"}[tab]);
+    if (!list.children.length) empty(list, {concepts: "지식 없음", specs: "스펙 없음", tasks: "작업 없음"}[tab]);
   } catch (error) { if (current === epoch) $("space-error").textContent = error.message; }
   finally { if (current === epoch) $("space-list").setAttribute("aria-busy", "false"); }
 }
 
 function docHome(path) {
   const parts = path.split("/");
+  if (parts[0] === "specs") return {view: "space", id: parts[1], tab: "specs"};
   if (parts[0] === "tasks") return {view: "space", id: parts[1], tab: "tasks"};
   if (parts[0] === "knowledge" && parts[1] === "shared") return {view: "space", id: "shared", tab: "concepts"};
   if (parts[0] === "knowledge" && parts[1] === "workspaces") return {view: "space", id: parts[2], tab: "concepts"};
@@ -205,7 +233,7 @@ function showDocTab(source) {
   $("doc-content").hidden = source; $("doc-source").hidden = !source;
   const editable = doc && doc.layer !== "okf";
   $("doc-actions").hidden = !source || !editable;
-  $("doc-verify-actions").hidden = source || !doc || doc.layer !== "knowledge";
+  $("doc-verify-actions").hidden = source || !doc || (doc.layer !== "knowledge" && doc.layer !== "specs");
   $("doc-raw").hidden = editing; $("doc-editor").hidden = !editing;
   $("doc-edit").hidden = editing; $("doc-cancel").hidden = !editing; $("doc-save").hidden = !editing;
 }
@@ -219,12 +247,12 @@ function linkKnowledgeDocs(body, base) {
       if (!cleanHref) continue;
       if (cleanHref.startsWith("/")) {
         const stripped = cleanHref.replace(/^\/+/, "");
-        target = stripped.startsWith("knowledge/") ? stripped : "knowledge/" + stripped;
+        target = stripped.startsWith("knowledge/") || stripped.startsWith("specs/") ? stripped : "knowledge/" + stripped;
       } else {
         target = decodeURIComponent(new URL(cleanHref, "http://okf/" + base).pathname.slice(1));
       }
     } catch (_) { continue; }
-    if (!target.startsWith("knowledge/")) continue;
+    if (!target.startsWith("knowledge/") && !target.startsWith("specs/")) continue;
     const next = {view: "doc", path: target};
     link.href = "/?" + new URLSearchParams(next);
     link.addEventListener("click", event => { if (event.ctrlKey || event.metaKey || event.shiftKey) return; event.preventDefault(); go(next).catch(report); });
@@ -240,15 +268,15 @@ async function openDoc(p, current) {
     const loaded = await api("doc", {path: p.path});
     if (current !== epoch) return;
     doc = loaded;
-    const isKnowledge = doc.layer === "knowledge", isTask = doc.layer === "tasks";
+    const isKnowledge = doc.layer === "knowledge", isSpec = doc.layer === "specs", isTask = doc.layer === "tasks";
     $("doc-title").textContent = doc.title;
-    $("doc-path").textContent = isKnowledge ? spaceLabel(doc.space) + " · " + (doc.type || "concept") : isTask ? spaceLabel(doc.space) + " · 작업" : doc.path;
+    $("doc-path").textContent = isKnowledge ? spaceLabel(doc.space) + " · " + (doc.type || "concept") : isSpec ? spaceLabel(doc.space) + " · 스펙" : isTask ? spaceLabel(doc.space) + " · 작업" : doc.path;
     $("doc-more-wrap").hidden = doc.layer === "okf";
     $("doc-deprecate").hidden = !isKnowledge || doc.status === "deprecated";
 
     const meta = el("dl", "meta");
     const addMeta = (label, value) => { if (value) meta.append(el("dt", "", label), el("dd", "", value)); };
-    if (isKnowledge) {
+    if (isKnowledge || isSpec) {
       addMeta("종류", doc.type);
       const latest = doc.verified?.length ? doc.verified[doc.verified.length - 1] : null;
       const trustParts = [doc.demoted ? "재확인 필요" : trustLabelOf(doc.trust, latest?.by)];
@@ -261,7 +289,7 @@ async function openDoc(p, current) {
       }
       addMeta("확인", trustParts.join(" · "));
       addMeta("설명", doc.description);
-      const statusText = doc.status === "deprecated" ? "폐기됨" : doc.status;
+      const statusText = STATUSES[doc.status] || doc.status;
       if (statusText || doc.superseded_target) {
         meta.append(el("dt", "", "상태"));
         const dd = el("dd", "", statusText || "");
@@ -273,21 +301,79 @@ async function openDoc(p, current) {
         }
         meta.append(dd);
       }
+      if (isSpec && doc.spec?.tasks_total) addMeta("작업", doc.spec.tasks_done + "/" + doc.spec.tasks_total + " 완료");
       if (doc.tags?.length) addMeta("태그", doc.tags.join(", "));
       addMeta("만료일", doc.stale_after);
       if (doc.generated) addMeta("작성", [doc.generated.by, doc.generated.at ? String(doc.generated.at).slice(0, 10) : ""].filter(Boolean).join(" · "));
       if (doc.sources?.length) addMeta("근거", doc.sources.map(s => s.resource || s.title || s.id).filter(Boolean).join("\n"));
     } else if (isTask) {
-      for (const [k, label] of [["status", "상태"], ["priority", "우선순위"], ["owner", "담당"], ["updated", "갱신"]]) {
-        if (doc.meta[k]) addMeta(label, String(doc.meta[k]));
+      const t = doc.task;
+      if (t) {
+        addMeta("상태", taskStateLabel(t));
+        addMeta("우선순위", PRIORITIES[t.priority] || t.priority);
+        addMeta("담당", t.owner);
+        if (t.check_total) addMeta("완료 조건", t.check_done + "/" + t.check_total);
+        if (t.spec) {
+          meta.append(el("dt", "", "스펙"));
+          const dd = el("dd");
+          if (doc.spec_path) {
+            const link = el("button", "text-button", t.spec); link.type = "button";
+            link.addEventListener("click", () => go({view: "doc", path: doc.spec_path}).catch(report));
+            dd.append(link);
+          } else {
+            dd.textContent = t.spec;
+          }
+          meta.append(dd);
+        }
+        if (t.covers?.length) addMeta("포함 항목", t.covers.join(", "));
+        if (doc.dep_tasks?.length) {
+          meta.append(el("dt", "", "선행 작업"));
+          const dd = el("dd");
+          doc.dep_tasks.forEach((dep, idx) => {
+            if (idx) dd.append(", ");
+            const label = dep.id + " (" + (STATUSES[dep.status] || dep.status) + ")";
+            if (dep.path) {
+              const link = el("button", "text-button", label); link.type = "button";
+              link.addEventListener("click", () => go({view: "doc", path: dep.path}).catch(report));
+              dd.append(link);
+            } else {
+              dd.append(label);
+            }
+          });
+          meta.append(dd);
+        }
+        if (doc.generated) addMeta("작성", [doc.generated.by, doc.generated.at ? String(doc.generated.at).slice(0, 10) : ""].filter(Boolean).join(" · "));
       }
     }
     const body = el("div", "markdown"); body.innerHTML = doc.html;
-    if (isKnowledge || doc.layer === "okf") linkKnowledgeDocs(body, doc.path);
+    if (isKnowledge || isSpec || doc.layer === "okf") linkKnowledgeDocs(body, doc.path);
 
     const nodes = [];
     if (meta.children.length) nodes.push(meta);
     nodes.push(body);
+    if (isSpec && (doc.spec_tasks?.length || doc.spec?.uncovered?.length || doc.spec?.files?.length)) {
+      const box = el("section", "graph-box");
+      if (doc.spec?.uncovered?.length) {
+        box.append(el("h2", "graph-heading", "미배정 요구사항"));
+        box.append(el("p", "state-line", doc.spec.uncovered.join(", ")));
+      }
+      if (doc.spec_tasks?.length) {
+        box.append(el("h2", "graph-heading", "연결된 작업"));
+        const list = el("div", "entries"); list.setAttribute("role", "list");
+        for (const t of doc.spec_tasks) {
+          const sub = [taskStateLabel(t), t.check_total ? t.check_done + "/" + t.check_total : "", t.covers?.length ? t.covers.join(", ") : ""].filter(Boolean).join(" · ");
+          list.append(row(t.title, {sub, trailing: t.id, onClick: () => go({view: "doc", path: t.path})}));
+        }
+        box.append(list);
+      }
+      if (doc.spec?.files?.length) {
+        box.append(el("h2", "graph-heading", "보조 문서"));
+        const list = el("div", "entries"); list.setAttribute("role", "list");
+        for (const f of doc.spec.files) list.append(row(f.split("/").pop(), {sub: f, onClick: () => go({view: "doc", path: f})}));
+        box.append(list);
+      }
+      nodes.push(box);
+    }
     if (doc.outgoing?.length || doc.backlinks?.length) {
       const graph = el("section", "graph-box");
       if (doc.outgoing?.length) {
@@ -768,8 +854,8 @@ async function runSearch() {
   if ($("query").value.trim() !== query || $("search-panel").hidden) return;
   $("search-results").replaceChildren(); $("search-count").textContent = result.items.length + "개";
   for (const hit of result.items) {
-    const sub = hit.layer === "tasks" ? spaceLabel(hit.space) + " · 작업" : [spaceLabel(hit.space || "shared"), hit.type].filter(Boolean).join(" · ");
-    $("search-results").append(row(hit.title, {sub, marks: hit.layer === "knowledge" ? trustMarks(hit) : [], excerpt: hit.snippet === hit.title ? "" : hit.snippet,
+    const sub = hit.layer === "tasks" ? spaceLabel(hit.space) + " · 작업" : hit.layer === "specs" ? spaceLabel(hit.space) + " · 스펙" : [spaceLabel(hit.space || "shared"), hit.type].filter(Boolean).join(" · ");
+    $("search-results").append(row(hit.title, {sub, marks: hit.layer === "knowledge" || hit.layer === "specs" ? trustMarks(hit) : [], excerpt: hit.snippet === hit.title ? "" : hit.snippet,
       onClick: () => go({view: "doc", path: hit.path})}));
   }
   if (!result.items.length) empty($("search-results"), "결과 없음");

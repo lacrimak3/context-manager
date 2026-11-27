@@ -156,20 +156,6 @@ func (h Home) commit(message string, paths ...string) error {
 	return err
 }
 
-func (h Home) commitTasks(message string) error {
-	changes, err := h.status()
-	if err != nil {
-		return err
-	}
-	paths := []string{}
-	for _, change := range changes {
-		if _, layer, _, _ := locate(change.Path); layer == LayerTasks && documentPath(change.Path) {
-			paths = append(paths, change.Path)
-		}
-	}
-	return h.commit(message, paths...)
-}
-
 func (h Home) restore(rel string) error {
 	if _, ok, err := h.approved(rel); err != nil {
 		return err

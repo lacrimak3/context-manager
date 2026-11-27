@@ -60,15 +60,27 @@ func TestOKFAgentFlow(t *testing.T) {
 	if out := ok(t, "log"); !strings.Contains(out, "Verified `knowledge/workspaces/demo/staging.md` (human:reviewer): 운영팀 확인") {
 		t.Fatalf("log:\n%s", out)
 	}
-	id := strings.Fields(ok(t, "task", "add", "정렬 수정", "--next", "함수 확인"))[0]
+	ok(t, "spec", "add", "sort-fix", "검색 정렬 개선", "--description", "동점 정렬 안정화", "--req", "동점 순서가 일정하다", "--decision", "경로 오름차순으로 동점 해소", "--question", "대소문자 구분 여부")
+	ok(t, "spec", "resolve", "sort-fix", "Q1", "대소문자 무시")
+	ok(t, "verify", "sort-fix", "--by", "human:reviewer")
+	id := strings.Fields(ok(t, "task", "add", "정렬 수정", "--spec", "sort-fix", "--covers", "R1", "--done-when", "동점 테스트 통과", "--next", "internal/ctm/search.go 확인"))[0]
 	ok(t, "task", "update", id, "--status", "doing", "--current", "절반 완료")
 	if out := ok(t, "task", "next"); !strings.Contains(out, "진행 중인 작업을 이어갑니다") || !strings.Contains(out, "절반 완료") {
 		t.Fatalf("task next:\n%s", out)
 	}
-	if out := ok(t, "start"); !strings.Contains(out, "[doing·normal] 정렬 수정") || !strings.Contains(out, "staging.md [runbook · human-reviewed]") {
+	if out := ok(t, "start"); !strings.Contains(out, "스펙") || !strings.Contains(out, "sort-fix") || !strings.Contains(out, "[doing·normal · 0/1 · spec:sort-fix(R1)] 정렬 수정") || !strings.Contains(out, "staging.md [runbook · human-reviewed]") {
 		t.Fatalf("start:\n%s", out)
 	}
-	ok(t, "task", "done", id)
+	if code, _, stderr := ctmRun(t, "task", "done", id); code != 1 || !strings.Contains(stderr, "미완료 항목") {
+		t.Fatalf("task done with unchecked items should fail: %d %s", code, stderr)
+	}
+	ok(t, "task", "check", id, "1")
+	if out := ok(t, "task", "done", id); !strings.Contains(out, "ctm spec done") {
+		t.Fatalf("task done:\n%s", out)
+	}
+	if out := ok(t, "spec", "done", "sort-fix"); !strings.Contains(out, "D1") {
+		t.Fatalf("spec done:\n%s", out)
+	}
 	if out := ok(t, "task", "list"); !strings.Contains(out, "작업 없음") {
 		t.Fatalf("task list:\n%s", out)
 	}
@@ -99,7 +111,7 @@ func TestHistoryRevertAndSkills(t *testing.T) {
 
 func TestUsageErrors(t *testing.T) {
 	setup(t)
-	for _, args := range [][]string{{}, {"task"}, {"write"}, {"verify"}, {"nope"}} {
+	for _, args := range [][]string{{}, {"spec"}, {"task"}, {"write"}, {"verify"}, {"nope"}} {
 		if code, _, _ := ctmRun(t, args...); code != 2 {
 			t.Fatalf("ctm %v: exit %d, want 2", args, code)
 		}

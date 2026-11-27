@@ -1,11 +1,11 @@
 # Context Manager
 
-OKF(Open Knowledge Format) v0.3 지식 번들과 별개의 작업·스킬을 한 홈 폴더에서 관리하는 도구다.
+OKF(Open Knowledge Format) v0.3 지식 번들, 스펙, 작업, 스킬을 한 홈 폴더에서 관리하는 도구다.
 
 ## Language
 
 **Home / 홈**:
-OKF 지식 번들(`knowledge/`), 작업(`tasks/`), 스킬(`skills/`)이 들어 있는 Git 저장소다.
+OKF 지식 번들(`knowledge/`), 스펙(`specs/`), 작업(`tasks/`), 스킬(`skills/`)이 들어 있는 Git 저장소다.
 
 **Knowledge bundle / 지식 번들**:
 `<홈>/knowledge/` 아래에 모인 표준 OKF v0.3 디렉터리 트리다. `index.md`, `log.md`, 공용 지식, 워크스페이스별 지식을 포함한다.
@@ -26,8 +26,14 @@ OKF v0.3 규격(`type` 필수)을 따르는 Markdown 지식 파일이다. 상대
 **Trust tier / 신뢰 등급**:
 OKF v0.3 규칙(`verified[].at >= generated.at`)으로 계산되는 문서 신뢰 상태다. `unverified`, `machine-confirmed`, `human-reviewed` 세 단계이며, 검증 이후 수정되면 자동 강등(`demoted`)된다.
 
+**Spec / 스펙**:
+지식 번들과 별개로 `<홈>/specs/<워크스페이스>/<슬러그>/spec.md`에 두는 진행 중 변화의 명세 문서(`type: spec`)다. 의도, 문서별 ID가 붙은 요구사항(`US`/`R`)·설계 결정(`D`)·미정 사항(`Q`), 검증 기준을 담는다. 완료 시 남길 결정만 지식으로 승격하고 정리한다.
+
 **Task / 작업**:
-지식 번들과 별개로 `<홈>/tasks/<워크스페이스>/`에 두는 진행 중 작업 상태 문서다. 끝나면 지운다.
+지식 번들과 별개로 `<홈>/tasks/<워크스페이스>/`에 두는 실행 단위 문서(`type: task`)다. 스펙·항목 커버리지(`x-spec`, `x-covers`), 선행 의존(`x-depends-on`), 완료 조건 체크리스트, 세션 핸드오프를 담는다. 참조가 끝나면 자동 정리된다.
+
+**Frontier / 프론티어**:
+선행 작업(`x-depends-on`)이 모두 완료되고 아무도 선점하지 않은(`owner` 없음) `todo` 작업 집합이다.
 
 **Skill library / 스킬 보관소**:
 지식 번들과 별개로 `<홈>/skills/`에 출처별 묶음으로 보관하는 스킬 전체다. 켠 스킬만 에이전트에게 노출된다.

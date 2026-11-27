@@ -23,15 +23,16 @@ NODE_PATH="$HOME/.local/lib/node_modules" CTM_BIN=./ctm node scripts/check-web.c
 - `cmd/ctm`: entry point and signal handling.
 - `internal/cli`: Cobra commands and text/JSON rendering (`cli.go`, `commands.go`).
 - `internal/ctm`:
-  - `home.go`: home discovery, directory layout (`knowledge/`, `tasks/`, `skills/`), locking, scopes, and path rules.
+  - `home.go`: home discovery, directory layout (`knowledge/`, `specs/`, `tasks/`, `skills/`), locking, scopes, and path rules.
   - `doc.go`: YAML 1.2 frontmatter parsing, permissive OKF v0.3 model, computed trust tiers and demotion, view loading.
   - `okf.go`: relative Markdown link extraction, `index.md` sync, `log.md` updates, concept write/verify/deprecate/delete, neighbors, session start summary.
   - `search.go`: zero-dependency in-memory Okapi BM25 search with OKF filters and Korean stem matching.
-  - `validate.go`: OKF v0.3 conformance and drift validation (`okf_version`, subdir `index.md`, `log.md`, timestamps, broken links, `stale_after`, demotion, source drift, index drift).
+  - `validate.go`: OKF v0.3 conformance and drift validation (`okf_version`, subdir `index.md`, `log.md`, timestamps, broken links, `stale_after`, demotion, source drift, index drift, spec item IDs, task dependency graph and spec coverage refs).
   - `history.go`: Git commit history, diff, revert, and OKF attention report.
-  - `migrate.go`: legacy CTM home migration into OKF v0.3 layout.
+  - `migrate.go`: legacy CTM home migration into OKF v0.3 layout (knowledge and tasks).
   - `mcp.go`: embedded pure-Go stdio MCP server (JSON-RPC 2.0 tools and `ctm:///` resources).
-  - `task.go`: standalone workspace task documents under `tasks/`.
+  - `spec.go`: OKF v0.3 spec documents under `specs/<ws>/<slug>/spec.md`, per-document IDs (`US`/`R`/`D`/`Q`), coverage derivation, and completion cleanup.
+  - `task.go`: OKF v0.3 task documents under `tasks/<ws>/`, checklist verification gates, `x-depends-on` frontier scheduling, and reference-counted completion cleanup.
   - `skill.go`, `skillfiles.go`: standalone skill library and symlink exposure under `skills/`.
   - `git.go`: Git wrapper.
   - `web.go`, `web/`: HTTP API and embedded viewer assets.

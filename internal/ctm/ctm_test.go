@@ -77,6 +77,8 @@ func TestScopesAndOKFPaths(t *testing.T) {
 		"knowledge/shared/a.md":                true,
 		"knowledge/workspaces/demo/a.md":       true,
 		"knowledge/workspaces/demo/sub/a.md":   true,
+		"specs/demo/raw-ingest/spec.md":        true,
+		"specs/demo/raw-ingest/design.md":      true,
 		"tasks/demo/t1.md":                     true,
 		"knowledge/index.md":                   false,
 		"knowledge/log.md":                     false,
@@ -325,6 +327,10 @@ func TestHistoryRevertAndMigrate(t *testing.T) {
 	if !exists(legacy, "tasks/app/t123456.md") {
 		t.Fatal("legacy task should migrate to tasks/<ws>/")
 	}
+	migratedTask, err := legacy.Read("tasks/app/t123456.md", "")
+	check(t, err)
+	equal(t, migratedTask.Type, "task")
+	equal(t, metaText(migratedTask.Meta, "x-id"), "t123456")
 }
 
 func TestMCPServer(t *testing.T) {
@@ -339,17 +345,19 @@ func TestMCPServer(t *testing.T) {
 		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"read","arguments":{"path":"auth.md","scope":"demo"}}}`,
 		`{"jsonrpc":"2.0","id":7,"method":"resources/list"}`,
 		`{"jsonrpc":"2.0","id":8,"method":"resources/read","params":{"uri":"ctm:///knowledge/index.md"}}`,
-		`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"task_add","arguments":{"scope":"demo","title":"세션 미들웨어 추가","next":"핸들러 작성"}}}`,
+		`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"spec_add","arguments":{"scope":"demo","id":"auth-v2","title":"인증 v2","requirements":["세션 미들웨어 동작"],"questions":["쿠키 만료 시간"]}}}`,
+		`{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"spec_resolve","arguments":{"scope":"demo","id":"auth-v2","qid":"Q1","answer":"7일"}}}`,
+		`{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"task_add","arguments":{"scope":"demo","title":"세션 미들웨어 추가","spec":"auth-v2","covers":["R1"],"done_when":["미들웨어 테스트 통과"],"next":"핸들러 작성"}}}`,
 	}
 	var out bytes.Buffer
 	err := ServeMCP(context.Background(), h, strings.NewReader(strings.Join(requests, "\n")+"\n"), &out)
 	check(t, err)
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	equal(t, len(lines), 9)
+	equal(t, len(lines), 11)
 	if !strings.Contains(lines[0], `"protocolVersion"`) {
 		t.Fatalf("initialize: %s", lines[0])
 	}
-	if !strings.Contains(lines[1], `"search"`) || !strings.Contains(lines[1], `"task_add"`) {
+	if !strings.Contains(lines[1], `"search"`) || !strings.Contains(lines[1], `"spec_add"`) || !strings.Contains(lines[1], `"task_check"`) {
 		t.Fatalf("tools/list: %s", lines[1])
 	}
 	if !strings.Contains(lines[3], `knowledge/workspaces/demo/auth.md`) {
@@ -364,8 +372,11 @@ func TestMCPServer(t *testing.T) {
 	if !strings.Contains(lines[7], `okf_version`) {
 		t.Fatalf("resources/read index.md: %s", lines[7])
 	}
-	if !strings.Contains(lines[8], `세션 미들웨어 추가`) {
-		t.Fatalf("task_add: %s", lines[8])
+	if !strings.Contains(lines[8], `auth-v2`) {
+		t.Fatalf("spec_add: %s", lines[8])
+	}
+	if !strings.Contains(lines[10], `세션 미들웨어 추가`) {
+		t.Fatalf("task_add: %s", lines[10])
 	}
 }
 
@@ -373,15 +384,22 @@ func TestTasks(t *testing.T) {
 	h := testHome(t)
 	_, err := h.TaskAdd("demo", " ", TaskInput{})
 	fails(t, err, "제목")
-	goal, next := "동점 순서가 일정해야 한다", "정렬 함수 확인"
+	goal, next := "동점 순서가 일정해야 한다", "internal/ctm/search.go 정렬 함수 확인"
 	conditions := []string{"테스트 통과", "문서 갱신"}
 	task, err := h.TaskAdd("demo", "검색 정렬 수정", TaskInput{Goal: &goal, Next: &next, DoneWhen: &conditions})
 	check(t, err)
 	equal(t, task.Status, "todo")
+	equal(t, task.Frontier, true)
+	equal(t, task.CheckTotal, 2)
+	equal(t, task.CheckDone, 0)
 	equal(t, task.Next, next)
 	if !strings.HasPrefix(task.Path, "tasks/demo/") {
 		t.Fatalf("tasks live separately from knowledge: %s", task.Path)
 	}
+	_, rawDoc, err := h.TaskShow("demo", task.ID)
+	check(t, err)
+	equal(t, rawDoc.Type, "task")
+	equal(t, metaText(rawDoc.Meta, "x-id"), task.ID)
 
 	status, owner, current := "doing", "claude", "본문에 제목처럼 보이는 줄이 있다\n```\n## 다음 행동\n```"
 	task, err = h.TaskUpdate("demo", task.ID, TaskInput{Status: &status, Owner: &owner, Current: &current})
@@ -390,25 +408,290 @@ func TestTasks(t *testing.T) {
 	_, doc, err := h.TaskShow("demo", task.ID)
 	check(t, err)
 	equal(t, section(doc.Body, sectionCurrent), current)
-	equal(t, section(doc.Body, sectionDone), "- 테스트 통과\n- 문서 갱신")
+	equal(t, section(doc.Body, sectionDone), "- [ ] 테스트 통과\n- [ ] 문서 갱신")
 
-	second, err := h.TaskAdd("demo", "두 번째", TaskInput{})
+	_, err = h.TaskDone("demo", task.ID, "", "")
+	fails(t, err, "미완료 항목")
+
+	task, err = h.TaskCheck("demo", task.ID, []int{1}, true, "")
 	check(t, err)
+	equal(t, task.CheckDone, 1)
+	_, err = h.TaskDone("demo", task.ID, "", "")
+	fails(t, err, "문서 갱신")
+
+	task, err = h.TaskCheck("demo", task.ID, []int{2}, true, "")
+	check(t, err)
+	equal(t, task.CheckDone, 2)
+
+	deps := []string{task.ID}
+	second, err := h.TaskAdd("demo", "두 번째", TaskInput{DependsOn: &deps})
+	check(t, err)
+	equal(t, second.Blocked, true)
+	equal(t, second.Frontier, false)
+
 	choice, _, err := h.TaskNext("demo", "")
 	check(t, err)
 	equal(t, choice.State, "resume")
 	equal(t, choice.Task.ID, task.ID)
-	choice, _, _ = h.TaskNext("demo", "codex")
+	choice, _, err = h.TaskNext("demo", "codex")
+	check(t, err)
+	equal(t, choice.State, "blocked")
+
+	doneRes, err := h.TaskDone("demo", task.ID, "정렬 수정 완료", "")
+	check(t, err)
+	equal(t, doneRes.Removed, false)
+	if !exists(h, doneRes.Task.Path) {
+		t.Fatal("a done task still referenced by an open dependent stays on disk")
+	}
+
+	choice, _, err = h.TaskNext("demo", "codex")
+	check(t, err)
 	equal(t, choice.State, "start")
 	equal(t, choice.Task.ID, second.ID)
 
-	done, err := h.TaskDone("demo", task.ID)
+	secondDone, err := h.TaskDone("demo", second.ID, "", "")
 	check(t, err)
-	if exists(h, done.Path) {
-		t.Fatal("a finished task is removed")
+	equal(t, secondDone.Removed, true)
+	if exists(h, secondDone.Task.Path) || exists(h, doneRes.Task.Path) {
+		t.Fatal("once unreferenced, done standalone tasks are cleaned up automatically")
 	}
 	_, err = h.TaskAdd("", "공용 작업", TaskInput{})
 	fails(t, err, "워크스페이스")
+}
+
+func TestSpecsCoverageAndLifecycle(t *testing.T) {
+	h := testHome(t)
+	desc := "원본 보관 및 정리 스펙"
+	intent := "외부 원문을 보관하고 근거 대조 후 지식으로 정리한다."
+	reqs := []string{"원본 보관·조회·삭제", "미정리 원본 ingest", "범위 밖: 외부 크롤링"}
+	decs := []string{"raw/는 .gitignore로 제외"}
+	qs := []string{"업로드 크기 제한"}
+	ver := "go test ./... 통과"
+	spec, err := h.SpecAdd("demo", "raw-ingest", "raw 원본 보관", SpecInput{
+		Description:  &desc,
+		Intent:       &intent,
+		Requirements: &reqs,
+		Decisions:    &decs,
+		Questions:    &qs,
+		Verification: &ver,
+	})
+	check(t, err)
+	equal(t, spec.Path, "specs/demo/raw-ingest/spec.md")
+	equal(t, spec.Status, "draft")
+	equal(t, len(spec.OpenQuestions), 1)
+	equal(t, spec.OpenQuestions[0].ID, "Q1")
+	equal(t, len(spec.Decisions), 1)
+	equal(t, spec.Decisions[0].ID, "D1")
+
+	verified, err := h.VerifyDoc("raw-ingest", "demo", "human:reviewer", "", "스펙 승인")
+	check(t, err)
+	equal(t, verified.Trust, TrustHumanReviewed)
+	equal(t, verified.Demoted, false)
+
+	time.Sleep(1100 * time.Millisecond)
+	active := "active"
+	spec, err = h.SpecUpdate("demo", "raw-ingest", SpecInput{Status: &active})
+	check(t, err)
+	equal(t, spec.Demoted, true)
+	_, err = h.VerifyDoc("raw-ingest", "demo", "human:reviewer", "", "재확인")
+	check(t, err)
+
+	specID := "raw-ingest"
+	badCovers := []string{"R99"}
+	_, err = h.TaskAdd("demo", "잘못된 커버", TaskInput{Spec: &specID, Covers: &badCovers})
+	fails(t, err, "R99")
+
+	cov1 := []string{"R1"}
+	cond1 := []string{"CLI 테스트 통과"}
+	t1, err := h.TaskAdd("demo", "원본 보관 CLI", TaskInput{Spec: &specID, Covers: &cov1, DoneWhen: &cond1})
+	check(t, err)
+	cov2 := []string{"R2"}
+	deps := []string{t1.ID}
+	t2, err := h.TaskAdd("demo", "ingest 구현", TaskInput{Spec: &specID, Covers: &cov2, DependsOn: &deps})
+	check(t, err)
+
+	badCycle := []string{t2.ID}
+	_, err = h.TaskUpdate("demo", t1.ID, TaskInput{DependsOn: &badCycle})
+	fails(t, err, "순환")
+
+	shown, _, linked, err := h.SpecShow("demo", "raw-ingest")
+	check(t, err)
+	equal(t, shown.TasksTotal, 2)
+	equal(t, shown.TasksDone, 0)
+	equal(t, len(linked), 2)
+	equal(t, len(shown.Uncovered), 0)
+	equal(t, shown.Coverage["R1"][0], t1.ID)
+
+	issues, err := h.Validate(Scope{All: true}, true)
+	check(t, err)
+	for _, issue := range issues {
+		if issue.Severity == "error" {
+			t.Fatalf("unexpected validation error: %+v", issue)
+		}
+	}
+
+	_, err = h.SpecDone("demo", "raw-ingest")
+	fails(t, err, "미정 사항")
+
+	spec, err = h.SpecResolveQuestion("demo", "raw-ingest", "Q1", "8MB 유지", "human:reviewer")
+	check(t, err)
+	equal(t, len(spec.OpenQuestions), 0)
+
+	_, err = h.SpecDone("demo", "raw-ingest")
+	fails(t, err, "완료되지 않은 작업")
+
+	_, err = h.TaskCheck("demo", t1.ID, []int{1}, true, "")
+	check(t, err)
+	r1, err := h.TaskDone("demo", t1.ID, "CLI 완료", "")
+	check(t, err)
+	equal(t, r1.Removed, false)
+	equal(t, r1.SpecReady, false)
+
+	r2, err := h.TaskDone("demo", t2.ID, "ingest 완료", "")
+	check(t, err)
+	equal(t, r2.Removed, false)
+	equal(t, r2.SpecReady, true)
+
+	doneSpec, err := h.SpecDone("demo", "raw-ingest")
+	check(t, err)
+	equal(t, len(doneSpec.Decisions), 1)
+	equal(t, len(doneSpec.CleanedTasks), 2)
+	if exists(h, "specs/demo/raw-ingest/spec.md") || exists(h, t1.Path) || exists(h, t2.Path) {
+		t.Fatal("spec done should clean up spec dir and unreferenced spec tasks")
+	}
+}
+
+func TestSpecTaskReviewFixes(t *testing.T) {
+	h := testHome(t)
+	reqs := []string{"첫 번째 요구", "두 번째 요구"}
+	spec, err := h.SpecAdd("demo", "alpha", "알파 스펙", SpecInput{Requirements: &reqs})
+	check(t, err)
+	write(t, h, "specs/demo/alpha/design.md", "---\ntype: design\ntitle: 보조 설계\n---\n설계 본문\n")
+	auxDoc, err := h.Read("alpha/design.md", "demo")
+	check(t, err)
+	equal(t, auxDoc.Path, "specs/demo/alpha/design.md")
+	_, err = h.VerifyDoc("alpha/design.md", "demo", "human:reviewer", "", "확인")
+	check(t, err)
+
+	specID := "alpha"
+	cov1 := []string{"R1"}
+	t1, err := h.TaskAdd("demo", "알파 작업", TaskInput{Spec: &specID, Covers: &cov1})
+	check(t, err)
+	taskByName, err := h.Read(t1.ID+".md", "demo")
+	check(t, err)
+	equal(t, taskByName.Path, t1.Path)
+
+	badReqs := []string{"R2: 두 번째만 남김"}
+	_, err = h.SpecUpdate("demo", "alpha", SpecInput{Requirements: &badReqs})
+	fails(t, err, "R1")
+
+	keepAndAdd := []string{"R1: 첫 번째 유지", "세 번째 신규"}
+	updatedSpec, err := h.SpecUpdate("demo", "alpha", SpecInput{Requirements: &keepAndAdd})
+	check(t, err)
+	foundR3 := false
+	for _, item := range updatedSpec.Items {
+		if item.ID == "R3" {
+			foundR3 = true
+		}
+	}
+	if !foundR3 {
+		t.Fatalf("expected new unnumbered item to get R3 without reusing R2, got %+v", updatedSpec.Items)
+	}
+
+	_, err = h.SpecResolveQuestion("demo", "alpha", "R1", "잘못된 대상", "human:reviewer")
+	fails(t, err, "Q1")
+
+	write(t, h, spec.Path, strings.Replace(h.mustRead(t, spec.Path), "## 미정 사항\n", "## 미정 사항\n\n- **Q1**: 체크박스 없는 질문\n", 1))
+	_, err = h.SpecResolveQuestion("demo", "alpha", "Q1", "첫 줄\n둘째 줄", "human:reviewer")
+	check(t, err)
+	if !strings.Contains(h.mustRead(t, spec.Path), "- [x] **Q1**: 체크박스 없는 질문 → 첫 줄\n  둘째 줄") {
+		t.Fatalf("multiline resolve:\n%s", h.mustRead(t, spec.Path))
+	}
+	_, err = h.SpecResolveQuestion("demo", "alpha", "Q1", "중복", "human:reviewer")
+	fails(t, err, "이미 해소")
+
+	extDeps := []string{t1.ID}
+	extTask, err := h.TaskAdd("demo", "외부 후속 작업", TaskInput{DependsOn: &extDeps})
+	check(t, err)
+
+	_, err = h.DeleteDoc(spec.Path, "", "삭제 시도")
+	fails(t, err, "열린 작업")
+	_, err = h.DeleteDoc(t1.Path, "", "삭제 시도")
+	fails(t, err, "선행 작업")
+
+	_, err = h.TaskDone("demo", t1.ID, "t1 끝", "")
+	check(t, err)
+	_, err = h.SpecDone("demo", "alpha")
+	check(t, err)
+	if exists(h, "specs/demo/alpha/design.md") {
+		t.Fatal("spec done should remove entire spec dir including aux docs")
+	}
+	if !exists(h, t1.Path) {
+		t.Fatal("externally depended done task should remain on disk")
+	}
+	issues, err := h.Validate(Scope{All: true}, true)
+	check(t, err)
+	for _, issue := range issues {
+		if issue.Severity == "error" {
+			t.Fatalf("detached done task should not cause validation error: %+v", issue)
+		}
+	}
+
+	emptyDeps := []string{}
+	_, err = h.TaskUpdate("demo", extTask.ID, TaskInput{DependsOn: &emptyDeps})
+	check(t, err)
+	if exists(h, t1.Path) {
+		t.Fatal("clearing depends-on should garbage-collect unreferenced done task")
+	}
+
+	doneExt, err := h.TaskDone("demo", extTask.ID, "단독 완료 요약 문구", "")
+	check(t, err)
+	equal(t, doneExt.Removed, true)
+	hist, err := h.History("", "", 5)
+	check(t, err)
+	if len(hist) == 0 || !strings.Contains(hist[0].Body, "단독 완료 요약 문구") {
+		t.Fatalf("standalone done summary should remain in commit body: %+v", hist)
+	}
+
+	write(t, h, "tasks/demo/tlegacy1.md", "---\ntype: task\nid: tlegacy1\ntitle: 부분 구버전\npriority: high\nowner: claude\nstatus: todo\n---\n\n# 부분 구버전\n\n## 완료 조건\n\n- 일반 불릿 조건\n")
+	migRes, err := h.Migrate()
+	check(t, err)
+	if migRes.Tasks == 0 {
+		t.Fatal("migrate should upgrade partially legacy task")
+	}
+	migDoc, err := h.Read("tasks/demo/tlegacy1.md", "")
+	check(t, err)
+	equal(t, metaText(migDoc.Meta, "x-priority"), "high")
+	equal(t, metaText(migDoc.Meta, "x-owner"), "claude")
+	if !strings.Contains(migDoc.Body, "- [ ] 일반 불릿 조건") {
+		t.Fatalf("migrated checklist:\n%s", migDoc.Body)
+	}
+
+	hits, err := h.Search(SearchOptions{Query: "구버전", Scope: Scope{Spaces: []string{"demo"}}, IncludeTasks: true, Trust: TrustHumanReviewed})
+	check(t, err)
+	equal(t, len(hits), 0)
+
+	_, err = h.SpecAdd("demo", "beta", "베타 스펙", SpecInput{})
+	check(t, err)
+	betaID := "beta"
+	bt1, err := h.TaskAdd("demo", "베타1", TaskInput{Spec: &betaID})
+	check(t, err)
+	bDeps := []string{bt1.ID}
+	bt2, err := h.TaskAdd("demo", "베타2", TaskInput{Spec: &betaID, DependsOn: &bDeps})
+	check(t, err)
+	_, err = h.TaskDone("demo", bt1.ID, "", "")
+	check(t, err)
+	_, err = h.TaskDone("demo", bt2.ID, "", "")
+	check(t, err)
+	_, err = h.DeleteDoc(bt1.Path, "", "삭제 시도")
+	fails(t, err, "선행 작업")
+}
+
+func (h Home) mustRead(t *testing.T, rel string) string {
+	t.Helper()
+	raw, err := os.ReadFile(h.path(rel))
+	check(t, err)
+	return string(raw)
 }
 
 func gitRepo(t *testing.T, files map[string]string) string {

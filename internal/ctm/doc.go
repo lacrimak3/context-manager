@@ -310,6 +310,12 @@ func (d *Doc) LatestVerifiedBy() string {
 }
 
 func (d *Doc) NeedsAttention() bool {
+	if d.Layer == LayerSpecs {
+		if strings.EqualFold(d.Status, "deprecated") || strings.EqualFold(d.Status, "done") {
+			return false
+		}
+		return d.Demoted || d.Stale
+	}
 	if d.Layer != LayerKnowledge || strings.EqualFold(d.Status, "deprecated") {
 		return false
 	}
@@ -364,7 +370,7 @@ func (h Home) parseDoc(rel, source string) *Doc {
 	}
 	doc.Verified = parseVerified(meta)
 	doc.Sources = parseSources(meta)
-	if layer == LayerKnowledge {
+	if layer == LayerKnowledge || layer == LayerSpecs {
 		doc.Trust, doc.Demoted = computeTrust(doc.Generated, doc.Verified)
 		if staleAt, ok := parseTimestamp(doc.StaleAfter); ok && time.Now().After(staleAt) {
 			doc.Stale = true
@@ -395,7 +401,7 @@ func (h Home) parseDoc(rel, source string) *Doc {
 
 func (h Home) walkDocs() ([]string, error) {
 	paths := []string{}
-	for _, root := range []string{knowledgeRoot, tasksRoot} {
+	for _, root := range []string{knowledgeRoot, specsRoot, tasksRoot} {
 		base := h.path(root)
 		err := filepath.WalkDir(base, func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
@@ -507,18 +513,32 @@ func (h Home) resolvePath(target, space string) (string, error) {
 	if readablePath(target) {
 		return target, nil
 	}
-	for _, candidate := range []string{
+	candidates := []string{
 		knowledgeSpaceRoot(space) + "/" + target,
 		knowledgeRoot + "/" + target,
-	} {
-		if readablePath(candidate) {
+	}
+	if space != "" {
+		candidates = append(candidates,
+			specDocPath(space, target),
+			specSpaceRoot(space)+"/"+target,
+			taskSpaceRoot(space)+"/"+target,
+			taskSpaceRoot(space)+"/"+target+".md",
+		)
+	}
+	fallback := ""
+	for _, candidate := range candidates {
+		if !readablePath(candidate) {
+			continue
+		}
+		if fallback == "" {
+			fallback = candidate
+		}
+		if _, err := os.Stat(h.path(candidate)); err == nil {
 			return candidate, nil
 		}
 	}
-	if space != "" {
-		if candidate := taskSpaceRoot(space) + "/" + target; documentPath(candidate) {
-			return candidate, nil
-		}
+	if fallback != "" {
+		return fallback, nil
 	}
 	return "", errf("문서 경로를 확인하세요: %s", target)
 }
@@ -548,6 +568,7 @@ func (h Home) Read(target, space string) (*Doc, error) {
 
 type SpaceStats struct {
 	Concepts   int `json:"concepts"`
+	Specs      int `json:"specs"`
 	Tasks      int `json:"tasks"`
 	Attention  int `json:"attention"`
 	Unverified int `json:"unverified"`
@@ -565,7 +586,25 @@ func (h Home) Stats() (map[string]SpaceStats, error) {
 		stats := out[doc.Space]
 		switch doc.Layer {
 		case LayerTasks:
-			stats.Tasks++
+			if !strings.EqualFold(doc.Status, "done") {
+				stats.Tasks++
+			}
+		case LayerSpecs:
+			activeSpec := !strings.EqualFold(doc.Status, "done") && !strings.EqualFold(doc.Status, "deprecated")
+			if isCanonicalSpec(doc.Path) && activeSpec {
+				stats.Specs++
+			}
+			if doc.NeedsAttention() {
+				stats.Attention++
+			}
+			if activeSpec {
+				if doc.Demoted {
+					stats.Demoted++
+				}
+				if doc.Stale {
+					stats.Stale++
+				}
+			}
 		case LayerKnowledge:
 			stats.Concepts++
 			if doc.NeedsAttention() {

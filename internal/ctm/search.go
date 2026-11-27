@@ -17,6 +17,7 @@ type SearchOptions struct {
 	Tags              []string
 	Status            string
 	IncludeDeprecated bool
+	IncludeSpecs      bool
 	IncludeTasks      bool
 	Limit             int
 	AllTerms          bool
@@ -139,11 +140,43 @@ func (h Home) Search(opts SearchOptions) ([]Hit, error) {
 	}
 	candidates := []*Doc{}
 	for _, doc := range view.Docs {
-		if doc.Layer == LayerTasks {
+		switch doc.Layer {
+		case LayerTasks:
 			if !opts.IncludeTasks {
 				continue
 			}
-		} else {
+			if opts.Status != "" && !strings.EqualFold(doc.Status, opts.Status) {
+				continue
+			}
+			if !matchesTypeFilter(doc.Type, opts.Types) {
+				continue
+			}
+			if !matchesTrustFilter(doc, opts.Trust) {
+				continue
+			}
+			if !hasAnyTag(doc.Tags, opts.Tags) {
+				continue
+			}
+		case LayerSpecs:
+			if !opts.IncludeSpecs {
+				continue
+			}
+			if !opts.IncludeDeprecated && strings.EqualFold(doc.Status, "deprecated") && !strings.EqualFold(opts.Status, "deprecated") {
+				continue
+			}
+			if opts.Status != "" && !strings.EqualFold(doc.Status, opts.Status) {
+				continue
+			}
+			if !matchesTypeFilter(doc.Type, opts.Types) {
+				continue
+			}
+			if !matchesTrustFilter(doc, opts.Trust) {
+				continue
+			}
+			if !hasAnyTag(doc.Tags, opts.Tags) {
+				continue
+			}
+		default:
 			if !opts.IncludeDeprecated && strings.EqualFold(doc.Status, "deprecated") && !strings.EqualFold(opts.Status, "deprecated") {
 				continue
 			}

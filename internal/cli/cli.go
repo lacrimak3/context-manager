@@ -146,8 +146,9 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 	searchTypes := search.Flags().StringSlice("type", nil, "문서 종류 필터 (예: concept, decision, runbook)")
 	searchTrust := search.Flags().String("trust", "", "확인 상태 필터: human-reviewed, machine-confirmed, unverified, verified, demoted, stale")
 	searchTags := search.Flags().StringSlice("tag", nil, "태그 필터")
-	searchStatus := search.Flags().String("status", "", "상태 필터: active, draft, deprecated")
+	searchStatus := search.Flags().String("status", "", "상태 필터 (지식·스펙: active, draft, deprecated / 작업: todo, doing, waiting, review, done)")
 	searchDeprecated := search.Flags().Bool("include-deprecated", false, "폐기(deprecated) 문서 포함")
+	searchSpecs := search.Flags().Bool("include-specs", false, "스펙 문서도 함께 검색")
 	searchTasks := search.Flags().Bool("include-tasks", false, "작업 문서도 함께 검색")
 	searchLimit := search.Flags().Int("limit", 10, "최대 결과 수")
 	searchAllTerms := search.Flags().Bool("all-terms", false, "모든 단어를 포함한 문서만")
@@ -168,6 +169,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 			Tags:              *searchTags,
 			Status:            *searchStatus,
 			IncludeDeprecated: *searchDeprecated,
+			IncludeSpecs:      *searchSpecs,
 			IncludeTasks:      *searchTasks,
 			Limit:             *searchLimit,
 			AllTerms:          *searchAllTerms,
@@ -184,8 +186,11 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 					}
 					meta += badge
 				}
-				if hit.Layer == ctm.LayerTasks {
+				switch hit.Layer {
+				case ctm.LayerTasks:
 					meta = "작업"
+				case ctm.LayerSpecs:
+					meta = "스펙 · " + trustBadge(hit.Trust, hit.Demoted, hit.Stale)
 				}
 				a.line("%s  [%s] %s", hit.Path, meta, hit.Title)
 				if hit.Snippet != "" && hit.Snippet != hit.Title {
@@ -212,7 +217,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 			return run(err)
 		}
 		backlinks := []string{}
-		if doc.Layer == ctm.LayerKnowledge {
+		if doc.Layer == ctm.LayerKnowledge || doc.Layer == ctm.LayerSpecs {
 			if view, err := h.Load(ctm.Scope{All: true}); err == nil {
 				for _, b := range view.Backlinks(doc.Path) {
 					backlinks = append(backlinks, b.Path)
@@ -243,7 +248,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 			if !strings.HasSuffix(doc.Source, "\n") {
 				a.line("")
 			}
-			if doc.Layer == ctm.LayerKnowledge {
+			if doc.Layer == ctm.LayerKnowledge || doc.Layer == ctm.LayerSpecs {
 				a.line("\n[%s · %s]", doc.Type, trustBadge(doc.Trust, doc.Demoted, doc.Stale))
 			}
 		})
@@ -355,8 +360,8 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 		return nil
 	}
 
-	verifyCmd := withScope(&cobra.Command{Use: "verify PATH...", Short: "지식 문서에 확인 기록 남기기", Args: cobra.MinimumNArgs(1),
-		Long:    "문서에 확인자와 시각을 기록합니다. --by는 필수이며 human, agent:<이름>, process:<이름> 형식으로 지정합니다.",
+	verifyCmd := withScope(&cobra.Command{Use: "verify PATH...", Short: "지식·스펙 문서에 확인 기록 남기기", Args: cobra.MinimumNArgs(1),
+		Long:    "지식 또는 스펙 문서에 확인자와 시각을 기록합니다. --by는 필수이며 human, agent:<이름>, process:<이름> 형식으로 지정합니다.",
 		Example: `  ctm verify --scope my-workspace staging.md --by human --reason "실제 설정 파일 대조 완료"`}, "경로를 해석할 워크스페이스 (기본: CTM_SCOPE)")
 	vBy := verifyCmd.Flags().String("by", "", "확인자 (필수: human, agent:<이름>, process:<이름>)")
 	vStale := verifyCmd.Flags().String("stale-after", "", "새 만료 일시 (ISO 8601)")
@@ -609,8 +614,8 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 		}
 		value := h.Info()
 		return a.print(*infoJSON, value, func() {
-			a.line("홈: %s\n지식: %s\n공용: %s\n워크스페이스: %s\n작업: %s\n스킬: %s",
-				value["home"], value["knowledge"], value["shared"], value["workspaces"], value["tasks"], value["skills"])
+			a.line("홈: %s\n지식: %s\n공용: %s\n워크스페이스: %s\n스펙: %s\n작업: %s\n스킬: %s",
+				value["home"], value["knowledge"], value["shared"], value["workspaces"], value["specs"], value["tasks"], value["skills"])
 		})
 	}
 
@@ -644,7 +649,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 	root.AddCommand(
 		start, search, read, ls, writeCmd, verifyCmd, deprecateCmd, rmCmd, neighborsCmd,
 		validateCmd, syncCmd, logCmd, historyCmd, revertCmd, migrateCmd, mcpCmd,
-		a.taskCommand(), a.skillCommand(), setup, info, web,
+		a.specCommand(), a.taskCommand(), a.skillCommand(), setup, info, web,
 	)
 	root.InitDefaultHelpCmd()
 	return root
@@ -693,6 +698,12 @@ func matchesTrustCLI(doc *ctm.Doc, filter string) bool {
 
 func (a *app) start(s *ctm.Summary) {
 	a.line("워크스페이스: %s", s.Workspace)
+	if len(s.Specs) > 0 {
+		a.line("\n스펙")
+		for _, spec := range s.Specs {
+			a.specLine(spec)
+		}
+	}
 	a.line("\n작업")
 	for _, task := range s.Tasks {
 		a.taskLine(task)
@@ -729,12 +740,47 @@ func (a *app) start(s *ctm.Summary) {
 	}
 }
 
+func (a *app) specLine(spec ctm.Spec) {
+	parts := []string{spec.Status, trustBadge(spec.Trust, spec.Demoted, spec.Stale)}
+	if spec.TasksTotal > 0 {
+		parts = append(parts, fmt.Sprintf("작업 %d/%d", spec.TasksDone, spec.TasksTotal))
+	}
+	if len(spec.OpenQuestions) > 0 {
+		parts = append(parts, fmt.Sprintf("미정 %d", len(spec.OpenQuestions)))
+	}
+	line := fmt.Sprintf("- %s [%s] %s", spec.ID, strings.Join(parts, " · "), spec.Title)
+	if spec.Description != "" {
+		line += " — " + spec.Description
+	}
+	a.line("%s", line)
+	if spec.Problem != "" {
+		a.line("  문제: %s (%s)", spec.Problem, spec.Path)
+	}
+}
+
 func (a *app) taskLine(task ctm.Task) {
+	state := task.Status
+	if task.Frontier {
+		state = "ready"
+	} else if task.Blocked && task.Status == "todo" {
+		state = "blocked:" + strings.Join(task.OpenDeps, ",")
+	}
+	meta := []string{state + "·" + task.Priority}
+	if task.CheckTotal > 0 {
+		meta = append(meta, fmt.Sprintf("%d/%d", task.CheckDone, task.CheckTotal))
+	}
+	if task.Spec != "" {
+		tag := "spec:" + task.Spec
+		if len(task.Covers) > 0 {
+			tag += "(" + strings.Join(task.Covers, ",") + ")"
+		}
+		meta = append(meta, tag)
+	}
 	owner := ""
 	if task.Owner != "" {
 		owner = " @" + task.Owner
 	}
-	a.line("- %s [%s·%s]%s %s", task.ID, task.Status, task.Priority, owner, task.Title)
+	a.line("- %s [%s]%s %s", task.ID, strings.Join(meta, " · "), owner, task.Title)
 	if task.Next != "" {
 		a.line("  다음: %s", task.Next)
 	}

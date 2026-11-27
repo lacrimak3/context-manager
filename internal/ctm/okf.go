@@ -86,7 +86,7 @@ func resolveMarkdownTarget(baseDir, raw string) (string, bool) {
 	} else {
 		joined = path.Clean(baseDir + "/" + raw)
 	}
-	if !strings.HasPrefix(joined, knowledgeRoot+"/") || !cleanRelative(joined) {
+	if (!strings.HasPrefix(joined, knowledgeRoot+"/") && !strings.HasPrefix(joined, specsRoot+"/")) || !cleanRelative(joined) {
 		return "", false
 	}
 	return joined, true
@@ -524,8 +524,9 @@ func (h Home) VerifyDoc(target, space, by, staleAfter, reason string) (*Doc, err
 	if err != nil {
 		return nil, err
 	}
-	if _, layer, _, ok := locate(rel); !ok || layer != LayerKnowledge {
-		return nil, errf("지식 문서만 검증할 수 있습니다: %s", rel)
+	_, layer, _, ok := locate(rel)
+	if !ok || (layer != LayerKnowledge && layer != LayerSpecs) {
+		return nil, errf("지식 또는 스펙 문서만 검증할 수 있습니다: %s", rel)
 	}
 	by = strings.TrimSpace(by)
 	if !validActor(by) {
@@ -555,8 +556,19 @@ func (h Home) VerifyDoc(target, space, by, staleAfter, reason string) (*Doc, err
 	if err := writeFile(h.path(rel), updated); err != nil {
 		return nil, err
 	}
+	reason = strings.TrimSpace(reason)
+	if layer == LayerSpecs {
+		message := "스펙 확인: " + rel
+		if reason != "" {
+			message += "\n\n" + reason
+		}
+		if err := h.commit(message, rel); err != nil {
+			return nil, err
+		}
+		return h.parseDoc(rel, updated), nil
+	}
 	entry := "Verified `" + rel + "` (" + by + ")"
-	if reason = strings.TrimSpace(reason); reason != "" {
+	if reason != "" {
 		entry += ": " + reason
 	}
 	logPath, err := h.appendLog(entry)
@@ -657,18 +669,51 @@ func (h Home) DeleteDoc(target, space, reason string) (string, error) {
 	if !documentPath(rel) {
 		return "", ErrInvalidPath
 	}
+	docSpace, layer, _, _ := locate(rel)
+	if layer == LayerSpecs && isCanonicalSpec(rel) {
+		if _, err := h.SpecRemove(docSpace, specSlugOf(rel), reason); err != nil {
+			return "", err
+		}
+		return rel, nil
+	}
 	unlock, err := h.Lock()
 	if err != nil {
 		return "", err
 	}
 	defer unlock()
+	if layer == LayerTasks {
+		view, err := h.Load(Scope{Spaces: []string{docSpace}})
+		if err != nil {
+			return "", err
+		}
+		allTasks := tasksIn(view, docSpace, "", true)
+		var targetID string
+		for _, t := range allTasks {
+			if t.Path == rel {
+				targetID = t.ID
+				break
+			}
+		}
+		if targetID != "" {
+			blockedByMe := []string{}
+			for _, t := range allTasks {
+				if t.Path != rel && contains(t.DependsOn, targetID) {
+					blockedByMe = append(blockedByMe, t.ID)
+				}
+			}
+			if len(blockedByMe) > 0 {
+				return "", errf("다른 작업이 선행 작업으로 참조하고 있어 삭제할 수 없습니다: %s", strings.Join(blockedByMe, ", "))
+			}
+		}
+	}
 	if err := os.Remove(h.path(rel)); os.IsNotExist(err) {
 		return "", ErrNotFound
 	} else if err != nil {
 		return "", err
 	}
 	paths := []string{rel}
-	if _, layer, _, _ := locate(rel); layer == LayerKnowledge {
+	switch layer {
+	case LayerKnowledge:
 		synced, err := h.syncIndexesUnlocked()
 		if err != nil {
 			return "", err
@@ -683,6 +728,12 @@ func (h Home) DeleteDoc(target, space, reason string) (string, error) {
 		}
 		paths = append(paths, logPath)
 		paths = append(paths, synced...)
+	case LayerTasks:
+		cleaned, err := h.gcDoneTasksUnlocked(docSpace)
+		if err != nil {
+			return "", err
+		}
+		paths = append(paths, cleaned...)
 	}
 	return rel, h.commit("문서 삭제: "+rel, paths...)
 }
@@ -739,6 +790,7 @@ type Summary struct {
 	Workspace  string        `json:"workspace"`
 	Home       string        `json:"home"`
 	IndexPath  string        `json:"index_path"`
+	Specs      []Spec        `json:"specs"`
 	Tasks      []Task        `json:"tasks"`
 	Concepts   []ConceptLine `json:"concepts"`
 	More       int           `json:"concepts_more"`
@@ -793,10 +845,19 @@ func (h Home) Start(space string) (*Summary, error) {
 		Workspace: space,
 		Home:      h.Dir,
 		IndexPath: knowledgeSpaceRoot(space) + "/index.md",
-		Tasks:     tasksIn(view, space),
+		Specs:     specsIn(view, space, false),
+		Tasks:     tasksIn(view, space, "", false),
 	}
 	summary.Concepts, summary.More = conceptLines(wsDocs)
 	summary.Shared, summary.SharedMore = conceptLines(sharedDocs)
+	for _, spec := range summary.Specs {
+		if spec.Demoted {
+			summary.Demoted++
+		}
+		if spec.Stale {
+			summary.Stale++
+		}
+	}
 	for _, doc := range append(append([]*Doc{}, wsDocs...), sharedDocs...) {
 		if strings.EqualFold(doc.Status, "deprecated") {
 			continue

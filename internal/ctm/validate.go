@@ -92,6 +92,8 @@ func (h Home) Validate(scope Scope, checkDrift bool) ([]ValidationIssue, error) 
 	if err != nil {
 		return nil, err
 	}
+	specItemsBySpace := map[string]map[string]map[string]bool{}
+	tasksBySpace := map[string][]Task{}
 	for _, rel := range paths {
 		space, layer, _, ok := locate(rel)
 		if !ok || !scope.includes(space) {
@@ -103,8 +105,56 @@ func (h Home) Validate(scope Scope, checkDrift bool) ([]ValidationIssue, error) 
 		}
 		doc := h.parseDoc(rel, string(raw))
 		if layer == LayerTasks {
-			if problem := taskOf(doc).Problem; problem != "" {
-				add(rel, "invalid_task", "error", problem)
+			task := taskOf(doc)
+			tasksBySpace[space] = append(tasksBySpace[space], task)
+			if task.Problem != "" {
+				add(rel, "invalid_task", "error", task.Problem)
+			}
+			if doc.Generated != nil && doc.Generated.At != "" {
+				if _, ok := parseTimestamp(doc.Generated.At); !ok {
+					add(rel, "invalid_timestamp", "error", "generated.at이 ISO 8601 형식이 아닙니다: "+doc.Generated.At)
+				}
+			}
+			continue
+		}
+		if layer == LayerSpecs {
+			if doc.MetaErr != "" {
+				add(rel, "invalid_frontmatter", "error", doc.MetaErr)
+				continue
+			}
+			if isCanonicalSpec(rel) {
+				spec := specOf(doc)
+				if spec.Problem != "" {
+					add(rel, "invalid_spec", "error", spec.Problem)
+				}
+				if specItemsBySpace[space] == nil {
+					specItemsBySpace[space] = map[string]map[string]bool{}
+				}
+				idSet := map[string]bool{}
+				for _, item := range spec.Items {
+					idSet[item.ID] = true
+				}
+				specItemsBySpace[space][spec.ID] = idSet
+			}
+			if doc.Generated != nil && doc.Generated.At != "" {
+				if _, ok := parseTimestamp(doc.Generated.At); !ok {
+					add(rel, "invalid_timestamp", "error", "generated.at이 ISO 8601 형식이 아닙니다: "+doc.Generated.At)
+				}
+			}
+			for _, v := range doc.Verified {
+				if v.At != "" {
+					if _, ok := parseTimestamp(v.At); !ok {
+						add(rel, "invalid_timestamp", "error", "verified.at이 ISO 8601 형식이 아닙니다: "+v.At)
+					}
+				}
+			}
+			for _, link := range doc.Links {
+				if _, err := os.Stat(h.path(link)); os.IsNotExist(err) {
+					add(rel, "broken_link", "warning", "깨진 상대 링크: "+link)
+				}
+			}
+			if checkDrift && !strings.EqualFold(doc.Status, "deprecated") && !strings.EqualFold(doc.Status, "done") && doc.Demoted {
+				add(rel, "trust_demoted", "warning", "승인 이후 수정되어 재확인이 필요합니다")
 			}
 			continue
 		}
@@ -166,6 +216,45 @@ func (h Home) Validate(scope Scope, checkDrift bool) ([]ValidationIssue, error) 
 						add(rel, "source_drift", "warning", "원본 근거 파일이 갱신되었습니다: "+src.Resource)
 					}
 				}
+			}
+		}
+	}
+
+	for space, tasks := range tasksBySpace {
+		knownTasks := map[string]bool{}
+		graph := map[string][]string{}
+		for _, task := range tasks {
+			if task.ID != "" {
+				knownTasks[task.ID] = true
+				graph[task.ID] = task.DependsOn
+			}
+		}
+		specMap := specItemsBySpace[space]
+		for _, task := range tasks {
+			if len(task.Covers) > 0 && task.Spec == "" {
+				add(task.Path, "broken_cover_ref", "error", "x-covers가 지정되었지만 x-spec이 없습니다")
+			}
+			if task.Spec != "" {
+				items, ok := specMap[task.Spec]
+				if !ok {
+					add(task.Path, "broken_spec_ref", "error", "존재하지 않는 스펙을 가리킵니다: "+task.Spec)
+				} else {
+					for _, cov := range task.Covers {
+						if !items[cov] {
+							add(task.Path, "broken_cover_ref", "error", "스펙 '"+task.Spec+"'에 없는 항목 ID입니다: "+cov)
+						}
+					}
+				}
+			}
+			for _, dep := range task.DependsOn {
+				if dep == task.ID {
+					add(task.Path, "broken_dependency", "error", "작업이 자기 자신을 선행 작업으로 가리킵니다: "+dep)
+				} else if !knownTasks[dep] {
+					add(task.Path, "broken_dependency", "error", "존재하지 않는 선행 작업을 가리킵니다: "+dep)
+				}
+			}
+			if task.ID != "" && len(task.DependsOn) > 0 && hasDependencyCycle(graph, task.ID) {
+				add(task.Path, "dependency_cycle", "error", "선행 작업에 순환 의존이 있습니다")
 			}
 		}
 	}

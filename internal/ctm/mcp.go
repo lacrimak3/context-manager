@@ -63,8 +63,10 @@ func mcpTools() []mcpTool {
 				"type":               prop("string", "Filter by document type"),
 				"trust":              prop("string", "Filter by verification state: human-reviewed, machine-confirmed, unverified, verified, demoted, stale"),
 				"tag":                prop("string", "Filter by tag"),
-				"status":             prop("string", "Filter by status: active, draft, deprecated"),
+				"status":             prop("string", "Filter by status (knowledge/spec: active, draft, deprecated; task: todo, doing, waiting, review, done)"),
 				"include_deprecated": prop("boolean", "Include deprecated documents"),
+				"include_specs":      prop("boolean", "Include spec documents"),
+				"include_tasks":      prop("boolean", "Include task documents"),
 				"limit":              prop("integer", "Maximum results (default 10)"),
 			}, "query"),
 		},
@@ -131,15 +133,98 @@ func mcpTools() []mcpTool {
 			}),
 		},
 		{
-			Name:        "task_list",
-			Description: "List active tasks in a workspace.",
+			Name:        "spec_list",
+			Description: "List workspace specs with verification state, open questions, and task progress.",
 			InputSchema: schema(map[string]any{
-				"scope": prop("string", "Workspace name"),
+				"scope":          prop("string", "Workspace name"),
+				"include_closed": prop("boolean", "Include done or deprecated specs"),
 			}, "scope"),
 		},
 		{
+			Name:        "spec_show",
+			Description: "Read a workspace spec document along with requirement coverage and linked tasks.",
+			InputSchema: schema(map[string]any{
+				"scope": prop("string", "Workspace name"),
+				"id":    prop("string", "Spec slug ID"),
+			}, "scope", "id"),
+		},
+		{
+			Name:        "spec_add",
+			Description: "Create an OKF v0.3 spec document under specs/<workspace>/<slug>/spec.md.",
+			InputSchema: schema(map[string]any{
+				"scope":        prop("string", "Workspace name"),
+				"id":           prop("string", "Spec slug ID"),
+				"title":        prop("string", "Spec title"),
+				"description":  prop("string", "Short summary"),
+				"status":       prop("string", "draft or active"),
+				"intent":       prop("string", "Why this change is needed"),
+				"requirements": strArr("Requirements or stories (auto-assigned R1, R2... unless prefixed)"),
+				"decisions":    strArr("Design decisions (auto-assigned D1, D2... unless prefixed)"),
+				"questions":    strArr("Open questions (auto-assigned Q1, Q2... unless prefixed)"),
+				"verification": prop("string", "Verification strategy"),
+				"sources":      strArr("Reference knowledge or source paths"),
+				"body":         prop("string", "Optional full Markdown body"),
+				"by":           prop("string", "Actor identifier (default: agent:mcp)"),
+			}, "scope", "id", "title"),
+		},
+		{
+			Name:        "spec_update",
+			Description: "Update an existing workspace spec. Editing a verified spec demotes it for re-verification.",
+			InputSchema: schema(map[string]any{
+				"scope":        prop("string", "Workspace name"),
+				"id":           prop("string", "Spec slug ID"),
+				"title":        prop("string", "Spec title"),
+				"description":  prop("string", "Short summary"),
+				"status":       prop("string", "draft, active, done, or deprecated"),
+				"intent":       prop("string", "Why this change is needed"),
+				"requirements": strArr("Requirements or stories"),
+				"decisions":    strArr("Design decisions"),
+				"questions":    strArr("Open questions"),
+				"verification": prop("string", "Verification strategy"),
+				"sources":      strArr("Reference knowledge or source paths"),
+				"body":         prop("string", "Optional full Markdown body"),
+				"by":           prop("string", "Actor identifier (default: agent:mcp)"),
+			}, "scope", "id"),
+		},
+		{
+			Name:        "spec_resolve",
+			Description: "Mark an open question (e.g. Q1) in a spec as resolved.",
+			InputSchema: schema(map[string]any{
+				"scope":  prop("string", "Workspace name"),
+				"id":     prop("string", "Spec slug ID"),
+				"qid":    prop("string", "Question ID such as Q1"),
+				"answer": prop("string", "Resolution answer"),
+				"by":     prop("string", "Actor identifier (default: agent:mcp)"),
+			}, "scope", "id", "qid"),
+		},
+		{
+			Name:        "spec_done",
+			Description: "Complete and clean up a spec after all open questions are resolved and all linked tasks are done.",
+			InputSchema: schema(map[string]any{
+				"scope": prop("string", "Workspace name"),
+				"id":    prop("string", "Spec slug ID"),
+			}, "scope", "id"),
+		},
+		{
+			Name:        "task_list",
+			Description: "List tasks in a workspace with frontier, dependency, and checklist status.",
+			InputSchema: schema(map[string]any{
+				"scope":        prop("string", "Workspace name"),
+				"spec":         prop("string", "Optional spec ID filter"),
+				"include_done": prop("boolean", "Include done tasks"),
+			}, "scope"),
+		},
+		{
+			Name:        "task_show",
+			Description: "Read a workspace task document and parsed metadata.",
+			InputSchema: schema(map[string]any{
+				"scope": prop("string", "Workspace name"),
+				"id":    prop("string", "Task ID"),
+			}, "scope", "id"),
+		},
+		{
 			Name:        "task_next",
-			Description: "Get the next task to resume or start in a workspace.",
+			Description: "Get the next task to resume or start from the ready frontier in a workspace.",
 			InputSchema: schema(map[string]any{
 				"scope": prop("string", "Workspace name"),
 				"owner": prop("string", "Optional owner filter"),
@@ -147,41 +232,64 @@ func mcpTools() []mcpTool {
 		},
 		{
 			Name:        "task_add",
-			Description: "Add a new task to a workspace.",
+			Description: "Add a new OKF v0.3 task (type: task) to a workspace.",
 			InputSchema: schema(map[string]any{
-				"scope":     prop("string", "Workspace name"),
-				"title":     prop("string", "Task title"),
-				"goal":      prop("string", "Goal and constraints"),
-				"done_when": strArr("Completion criteria"),
-				"current":   prop("string", "Current state"),
-				"next":      prop("string", "Next action"),
-				"owner":     prop("string", "Owner name"),
-				"priority":  prop("string", "high, normal, or low"),
-				"status":    prop("string", "todo, doing, blocked, or review"),
+				"scope":       prop("string", "Workspace name"),
+				"title":       prop("string", "Task title"),
+				"description": prop("string", "Short summary"),
+				"spec":        prop("string", "Optional spec ID"),
+				"covers":      strArr("Spec item IDs covered by this task (e.g. R1, R3)"),
+				"depends_on":  strArr("Blocking predecessor task IDs"),
+				"goal":        prop("string", "Goal and out-of-scope boundary"),
+				"done_when":   strArr("Verifiable checklist criteria"),
+				"current":     prop("string", "Current factual state"),
+				"next":        prop("string", "Immediate next action with concrete paths or commands"),
+				"owner":       prop("string", "Owner name"),
+				"priority":    prop("string", "high, normal, or low"),
+				"status":      prop("string", "todo, doing, waiting, or review"),
+				"by":          prop("string", "Actor identifier (default: agent:mcp)"),
 			}, "scope", "title"),
 		},
 		{
 			Name:        "task_update",
 			Description: "Update an existing workspace task.",
 			InputSchema: schema(map[string]any{
-				"scope":     prop("string", "Workspace name"),
-				"id":        prop("string", "Task ID"),
-				"title":     prop("string", "Task title"),
-				"goal":      prop("string", "Goal and constraints"),
-				"done_when": strArr("Completion criteria"),
-				"current":   prop("string", "Current state"),
-				"next":      prop("string", "Next action"),
-				"owner":     prop("string", "Owner name"),
-				"priority":  prop("string", "high, normal, or low"),
-				"status":    prop("string", "todo, doing, blocked, or review"),
+				"scope":       prop("string", "Workspace name"),
+				"id":          prop("string", "Task ID"),
+				"title":       prop("string", "Task title"),
+				"description": prop("string", "Short summary"),
+				"spec":        prop("string", "Optional spec ID"),
+				"covers":      strArr("Spec item IDs covered by this task"),
+				"depends_on":  strArr("Blocking predecessor task IDs"),
+				"goal":        prop("string", "Goal and out-of-scope boundary"),
+				"done_when":   strArr("Verifiable checklist criteria"),
+				"current":     prop("string", "Current factual state"),
+				"next":        prop("string", "Immediate next action"),
+				"owner":       prop("string", "Owner name"),
+				"priority":    prop("string", "high, normal, or low"),
+				"status":      prop("string", "todo, doing, waiting, or review"),
+				"by":          prop("string", "Actor identifier (default: agent:mcp)"),
 			}, "scope", "id"),
 		},
 		{
-			Name:        "task_done",
-			Description: "Complete and remove a finished workspace task.",
+			Name:        "task_check",
+			Description: "Check or uncheck completion checklist items by 1-based index.",
 			InputSchema: schema(map[string]any{
-				"scope": prop("string", "Workspace name"),
-				"id":    prop("string", "Task ID"),
+				"scope":   prop("string", "Workspace name"),
+				"id":      prop("string", "Task ID"),
+				"indices": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "1-based checklist item indices"},
+				"checked": prop("boolean", "true to check, false to uncheck (default: true)"),
+				"by":      prop("string", "Actor identifier (default: agent:mcp)"),
+			}, "scope", "id", "indices"),
+		},
+		{
+			Name:        "task_done",
+			Description: "Complete a task. Fails if any checklist item remains unchecked; cleans up automatically when unreferenced.",
+			InputSchema: schema(map[string]any{
+				"scope":   prop("string", "Workspace name"),
+				"id":      prop("string", "Task ID"),
+				"summary": prop("string", "Optional short result summary for dependent tasks"),
+				"by":      prop("string", "Actor identifier (default: agent:mcp)"),
 			}, "scope", "id"),
 		},
 	}
@@ -293,7 +401,7 @@ func handleMCPRequest(h Home, req rpcRequest) rpcResponse {
 		}
 		if view, err := h.Load(Scope{All: true}); err == nil {
 			for _, doc := range view.Docs {
-				if doc.Layer != LayerKnowledge {
+				if doc.Layer != LayerKnowledge && doc.Layer != LayerSpecs {
 					continue
 				}
 				resources = append(resources, map[string]any{
@@ -366,6 +474,20 @@ func argStrings(args map[string]any, key string) []string {
 	return out
 }
 
+func argInts(args map[string]any, key string) []int {
+	raw, ok := args[key].([]any)
+	if !ok {
+		return nil
+	}
+	out := []int{}
+	for _, item := range raw {
+		if n, ok := item.(float64); ok {
+			out = append(out, int(n))
+		}
+	}
+	return out
+}
+
 func argStringPtr(args map[string]any, key string) *string {
 	raw, ok := args[key]
 	if !ok || raw == nil {
@@ -408,6 +530,8 @@ func callMCPTool(h Home, name string, args map[string]any) (any, error) {
 			Tags:              tags,
 			Status:            argString(args, "status"),
 			IncludeDeprecated: argBool(args, "include_deprecated", false),
+			IncludeSpecs:      argBool(args, "include_specs", false),
+			IncludeTasks:      argBool(args, "include_tasks", false),
 			Limit:             argInt(args, "limit", 10),
 		})
 	case "read":
@@ -481,8 +605,87 @@ func callMCPTool(h Home, name string, args map[string]any) (any, error) {
 			return nil, err
 		}
 		return h.Validate(scope, argBool(args, "drift", true))
+	case "spec_list":
+		return h.Specs(argString(args, "scope"), argBool(args, "include_closed", false))
+	case "spec_show":
+		spec, doc, tasks, err := h.SpecShow(argString(args, "scope"), argString(args, "id"))
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"spec": spec, "content": doc.Source, "tasks": tasks}, nil
+	case "spec_add":
+		by := argString(args, "by")
+		if by == "" {
+			by = "agent:mcp"
+		}
+		in := SpecInput{
+			Description:  argStringPtr(args, "description"),
+			Status:       argStringPtr(args, "status"),
+			By:           &by,
+			Intent:       argStringPtr(args, "intent"),
+			Verification: argStringPtr(args, "verification"),
+			Body:         argStringPtr(args, "body"),
+		}
+		if v := argStrings(args, "requirements"); len(v) > 0 {
+			in.Requirements = &v
+		}
+		if v := argStrings(args, "decisions"); len(v) > 0 {
+			in.Decisions = &v
+		}
+		if v := argStrings(args, "questions"); len(v) > 0 {
+			in.Questions = &v
+		}
+		if v := argStrings(args, "sources"); len(v) > 0 {
+			in.Sources = &v
+		}
+		return h.SpecAdd(argString(args, "scope"), argString(args, "id"), argString(args, "title"), in)
+	case "spec_update":
+		by := argString(args, "by")
+		if by == "" {
+			by = "agent:mcp"
+		}
+		in := SpecInput{
+			Title:        argStringPtr(args, "title"),
+			Description:  argStringPtr(args, "description"),
+			Status:       argStringPtr(args, "status"),
+			By:           &by,
+			Intent:       argStringPtr(args, "intent"),
+			Verification: argStringPtr(args, "verification"),
+			Body:         argStringPtr(args, "body"),
+		}
+		if _, ok := args["requirements"]; ok {
+			v := argStrings(args, "requirements")
+			in.Requirements = &v
+		}
+		if _, ok := args["decisions"]; ok {
+			v := argStrings(args, "decisions")
+			in.Decisions = &v
+		}
+		if _, ok := args["questions"]; ok {
+			v := argStrings(args, "questions")
+			in.Questions = &v
+		}
+		if _, ok := args["sources"]; ok {
+			v := argStrings(args, "sources")
+			in.Sources = &v
+		}
+		return h.SpecUpdate(argString(args, "scope"), argString(args, "id"), in)
+	case "spec_resolve":
+		by := argString(args, "by")
+		if by == "" {
+			by = "agent:mcp"
+		}
+		return h.SpecResolveQuestion(argString(args, "scope"), argString(args, "id"), argString(args, "qid"), argString(args, "answer"), by)
+	case "spec_done":
+		return h.SpecDone(argString(args, "scope"), argString(args, "id"))
 	case "task_list":
-		return h.Tasks(argString(args, "scope"))
+		return h.TasksFiltered(argString(args, "scope"), argString(args, "spec"), argBool(args, "include_done", false))
+	case "task_show":
+		task, doc, err := h.TaskShow(argString(args, "scope"), argString(args, "id"))
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"task": task, "content": doc.Source}, nil
 	case "task_next":
 		choice, doc, err := h.TaskNext(argString(args, "scope"), argString(args, "owner"))
 		if err != nil {
@@ -494,35 +697,73 @@ func callMCPTool(h Home, name string, args map[string]any) (any, error) {
 		}
 		return map[string]any{"choice": choice, "content": content}, nil
 	case "task_add":
+		by := argString(args, "by")
+		if by == "" {
+			by = "agent:mcp"
+		}
 		in := TaskInput{
-			Goal:     argStringPtr(args, "goal"),
-			Current:  argStringPtr(args, "current"),
-			Next:     argStringPtr(args, "next"),
-			Owner:    argStringPtr(args, "owner"),
-			Priority: argStringPtr(args, "priority"),
-			Status:   argStringPtr(args, "status"),
+			Description: argStringPtr(args, "description"),
+			Spec:        argStringPtr(args, "spec"),
+			By:          &by,
+			Goal:        argStringPtr(args, "goal"),
+			Current:     argStringPtr(args, "current"),
+			Next:        argStringPtr(args, "next"),
+			Owner:       argStringPtr(args, "owner"),
+			Priority:    argStringPtr(args, "priority"),
+			Status:      argStringPtr(args, "status"),
+		}
+		if v := argStrings(args, "covers"); len(v) > 0 {
+			in.Covers = &v
+		}
+		if v := argStrings(args, "depends_on"); len(v) > 0 {
+			in.DependsOn = &v
 		}
 		if dw := argStrings(args, "done_when"); len(dw) > 0 {
 			in.DoneWhen = &dw
 		}
 		return h.TaskAdd(argString(args, "scope"), argString(args, "title"), in)
 	case "task_update":
+		by := argString(args, "by")
+		if by == "" {
+			by = "agent:mcp"
+		}
 		in := TaskInput{
-			Title:    argStringPtr(args, "title"),
-			Goal:     argStringPtr(args, "goal"),
-			Current:  argStringPtr(args, "current"),
-			Next:     argStringPtr(args, "next"),
-			Owner:    argStringPtr(args, "owner"),
-			Priority: argStringPtr(args, "priority"),
-			Status:   argStringPtr(args, "status"),
+			Title:       argStringPtr(args, "title"),
+			Description: argStringPtr(args, "description"),
+			Spec:        argStringPtr(args, "spec"),
+			By:          &by,
+			Goal:        argStringPtr(args, "goal"),
+			Current:     argStringPtr(args, "current"),
+			Next:        argStringPtr(args, "next"),
+			Owner:       argStringPtr(args, "owner"),
+			Priority:    argStringPtr(args, "priority"),
+			Status:      argStringPtr(args, "status"),
+		}
+		if _, ok := args["covers"]; ok {
+			v := argStrings(args, "covers")
+			in.Covers = &v
+		}
+		if _, ok := args["depends_on"]; ok {
+			v := argStrings(args, "depends_on")
+			in.DependsOn = &v
 		}
 		if _, ok := args["done_when"]; ok {
 			dw := argStrings(args, "done_when")
 			in.DoneWhen = &dw
 		}
 		return h.TaskUpdate(argString(args, "scope"), argString(args, "id"), in)
+	case "task_check":
+		by := argString(args, "by")
+		if by == "" {
+			by = "agent:mcp"
+		}
+		return h.TaskCheck(argString(args, "scope"), argString(args, "id"), argInts(args, "indices"), argBool(args, "checked", true), by)
 	case "task_done":
-		return h.TaskDone(argString(args, "scope"), argString(args, "id"))
+		by := argString(args, "by")
+		if by == "" {
+			by = "agent:mcp"
+		}
+		return h.TaskDone(argString(args, "scope"), argString(args, "id"), argString(args, "summary"), by)
 	default:
 		return nil, errf("알 수 없는 도구입니다: %s", name)
 	}

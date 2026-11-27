@@ -21,7 +21,9 @@ function seed() {
   ctm("verify", "--scope", "demo", "deploy.md", "--by", "human:tester", "--reason", "직접 확인");
   ctm("write", "--scope", "demo", "staging.md", "--type", "concept", "--title", "Staging DB 초기화", "--description", "staging DB 초기화 시각. 데이터가 사라졌을 때 읽는다.", "--source", "사용자 발언", "--body", "staging DB는 매일 03:00에 초기화된다. 관련: [배포 절차](./deploy.md)");
   ctm("write", "--scope", "shared", "rules.md", "--type", "policy", "--title", "저장소 공통 규칙", "--description", "저장소 공통 배포 규칙", "--body", "모든 저장소는 main에서 배포한다.");
-  ctm("task", "add", "검색 결과 정렬 수정", "--goal", "동점 순서가 일정해야 한다", "--next", "정렬 함수를 확인한다");
+  ctm("write", "--scope", "emptyws", "note.md", "--type", "concept", "--title", "빈 워크스페이스 문서", "--description", "스펙과 작업이 없는 워크스페이스", "--body", "본문");
+  ctm("spec", "add", "search-sort", "검색 정렬 개선", "--description", "동점 정렬 안정화 스펙", "--req", "동점 순서가 일정하다", "--decision", "경로 오름차순으로 동점 해소", "--question", "대소문자 구분 여부");
+  ctm("task", "add", "검색 결과 정렬 수정", "--spec", "search-sort", "--covers", "R1", "--goal", "동점 순서가 일정해야 한다", "--done-when", "동점 테스트 통과", "--next", "internal/ctm/search.go 확인");
   ctm("task", "add", "아주 긴 제목의 작업으로 좁은 화면에서도 줄바꿈이 되는지 확인하기 위한 작업 문서", "--status", "doing", "--owner", "claude");
   const origin = path.join(root, "origin");
   fs.mkdirSync(path.join(origin, "skills/engineering/tdd/references"), {recursive: true});
@@ -48,10 +50,10 @@ function seed() {
   try {
     await page.goto(base);
     await page.locator("#spaces .file-row").first().waitFor();
-    assert.equal(await page.locator("#spaces .file-row").count(), 2);
+    assert.equal(await page.locator("#spaces .file-row").count(), 3);
     assert.equal(await page.locator("#attention-badge").isVisible(), false);
     const spacesTopBefore = await page.locator("#spaces").evaluate(el => el.getBoundingClientRect().top);
-    assert.match(await page.locator("#spaces").innerText(), /지식 2 · 작업 2/);
+    assert.match(await page.locator("#spaces").innerText(), /지식 2 · 스펙 1 · 작업 2/);
     await shot("overview");
     ctm("write", "--scope", "demo", "expired.md", "--type", "concept", "--title", "만료 문서", "--description", "만료 알림 테스트", "--stale-after", "2020-01-01", "--body", "만료됨");
     await page.reload();
@@ -68,12 +70,39 @@ function seed() {
     assert.equal(await page.locator("#attention-badge").isVisible(), false);
     assert.equal(await page.locator("#spaces").evaluate(el => el.getBoundingClientRect().top), spacesTopBefore);
 
+    await page.locator("#spaces").getByRole("button", {name: /공용/}).click();
+    await page.locator("#space-list").getByText("저장소 공통 규칙", {exact: true}).waitFor();
+    assert.deepEqual(await page.getByRole("tab").allInnerTexts(), ["지식"]);
+    await page.locator("#space-back").click();
+    await page.locator("#spaces .file-row").first().waitFor();
+
+    await page.locator("#spaces").getByRole("button", {name: /emptyws/}).click();
+    await page.locator("#space-list").getByText("빈 워크스페이스 문서", {exact: true}).waitFor();
+    assert.deepEqual(await page.getByRole("tab").allInnerTexts(), ["지식", "스펙", "작업"]);
+    await page.getByRole("tab", {name: "스펙", exact: true}).click();
+    await page.locator("#space-list").getByText("스펙 없음", {exact: true}).waitFor();
+    await page.getByRole("tab", {name: "작업", exact: true}).click();
+    await page.locator("#space-list").getByText("작업 없음", {exact: true}).waitFor();
+    await page.locator("#space-back").click();
+    await page.locator("#spaces .file-row").first().waitFor();
+
     await page.locator("#spaces").getByRole("button", {name: /demo/}).click();
     await page.locator("#space-list").getByText("배포 절차", {exact: true}).waitFor();
     assert.equal(await page.locator("#space-list .mark").count(), 0);
-    assert.deepEqual(await page.getByRole("tab").allInnerTexts(), ["지식", "작업"]);
+    assert.deepEqual(await page.getByRole("tab").allInnerTexts(), ["지식", "스펙", "작업"]);
     assert.equal(await page.locator("#space-list .file-row").count(), 2);
-    await page.getByRole("tab", {name: "작업", exact: true}).click();
+    await page.getByRole("tab", {name: "스펙", exact: true}).click();
+    await page.locator("#space-list").getByText("검색 정렬 개선", {exact: true}).waitFor();
+    await page.locator("#space-list").getByRole("button", {name: /검색 정렬 개선/}).click();
+    await page.locator("#doc-content .markdown").waitFor();
+    assert.match(await page.locator("#doc-content .meta").innerText(), /미확인/);
+    const specBodyTop = await page.locator("#doc-content .markdown").evaluate(el => el.getBoundingClientRect().top);
+    await button("확인 표시").click();
+    await page.locator("#doc-content .meta").getByText("사람 확인", {exact: false}).waitFor();
+    assert.equal(await page.locator("#doc-content .markdown").evaluate(el => el.getBoundingClientRect().top), specBodyTop);
+    await page.locator("#doc-content .graph-box").getByRole("button", {name: /검색 결과 정렬 수정/}).click();
+    await page.locator("#doc-content .meta").getByText("search-sort", {exact: false}).waitFor();
+    await page.locator("#doc-back").click();
     await page.locator("#space-list").getByText("진행 중 · 보통 · @claude", {exact: true}).waitFor();
     await page.getByRole("tab", {name: "지식", exact: true}).click();
     await page.locator("#space-list").getByRole("button", {name: /Staging DB 초기화/}).click();
@@ -144,7 +173,7 @@ function seed() {
     assert.equal(await page.locator("html").getAttribute("data-theme"), "dark");
     for (const width of [390, 320]) {
       await page.setViewportSize({width, height: 780});
-      for (const query of [{}, {view: "space", id: "demo", tab: "concepts"}, {view: "space", id: "demo", tab: "tasks"}, {view: "doc", path: "knowledge/workspaces/demo/deploy.md"}, {view: "attention"}, {view: "skills"}, {view: "help"}]) {
+      for (const query of [{}, {view: "space", id: "demo", tab: "concepts"}, {view: "space", id: "demo", tab: "specs"}, {view: "space", id: "demo", tab: "tasks"}, {view: "doc", path: "knowledge/workspaces/demo/deploy.md"}, {view: "doc", path: "specs/demo/search-sort/spec.md"}, {view: "attention"}, {view: "skills"}, {view: "help"}]) {
         await page.goto(base + "/?" + new URLSearchParams(query));
         await page.waitForLoadState("networkidle");
         await fits(width + "px " + (query.view || "overview"));
