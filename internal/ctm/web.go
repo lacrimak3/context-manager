@@ -50,7 +50,9 @@ func Setup() string { return Guide("setup", "") }
 
 type HelpPage struct {
 	Command string `json:"command"`
-	Title   string `json:"title"`
+	Title   string `json:"title,omitempty"`
+	Group   string `json:"group,omitempty"`
+	Parent  string `json:"parent,omitempty"`
 	Content string `json:"content"`
 }
 
@@ -498,11 +500,7 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 		}
 		return object{"source": request.Source}, h.SkillResolve(request.Source, request.Action)
 	case operation == "help" && !post:
-		workspaces, err := h.Workspaces()
-		if err != nil {
-			return nil, err
-		}
-		return object{"pages": web.Help, "workspaces": workspaces}, nil
+		return object{"pages": web.Help, "setup": Setup(), "start_guide": Guide("start", "")}, nil
 	case operation == "start-preview" && !post:
 		ws := strings.TrimSpace(get("scope"))
 		if ws == "" {

@@ -719,28 +719,35 @@ func (a *app) taskLine(task ctm.Task) {
 
 func HelpPages() []ctm.HelpPage {
 	root := NewCommand(io.Discard, io.Discard)
-	find := func(name string) *cobra.Command {
-		for _, cmd := range root.Commands() {
-			if cmd.Name() == name {
-				return cmd
+	groupTitle := map[string]string{}
+	for _, g := range root.Groups() {
+		groupTitle[g.ID] = strings.TrimSuffix(g.Title, ":")
+	}
+	pages := []ctm.HelpPage{}
+	render := func(cmd *cobra.Command) string {
+		cmd.InitDefaultHelpFlag()
+		var text bytes.Buffer
+		cmd.SetOut(&text)
+		_ = cmd.Help()
+		return text.String()
+	}
+	var collect func(*cobra.Command, string)
+	collect = func(cmd *cobra.Command, parent string) {
+		for _, child := range cmd.Commands() {
+			if child.Hidden || child.Name() == "help" {
+				continue
 			}
+			pages = append(pages, ctm.HelpPage{
+				Command: child.CommandPath(),
+				Title:   child.Short,
+				Group:   groupTitle[child.GroupID],
+				Parent:  parent,
+				Content: render(child),
+			})
+			collect(child, child.CommandPath())
 		}
-		return nil
 	}
-	var rootHelp bytes.Buffer
-	root.InitDefaultHelpFlag()
-	root.SetOut(&rootHelp)
-	_ = root.Help()
-	pages := []ctm.HelpPage{
-		{Command: "setup", Title: "프로젝트 진입 설정", Content: ctm.Setup()},
-	}
-	if specCmd := find("spec"); specCmd != nil {
-		pages = append(pages, ctm.HelpPage{Command: "spec", Title: "스펙 작성 기준", Content: specCmd.Long})
-	}
-	if taskCmd := find("task"); taskCmd != nil {
-		pages = append(pages, ctm.HelpPage{Command: "task", Title: "작업 작성·진행 기준", Content: taskCmd.Long})
-	}
-	pages = append(pages, ctm.HelpPage{Command: "cli", Title: "명령어 요약 (ctm -h)", Content: rootHelp.String()})
+	collect(root, "")
 	return pages
 }
 

@@ -123,7 +123,7 @@ func TestUsageErrors(t *testing.T) {
 	if out := ok(t, "setup"); !strings.Contains(out, "ctm start --scope <WORKSPACE_ID>") || !strings.Contains(out, "ctm mcp") {
 		t.Fatalf("setup:\n%s", out)
 	}
-	if pages := HelpPages(); len(pages) != 4 {
+	if pages := HelpPages(); len(pages) < 20 {
 		t.Fatalf("help pages: %d", len(pages))
 	}
 	rootHelp := ok(t, "-h")

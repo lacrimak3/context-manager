@@ -43,7 +43,14 @@
         <div class="location-bar"><button id="space-back" class="icon-button" type="button" aria-label="지식 목록" title="지식 목록"><span data-icon="arrow-left"></span></button></div>
         <div class="collection-head">
           <div class="collection-heading"><h1 id="space-title"></h1></div>
-          <div class="collection-actions"><button id="space-start-open" class="quiet-button" type="button" hidden>에이전트 시작 화면</button></div>
+          <div class="collection-actions">
+            <div id="space-more-wrap" class="actions-menu" hidden>
+              <button id="space-more" class="icon-button" type="button" aria-label="더보기" aria-haspopup="menu" aria-expanded="false" aria-controls="space-menu"><span data-icon="more"></span></button>
+              <div id="space-menu" class="dropdown-menu" role="menu" aria-labelledby="space-more" hidden>
+                <button id="space-start-open" type="button" role="menuitem">ctm start 보기</button>
+              </div>
+            </div>
+          </div>
         </div>
         <div class="reader-subbar">
           <div id="space-tabs" class="tabs" role="tablist" aria-label="종류">
@@ -171,14 +178,13 @@
     <section id="help-view" class="view" aria-label="도움말" hidden>
       <div class="view-shell system-shell">
         <div class="system-header"><button id="help-back" class="icon-button" type="button" aria-label="도움말 닫기"><span data-icon="arrow-left"></span></button><h1 id="help-title">도움말</h1></div>
-        <div id="help-scope-bar" class="help-scope-bar" hidden>
-          <label for="help-scope">워크스페이스</label>
-          <select id="help-scope"></select>
-        </div>
         <p id="help-command" class="path-line"></p>
         <p id="help-error" class="inline-error" role="alert"></p>
-        <nav id="help-list" class="system-list" aria-label="안내"></nav>
-        <article id="help-content" class="file-content guide-content" hidden><pre id="help-text"></pre></article>
+        <nav id="help-list" aria-label="안내"></nav>
+        <article id="help-content" class="file-content guide-content" hidden>
+          <pre id="help-text"></pre>
+          <section id="help-subcommands" class="graph-box" hidden></section>
+        </article>
       </div>
     </section>
   </main>

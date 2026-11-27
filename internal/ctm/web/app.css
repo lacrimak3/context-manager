@@ -169,10 +169,7 @@ button:disabled { cursor: default; opacity: .33; }
 .system-row > .icon:first-child { width: 20px; height: 20px; color: var(--blue); }
 .system-row > .icon:last-child { width: 17px; height: 17px; margin-left: auto; color: var(--tertiary); }
 .system-row span { min-width: 0; font-size: 14px; font-weight: 550; }
-.guide-content { padding-top: 22px; min-height: auto; }
-.help-scope-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 4px 0 14px; }
-.help-scope-bar label { font-size: 13px; color: var(--secondary); }
-.help-scope-bar select { min-height: 40px; max-width: 100%; padding: 6px 12px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-soft); font-size: 14px; }
+.guide-content { padding-top: 16px; min-height: auto; }
 
 .search-layer { position: fixed; inset: 0; z-index: 40; display: flex; justify-content: center; align-items: flex-start; }
 .search-backdrop { position: absolute; inset: 0; background: rgba(25, 31, 40, .42); }

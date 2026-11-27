@@ -169,7 +169,7 @@ async function openSpace(p, current) {
   };
   $("space-title").textContent = spaceLabel(p.id);
   const isShared = p.id === "shared";
-  $("space-start-open").hidden = isShared;
+  $("space-more-wrap").hidden = isShared;
   $("tab-specs").hidden = isShared;
   $("tab-tasks").hidden = isShared;
   if (isShared && tab !== "concepts") tab = "concepts";
@@ -745,46 +745,85 @@ async function openSkillFile(p, current) {
   } catch (error) { if (current === epoch) $("skill-file-error").textContent = error.code === "not_found" ? "파일 없음 · 옮겨졌거나 지워짐" : error.message; }
 }
 
+let helpParent = "";
+const HELP_GROUPS = ["지식", "작업", "스킬", "점검 · 이력", "실행 · 설정"];
 async function openHelp(p, current) {
   show("help-view");
+  helpParent = "";
   $("help-error").textContent = "";
-  $("help-scope-bar").hidden = true;
   $("help-command").textContent = "";
+  $("help-subcommands").hidden = true;
+  $("help-subcommands").replaceChildren();
   try {
-    const result = await api("help");
-    if (current !== epoch) return;
-    if (p.command === "start") {
-      const workspaces = result.workspaces || [];
-      const selected = p.scope && workspaces.includes(p.scope) ? p.scope : (workspaces[0] || "");
+    if (p.command === "start-preview") {
       $("help-list").hidden = true;
       $("help-content").hidden = false;
-      $("help-title").textContent = "에이전트 시작 화면";
-      if (workspaces.length) {
-        $("help-scope").replaceChildren(...workspaces.map(ws => { const opt = el("option", "", ws); opt.value = ws; return opt; }));
-        $("help-scope").value = selected;
-        $("help-scope-bar").hidden = false;
-      }
-      const preview = await api("start-preview", selected ? {scope: selected} : {});
+      $("help-title").textContent = "ctm start";
+      const preview = await api("start-preview", p.scope ? {scope: p.scope} : {});
       if (current !== epoch) return;
       $("help-command").textContent = preview.command || "";
       $("help-text").textContent = preview.content || "";
       return;
     }
-    const page = (result.pages || []).find(item => item.command === p.command);
-    $("help-list").hidden = !!page;
-    $("help-content").hidden = !page;
-    $("help-title").textContent = page ? (page.title || page.command) : "도움말";
-    if (page) { $("help-text").textContent = page.content; return; }
-    const item = (label, command) => {
-      const node = el("button", "system-row"); node.type = "button";
-      node.append(icon("book"), el("span", "", label), icon("chevron-right"));
-      node.addEventListener("click", () => go({view: "help", command}).catch(report));
-      return node;
+    const result = await api("help");
+    if (current !== epoch) return;
+    const pages = result.pages || [];
+    if (p.command === "setup" || p.command === "start-guide") {
+      $("help-list").hidden = true;
+      $("help-content").hidden = false;
+      $("help-title").textContent = p.command === "setup" ? "진입 방법" : "시작 사용법";
+      $("help-command").textContent = p.command === "setup" ? "ctm setup" : "ctm start";
+      $("help-text").textContent = p.command === "setup" ? result.setup : result.start_guide;
+      return;
+    }
+    const page = pages.find(item => item.command === p.command);
+    if (page) {
+      helpParent = page.parent || "";
+      $("help-list").hidden = true;
+      $("help-content").hidden = false;
+      $("help-title").textContent = page.command;
+      $("help-text").textContent = page.content;
+      const children = pages.filter(item => item.parent === page.command);
+      if (children.length) {
+        const sub = $("help-subcommands");
+        sub.append(el("h2", "graph-heading", "하위 명령"));
+        const list = el("div", "entries"); list.setAttribute("role", "list");
+        for (const child of children) {
+          list.append(row(child.command, {sub: child.title, iconName: "book", onClick: () => go({view: "help", command: child.command})}));
+        }
+        sub.append(list);
+        sub.hidden = false;
+      }
+      return;
+    }
+    $("help-list").hidden = false;
+    $("help-content").hidden = true;
+    $("help-title").textContent = "도움말";
+    const sections = [];
+    const addSection = (heading, rows) => {
+      if (!rows.length) return;
+      const sec = el("section", "history-group");
+      const head = el("div", "group-head");
+      head.append(el("div", "group-title", "").appendChild(el("h2", "", heading)).parentElement);
+      const list = el("div", "entries"); list.setAttribute("role", "list");
+      list.append(...rows);
+      sec.append(head, list);
+      sections.push(sec);
     };
-    $("help-list").replaceChildren(
-      item("에이전트 시작 화면 (ctm start)", "start"),
-      ...(result.pages || []).map(page => item(page.title || page.command, page.command))
-    );
+    addSection("진입", [
+      row("진입 방법", {sub: "AGENTS.md · CLAUDE.md에 CTM 연결", iconName: "book", onClick: () => go({view: "help", command: "setup"})}),
+      row("시작 사용법", {sub: "ctm start 출력에 포함되는 에이전트 안내", iconName: "book", onClick: () => go({view: "help", command: "start-guide"})})
+    ]);
+    const topPages = pages.filter(item => !item.parent);
+    const childCount = cmd => pages.filter(item => item.parent === cmd).length;
+    for (const group of HELP_GROUPS) {
+      const items = topPages.filter(item => item.group === group);
+      addSection(group, items.map(item => {
+        const n = childCount(item.command);
+        return row(item.command, {sub: item.title, trailing: n ? "하위 " + n : "", iconName: "book", onClick: () => go({view: "help", command: item.command})});
+      }));
+    }
+    $("help-list").replaceChildren(...sections);
   } catch (error) {
     if (current === epoch) $("help-error").textContent = error.message;
   }
@@ -895,10 +934,10 @@ button("skills-update-open", () => { if (library?.source) go({view: "change", sk
 button("open-log", () => go({view: "doc", path: "knowledge/log.md"}));
 button("skills-open", () => go({view: "skills"})); button("help-open", () => go({view: "help"}));
 button("space-back", () => go({})); button("doc-back", () => go(doc ? docHome(doc.path) : docHome(params().path || "")));
-button("space-start-open", () => { const id = params().id; if (id && id !== "shared") go({view: "help", command: "start", scope: id, from: id}); });
+button("space-more", () => toggleMenu($("space-more"), $("space-menu")));
+button("space-start-open", () => { closeMenu(); const id = params().id; if (id && id !== "shared") go({view: "help", command: "start-preview", scope: id, from: id}); });
 button("change-back", () => go({view: "attention"}));
-button("help-back", () => { const p = params(); return go(p.from ? {view: "space", id: p.from} : p.command ? {view: "help"} : {}); });
-$("help-scope").addEventListener("change", () => { const p = params(); go({view: "help", command: "start", scope: $("help-scope").value, from: p.from}, true).catch(report); });
+button("help-back", () => { const p = params(); return go(p.from ? {view: "space", id: p.from} : helpParent ? {view: "help", command: helpParent} : p.command ? {view: "help"} : {}); });
 for (const node of $("space-tabs").children) node.addEventListener("click", () => go({view: "space", id: params().id, tab: node.dataset.tab}, true).catch(report));
 button("doc-tab-content", async () => { if (await leaveEdit()) showDocTab(false); });
 button("doc-tab-source", () => showDocTab(true));
