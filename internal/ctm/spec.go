@@ -726,7 +726,7 @@ func (h Home) SpecResolveQuestion(space, target, qid, answer, by string) (Spec, 
 	return specOf(h.parseDoc(spec.Path, source)), nil
 }
 
-func (h Home) removeSpecUnlocked(space, slug string) (commitPaths []string, cleanedTasks []string, err error) {
+func (h Home) removeSpecUnlocked(space, slug string) (commitPaths []string, err error) {
 	dirRel := specDir(space, slug)
 	commitPaths = []string{}
 	_ = filepath.WalkDir(h.path(dirRel), func(p string, d fs.DirEntry, walkErr error) error {
@@ -739,21 +739,16 @@ func (h Home) removeSpecUnlocked(space, slug string) (commitPaths []string, clea
 		return nil
 	})
 	if err = os.RemoveAll(h.path(dirRel)); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	cleanedTasks, err = h.gcDoneTasksUnlocked(space)
-	if err != nil {
-		return nil, nil, err
-	}
-	commitPaths = append(commitPaths, cleanedTasks...)
 	view, err := h.Load(Scope{Spaces: []string{space}})
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	for _, task := range tasksIn(view, space, slug, true) {
 		raw, readErr := os.ReadFile(h.path(task.Path))
 		if readErr != nil {
-			return nil, nil, readErr
+			return nil, readErr
 		}
 		detached, updErr := updateFrontmatter(string(raw), func(mapping *yaml.Node) error {
 			removeMappingKey(mapping, "x-spec")
@@ -762,14 +757,14 @@ func (h Home) removeSpecUnlocked(space, slug string) (commitPaths []string, clea
 			return nil
 		})
 		if updErr != nil {
-			return nil, nil, updErr
+			return nil, updErr
 		}
 		if err = writeFile(h.path(task.Path), detached); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		commitPaths = appendUnique(commitPaths, task.Path)
 	}
-	return commitPaths, cleanedTasks, nil
+	return commitPaths, nil
 }
 
 func (h Home) SpecDone(space, target string) (SpecDoneResult, error) {
@@ -791,7 +786,10 @@ func (h Home) SpecDone(space, target string) (SpecDoneResult, error) {
 		}
 	}
 	if spec == nil {
-		return SpecDoneResult{}, errf("스펙을 찾을 수 없습니다: %s", target)
+		return SpecDoneResult{}, errf("%w: 스펙 %s", ErrNotFound, target)
+	}
+	if spec.Status == "done" {
+		return SpecDoneResult{}, errf("이미 완료된 스펙입니다: %s", spec.ID)
 	}
 	if len(spec.OpenQuestions) > 0 {
 		lines := make([]string, 0, len(spec.OpenQuestions))
@@ -810,17 +808,31 @@ func (h Home) SpecDone(space, target string) (SpecDoneResult, error) {
 	if len(openTasks) > 0 {
 		return SpecDoneResult{}, errf("완료되지 않은 작업이 남아 있어 스펙을 완료할 수 없습니다:\n%s", strings.Join(openTasks, "\n"))
 	}
-	commitPaths, cleaned, err := h.removeSpecUnlocked(space, spec.ID)
+	raw, err := os.ReadFile(h.path(spec.Path))
 	if err != nil {
 		return SpecDoneResult{}, err
 	}
-	if err := h.commit("스펙 완료: "+spec.Title, commitPaths...); err != nil {
+	doneStatus := "done"
+	source, err := applySpec(string(raw), SpecInput{Status: &doneStatus}, time.Now().UTC())
+	if err != nil {
 		return SpecDoneResult{}, err
 	}
+	if err := writeFile(h.path(spec.Path), source); err != nil {
+		return SpecDoneResult{}, err
+	}
+	if err := h.commit("스펙 완료: "+spec.Title, spec.Path); err != nil {
+		return SpecDoneResult{}, err
+	}
+	updated := specOf(h.parseDoc(spec.Path, source))
+	updated.TasksTotal = spec.TasksTotal
+	updated.TasksDone = spec.TasksDone
+	updated.TasksOpen = spec.TasksOpen
+	updated.Coverage = spec.Coverage
+	updated.Uncovered = spec.Uncovered
+	updated.Files = spec.Files
 	return SpecDoneResult{
-		Spec:         *spec,
-		Decisions:    spec.Decisions,
-		CleanedTasks: cleaned,
+		Spec:      updated,
+		Decisions: updated.Decisions,
 	}, nil
 }
 
@@ -855,7 +867,7 @@ func (h Home) SpecRemove(space, target, reason string) (Spec, error) {
 	if len(openTasks) > 0 {
 		return Spec{}, errf("열린 작업이 참조하고 있어 스펙을 삭제할 수 없습니다:\n%s", strings.Join(openTasks, "\n"))
 	}
-	commitPaths, _, err := h.removeSpecUnlocked(space, spec.ID)
+	commitPaths, err := h.removeSpecUnlocked(space, spec.ID)
 	if err != nil {
 		return Spec{}, err
 	}

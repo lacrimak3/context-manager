@@ -468,9 +468,18 @@ func TestTasks(t *testing.T) {
 
 	secondDone, err := h.TaskDone("demo", second.ID, "", "")
 	check(t, err)
-	equal(t, secondDone.Removed, true)
-	if exists(h, secondDone.Task.Path) || exists(h, doneRes.Task.Path) {
-		t.Fatal("once unreferenced, done standalone tasks are cleaned up automatically")
+	equal(t, secondDone.Task.Status, "done")
+	equal(t, secondDone.Removed, false)
+	if !exists(h, secondDone.Task.Path) || !exists(h, doneRes.Task.Path) {
+		t.Fatal("done tasks stay on disk with status done")
+	}
+	openTasks, err := h.Tasks("demo")
+	check(t, err)
+	equal(t, len(openTasks), 0)
+	allTasks, err := h.TasksFiltered("demo", "", true)
+	check(t, err)
+	if len(allTasks) < 2 {
+		t.Fatalf("expected done tasks in includeDone query, got %+v", allTasks)
 	}
 	_, err = h.TaskAdd("", "공용 작업", TaskInput{})
 	fails(t, err, "워크스페이스")
@@ -577,11 +586,23 @@ func TestSpecsCoverageAndLifecycle(t *testing.T) {
 
 	doneSpec, err := h.SpecDone("demo", "raw-ingest")
 	check(t, err)
+	equal(t, doneSpec.Spec.Status, "done")
+	equal(t, doneSpec.Spec.Trust, TrustHumanReviewed)
+	equal(t, doneSpec.Spec.Demoted, false)
 	equal(t, len(doneSpec.Decisions), 1)
-	equal(t, len(doneSpec.CleanedTasks), 2)
-	if exists(h, "specs/demo/raw-ingest/spec.md") || exists(h, t1.Path) || exists(h, t2.Path) {
-		t.Fatal("spec done should clean up spec dir and unreferenced spec tasks")
+	equal(t, len(doneSpec.CleanedTasks), 0)
+	if !exists(h, "specs/demo/raw-ingest/spec.md") || !exists(h, t1.Path) || !exists(h, t2.Path) {
+		t.Fatal("spec done should keep spec dir and done tasks on disk with status done")
 	}
+	openSpecs, err := h.Specs("demo", false)
+	check(t, err)
+	equal(t, len(openSpecs), 0)
+	allSpecs, err := h.Specs("demo", true)
+	check(t, err)
+	equal(t, len(allSpecs), 1)
+	equal(t, allSpecs[0].Status, "done")
+	_, err = h.SpecDone("demo", "raw-ingest")
+	fails(t, err, "이미 완료")
 }
 
 func TestSpecTaskReviewFixes(t *testing.T) {
@@ -646,11 +667,16 @@ func TestSpecTaskReviewFixes(t *testing.T) {
 	check(t, err)
 	_, err = h.SpecDone("demo", "alpha")
 	check(t, err)
+	if !exists(h, "specs/demo/alpha/spec.md") || !exists(h, "specs/demo/alpha/design.md") || !exists(h, t1.Path) {
+		t.Fatal("spec done should keep spec, aux docs, and done tasks on disk")
+	}
+	_, err = h.SpecRemove("demo", "alpha", "명시적 삭제")
+	check(t, err)
 	if exists(h, "specs/demo/alpha/design.md") {
-		t.Fatal("spec done should remove entire spec dir including aux docs")
+		t.Fatal("spec rm should remove entire spec dir including aux docs")
 	}
 	if !exists(h, t1.Path) {
-		t.Fatal("externally depended done task should remain on disk")
+		t.Fatal("done task stays on disk after spec rm")
 	}
 	issues, err := h.Validate(Scope{All: true}, true)
 	check(t, err)
@@ -663,13 +689,17 @@ func TestSpecTaskReviewFixes(t *testing.T) {
 	emptyDeps := []string{}
 	_, err = h.TaskUpdate("demo", extTask.ID, TaskInput{DependsOn: &emptyDeps})
 	check(t, err)
-	if exists(h, t1.Path) {
-		t.Fatal("clearing depends-on should garbage-collect unreferenced done task")
+	if !exists(h, t1.Path) {
+		t.Fatal("clearing depends-on should not delete done task")
 	}
 
 	doneExt, err := h.TaskDone("demo", extTask.ID, "단독 완료 요약 문구", "")
 	check(t, err)
-	equal(t, doneExt.Removed, true)
+	equal(t, doneExt.Removed, false)
+	equal(t, doneExt.Task.Status, "done")
+	if !exists(h, extTask.Path) {
+		t.Fatal("done standalone task stays on disk")
+	}
 	hist, err := h.History("", "", 5)
 	check(t, err)
 	if len(hist) == 0 || !strings.Contains(hist[0].Body, "단독 완료 요약 문구") {

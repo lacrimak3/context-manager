@@ -293,7 +293,14 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 		}
 		return a.print(*lsJSON, docs, func() {
 			for _, doc := range docs {
-				a.line("%s  [%s · %s] %s", doc.Path, doc.Type, trustBadge(doc.Trust, doc.Demoted, doc.Stale), doc.Title)
+				meta := []string{doc.Type}
+				if strings.EqualFold(doc.Status, "deprecated") {
+					meta = append(meta, "deprecated")
+				}
+				if badge := trustBadge(doc.Trust, doc.Demoted, doc.Stale); badge != "" {
+					meta = append(meta, badge)
+				}
+				a.line("%s  [%s] %s", doc.Path, strings.Join(meta, " · "), doc.Title)
 			}
 			if len(docs) == 0 {
 				a.line("문서 없음")

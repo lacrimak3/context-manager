@@ -836,8 +836,7 @@ func (h Home) DeleteDoc(target, space, reason string) (string, error) {
 		return "", err
 	}
 	paths := []string{rel}
-	switch layer {
-	case LayerKnowledge:
+	if layer == LayerKnowledge {
 		synced, err := h.syncIndexesUnlocked()
 		if err != nil {
 			return "", err
@@ -852,12 +851,6 @@ func (h Home) DeleteDoc(target, space, reason string) (string, error) {
 		}
 		paths = append(paths, logPath)
 		paths = append(paths, synced...)
-	case LayerTasks:
-		cleaned, err := h.gcDoneTasksUnlocked(docSpace)
-		if err != nil {
-			return "", err
-		}
-		paths = append(paths, cleaned...)
 	}
 	return rel, h.commit("문서 삭제: "+rel, paths...)
 }

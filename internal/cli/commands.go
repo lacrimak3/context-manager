@@ -214,8 +214,8 @@ func (a *app) specCommand() *cobra.Command {
 			}
 		})
 	}
-	done := &cobra.Command{Use: "done SLUG", Short: "끝난 스펙 완료 및 정리", Args: cobra.ExactArgs(1),
-		Long: "미해결 미정 사항(Q)과 미완료 작업이 없을 때만 완료할 수 있습니다. 스펙 폴더와 참조 없는 완료 작업을 정리하고 이력에 남깁니다."}
+	done := &cobra.Command{Use: "done SLUG", Short: "끝난 스펙 완료 처리", Args: cobra.ExactArgs(1),
+		Long: "미해결 미정 사항(Q)과 미완료 작업이 없을 때만 완료할 수 있습니다. 스펙 상태를 done으로 전환하고 이력에 남깁니다."}
 	done.RunE = func(cmd *cobra.Command, args []string) error {
 		id, err := workspace(cmd)
 		if err != nil {
@@ -273,7 +273,7 @@ func (a *app) taskCommand() *cobra.Command {
 			"- 쓰기: 목표(범위 밖 포함)와 완료 조건(체크리스트)은 외부에서 검증 가능한 행동으로 적고 파일 경로를 피합니다. 현재 상황과 다음 행동에만 방금 확인한 사실과 바로 열 파일 경로·명령을 적습니다.\n" +
 			"- 이어가기: 사용자의 지시가 우선입니다. 지시가 없거나 이어가라고 했을 때 next로 내 진행 중 작업이나 프론티어(선행 완료·미선점) 작업을 읽고, 맡은 작업은 update --status doing --owner <내 이름>으로 표시합니다. owner가 다른 작업은 건드리지 않습니다.\n" +
 			"- 넘기기: 실제 검증을 통과한 완료 조건만 check로 표시합니다. 멈추기 전에 --current와 --next를 갱신하고, 사용자 입력을 기다리면 --status waiting, 확인을 기다리면 --status review로 둡니다.\n" +
-			"- 끝내기: 모든 완료 조건이 체크돼야 done으로 완료할 수 있습니다(미체크 항목이 있으면 차단). 참조 없는 단독 작업은 즉시 정리되고, 스펙 소속 작업은 spec done 시 함께 정리됩니다.",
+			"- 끝내기: 모든 완료 조건이 체크돼야 done으로 완료할 수 있습니다(미체크 항목이 있으면 차단). 완료된 작업은 status: done으로 유지되며 기본 목록에서는 숨겨집니다.",
 		RunE: func(*cobra.Command, []string) error {
 			return fmt.Errorf("task add, update, check, uncheck, list, show, next, done 중 하나를 지정하세요")
 		}}
@@ -474,7 +474,7 @@ func (a *app) taskCommand() *cobra.Command {
 		})
 	}
 	done := &cobra.Command{Use: "done ID", Short: "끝난 작업 완료 처리", Args: cobra.ExactArgs(1),
-		Long: "완료 조건이 모두 체크된 작업만 완료할 수 있습니다. 참조 없는 단독 작업은 즉시 정리되고, 스펙 소속이나 선행 참조 중인 작업은 완료 상태로 유지되다 참조가 끝나면 자동 정리됩니다."}
+		Long: "완료 조건이 모두 체크된 작업만 완료할 수 있습니다. 작업 상태를 done으로 전환하며 기본 목록에서는 숨겨집니다(--all로 조회)."}
 	doneSummary := done.Flags().String("summary", "", "후속 작업이 참고할 짧은 완료 결과 요약")
 	doneBy := done.Flags().String("by", "", "작성자 식별자 (기본: agent:ctm)")
 	done.RunE = func(cmd *cobra.Command, args []string) error {

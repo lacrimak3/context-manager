@@ -793,24 +793,8 @@ func (h Home) TaskUpdate(space, target string, in TaskInput) (Task, error) {
 	if err := writeFile(h.path(task.Path), source); err != nil {
 		return task, err
 	}
-	commitPaths := []string{task.Path}
-	removedSelf := false
-	if in.DependsOn != nil || in.Spec != nil {
-		cleaned, err := h.gcDoneTasksUnlocked(space)
-		if err != nil {
-			return task, err
-		}
-		removedSelf = contains(cleaned, task.Path)
-		for _, p := range cleaned {
-			commitPaths = appendUnique(commitPaths, p)
-		}
-	}
-	if err := h.commit("작업 갱신: "+task.Title, commitPaths...); err != nil {
+	if err := h.commit("작업 갱신: "+task.Title, task.Path); err != nil {
 		return task, err
-	}
-	if removedSelf {
-		task.Status = "done"
-		return task, nil
 	}
 	return h.findTask(space, task.ID)
 }
@@ -865,42 +849,6 @@ func (h Home) TaskCheck(space, target string, indices []int, checked bool, by st
 	return h.findTask(space, task.ID)
 }
 
-func (h Home) gcDoneTasksUnlocked(space string) ([]string, error) {
-	view, err := h.Load(Scope{Spaces: []string{space}})
-	if err != nil {
-		return nil, err
-	}
-	activeSpecs := map[string]bool{}
-	for _, spec := range specsIn(view, space, false) {
-		activeSpecs[spec.ID] = true
-	}
-	all := tasksIn(view, space, "", true)
-	openDepRefs := map[string]bool{}
-	for _, task := range all {
-		if task.Status != "done" {
-			for _, dep := range task.DependsOn {
-				openDepRefs[dep] = true
-			}
-		}
-	}
-	removed := []string{}
-	for _, task := range all {
-		if task.Status != "done" {
-			continue
-		}
-		keepBySpec := task.Spec != "" && activeSpecs[task.Spec]
-		keepByDep := openDepRefs[task.ID]
-		if !keepBySpec && !keepByDep {
-			if err := os.Remove(h.path(task.Path)); err != nil && !os.IsNotExist(err) {
-				return removed, err
-			}
-			removed = append(removed, task.Path)
-		}
-	}
-	sort.Strings(removed)
-	return removed, nil
-}
-
 func (h Home) TaskDone(space, target, summary, by string) (TaskDoneResult, error) {
 	if strings.TrimSpace(by) != "" && !validActor(by) {
 		return TaskDoneResult{}, errf("--by는 human, agent:<이름>, process:<이름> 형식이어야 합니다")
@@ -951,19 +899,13 @@ func (h Home) TaskDone(space, target, summary, by string) (TaskDoneResult, error
 	if err := writeFile(h.path(task.Path), source); err != nil {
 		return TaskDoneResult{}, err
 	}
-	cleaned, err := h.gcDoneTasksUnlocked(space)
-	if err != nil {
-		return TaskDoneResult{}, err
-	}
-	commitPaths := appendUnique(append([]string{}, cleaned...), task.Path)
 	msg := "작업 완료: " + task.Title
 	if s := strings.TrimSpace(summary); s != "" {
 		msg += "\n\n" + s
 	}
-	if err := h.commit(msg, commitPaths...); err != nil {
+	if err := h.commit(msg, task.Path); err != nil {
 		return TaskDoneResult{}, err
 	}
-	removedSelf := contains(cleaned, task.Path)
 	specReady := false
 	if task.Spec != "" {
 		if view, err := h.Load(Scope{Spaces: []string{space}}); err == nil {
@@ -983,8 +925,6 @@ func (h Home) TaskDone(space, target, summary, by string) (TaskDoneResult, error
 	task.Status = "done"
 	return TaskDoneResult{
 		Task:      task,
-		Removed:   removedSelf,
-		Cleaned:   cleaned,
 		SpecReady: specReady,
 	}, nil
 }

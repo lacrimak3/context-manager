@@ -199,7 +199,7 @@ func mcpTools() []mcpTool {
 		},
 		{
 			Name:        "spec_done",
-			Description: "Complete and clean up a spec after all open questions are resolved and all linked tasks are done.",
+			Description: "Mark a spec as done after all open questions are resolved and all linked tasks are done.",
 			InputSchema: schema(map[string]any{
 				"scope": prop("string", "Workspace name"),
 				"id":    prop("string", "Spec slug ID"),
@@ -285,7 +285,7 @@ func mcpTools() []mcpTool {
 		},
 		{
 			Name:        "task_done",
-			Description: "Complete a task. Fails if any checklist item remains unchecked; cleans up automatically when unreferenced.",
+			Description: "Mark a task as done. Fails if any checklist item remains unchecked.",
 			InputSchema: schema(map[string]any{
 				"scope":   prop("string", "Workspace name"),
 				"id":      prop("string", "Task ID"),

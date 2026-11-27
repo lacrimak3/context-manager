@@ -31,8 +31,8 @@ NODE_PATH="$HOME/.local/lib/node_modules" CTM_BIN=./ctm node scripts/check-web.c
   - `history.go`: Git commit history, diff, revert, and OKF attention report.
   - `migrate.go`: legacy CTM home migration into OKF v0.3 layout (knowledge and tasks).
   - `mcp.go`: embedded pure-Go stdio MCP server (JSON-RPC 2.0 tools and `ctm:///` resources).
-  - `spec.go`: OKF v0.3 spec documents under `specs/<ws>/<slug>/spec.md`, per-document IDs (`US`/`R`/`D`/`Q`), coverage derivation, status transitions, and completion cleanup. Auxiliary files under a spec folder (`specs/<ws>/<slug>/<other>.md`) may still be verified or unverified directly via `VerifyDoc`/`UnverifyDoc`, but do not have an independent status lifecycle and are excluded from `NeedsAttention`, `Stats`, and web spec status/verification controls.
-  - `task.go`: OKF v0.3 task documents under `tasks/<ws>/`, checklist verification gates, `x-depends-on` frontier scheduling, and reference-counted completion cleanup.
+  - `spec.go`: OKF v0.3 spec documents under `specs/<ws>/<slug>/spec.md`, per-document IDs (`US`/`R`/`D`/`Q`), coverage derivation, status transitions, and `done` completion. Auxiliary files under a spec folder (`specs/<ws>/<slug>/<other>.md`) may still be verified or unverified directly via `VerifyDoc`/`UnverifyDoc`, but do not have an independent status lifecycle and are excluded from `NeedsAttention`, `Stats`, and web spec status/verification controls.
+  - `task.go`: OKF v0.3 task documents under `tasks/<ws>/`, checklist verification gates, `x-depends-on` frontier scheduling, and `done` completion.
   - `skill.go`, `skillfiles.go`: standalone skill library and symlink exposure under `skills/`.
   - `git.go`: Git wrapper.
   - `web.go`, `web/`: HTTP API and embedded viewer assets.
