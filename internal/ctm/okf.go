@@ -586,6 +586,70 @@ func (h Home) VerifyDoc(target, space, by, staleAfter, reason string) (*Doc, err
 	return h.parseDoc(rel, updated), nil
 }
 
+func (h Home) UnverifyDoc(target, space, reason string) (*Doc, error) {
+	rel, err := h.resolvePath(target, space)
+	if err != nil {
+		return nil, err
+	}
+	_, layer, _, ok := locate(rel)
+	if !ok || (layer != LayerKnowledge && layer != LayerSpecs) {
+		return nil, errf("지식 또는 스펙 문서만 확인을 해제할 수 있습니다: %s", rel)
+	}
+	unlock, err := h.Lock()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	raw, err := os.ReadFile(h.path(rel))
+	if os.IsNotExist(err) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	cur := h.parseDoc(rel, string(raw))
+	if len(cur.Verified) == 0 {
+		return nil, errf("확인 기록이 없는 문서입니다: %s", rel)
+	}
+	updated, err := updateFrontmatter(string(raw), func(mapping *yaml.Node) error {
+		removeMappingKey(mapping, "verified")
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := writeFile(h.path(rel), updated); err != nil {
+		return nil, err
+	}
+	reason = strings.TrimSpace(reason)
+	if layer == LayerSpecs {
+		message := "스펙 확인 해제: " + rel
+		if reason != "" {
+			message += "\n\n" + reason
+		}
+		if err := h.commit(message, rel); err != nil {
+			return nil, err
+		}
+		return h.parseDoc(rel, updated), nil
+	}
+	entry := "Unverified `" + rel + "`"
+	if reason != "" {
+		entry += ": " + reason
+	}
+	logPath, err := h.appendLog(entry)
+	if err != nil {
+		return nil, err
+	}
+	message := "지식 확인 해제: " + rel
+	if reason != "" {
+		message += "\n\n" + reason
+	}
+	if err := h.commit(message, rel, logPath); err != nil {
+		return nil, err
+	}
+	return h.parseDoc(rel, updated), nil
+}
+
 func (h Home) DeprecateDoc(target, space, supersededBy, reason string) (*Doc, error) {
 	rel, err := h.resolvePath(target, space)
 	if err != nil {
@@ -653,6 +717,65 @@ func (h Home) DeprecateDoc(target, space, supersededBy, reason string) (*Doc, er
 	}
 	paths := append([]string{rel, logPath}, synced...)
 	message := "지식 폐기: " + rel
+	if reason != "" {
+		message += "\n\n" + reason
+	}
+	if err := h.commit(message, paths...); err != nil {
+		return nil, err
+	}
+	return h.parseDoc(rel, updated), nil
+}
+
+func (h Home) RestoreDoc(target, space, reason string) (*Doc, error) {
+	rel, err := h.resolvePath(target, space)
+	if err != nil {
+		return nil, err
+	}
+	_, layer, _, ok := locate(rel)
+	if !ok || layer != LayerKnowledge {
+		return nil, errf("지식 문서만 복구할 수 있습니다: %s", rel)
+	}
+	unlock, err := h.Lock()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	raw, err := os.ReadFile(h.path(rel))
+	if os.IsNotExist(err) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	cur := h.parseDoc(rel, string(raw))
+	if !strings.EqualFold(cur.Status, "deprecated") {
+		return nil, errf("폐기된 지식 문서만 복구할 수 있습니다: %s", rel)
+	}
+	updated, err := updateFrontmatter(string(raw), func(mapping *yaml.Node) error {
+		setMappingNode(mapping, "status", stringNode("active"))
+		removeMappingKey(mapping, "superseded_by")
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := writeFile(h.path(rel), updated); err != nil {
+		return nil, err
+	}
+	synced, err := h.syncIndexesUnlocked()
+	if err != nil {
+		return nil, err
+	}
+	entry := "Restored `" + rel + "`"
+	if reason = strings.TrimSpace(reason); reason != "" {
+		entry += ": " + reason
+	}
+	logPath, err := h.appendLog(entry)
+	if err != nil {
+		return nil, err
+	}
+	paths := append([]string{rel, logPath}, synced...)
+	message := "지식 복구: " + rel
 	if reason != "" {
 		message += "\n\n" + reason
 	}

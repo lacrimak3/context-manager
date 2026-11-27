@@ -11,6 +11,7 @@ const ICONS = {
   package: ["m21 8-9-5-9 5v8l9 5 9-5z", "m3 8 9 5 9-5", "M12 13v8"],
   "arrow-left": ["m12 19-7-7 7-7", "M5 12h14"],
   "chevron-right": ["m9 18 6-6-6-6"],
+  "chevron-down": ["m6 9 6 6 6-6"],
   folder: ["M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10H3z"],
   "file-text": ["M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z", "M14 2v6h6", "M8 13h8", "M8 17h8"],
   sun: ["M12 3v2", "M12 19v2", "M3 12h2", "M19 12h2", "m5.64 5.64 1.42 1.42", "m16.94 16.94 1.42 1.42", "m5.64 18.36 1.42-1.42", "m16.94 7.06 1.42-1.42", "M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8"],
@@ -32,18 +33,50 @@ function icon(name, className = "") {
 document.querySelectorAll("[data-icon]").forEach(node => node.replaceWith(icon(node.dataset.icon)));
 
 const TABS = {concepts: "지식", specs: "스펙", tasks: "작업"};
-const STATUSES = {doing: "진행 중", review: "확인 대기", waiting: "대기", blocked: "대기", todo: "할 일", done: "완료", draft: "초안", active: "진행 중", deprecated: "폐기됨"};
+const SPACE_FILTERS = {
+  concepts: {default: "active", options: ["active", "deprecated", "all"]},
+  specs: {default: "open", options: ["open", "active", "draft", "done", "deprecated", "all"]},
+  tasks: {default: "open", options: ["open", "doing", "review", "todo", "blocked", "waiting", "done", "all"]}
+};
+const SPEC_STATUS_ORDER = {active: 0, draft: 1, done: 2, deprecated: 3};
 const PRIORITIES = {high: "높음", normal: "보통", low: "낮음"};
-function taskStateLabel(task) {
-  if (task.frontier) return "착수 가능";
-  if (task.blocked && task.status === "todo") return "선행 대기";
-  return STATUSES[task.status] || task.status;
+let lastSpaceFilter = {};
+function isClosedStatus(status) {
+  return status === "deprecated" || status === "done";
 }
-function trustLabelOf(trust, verifiedBy) {
-  if (trust === "human-reviewed") return "사람 확인";
-  const lower = (verifiedBy || "").toLowerCase();
-  if (trust === "machine-confirmed") return lower === "agent" || lower.startsWith("agent:") ? "AI 확인" : "자동 확인";
-  return "미확인";
+function docStatusOf(item, fallback = "") {
+  return item?.status || fallback;
+}
+function taskStatusOf(task) {
+  if (task.blocked && task.status === "todo") return "blocked";
+  return task.status || "todo";
+}
+function trustStatusOf(item) {
+  if (item?.demoted) return "demoted";
+  return item?.trust || "unverified";
+}
+function isConfirmedDoc(item) {
+  return !!item && !item.demoted && (item.trust === "human-reviewed" || item.trust === "machine-confirmed");
+}
+function spaceFilterOf(tab, raw) {
+  const cfg = SPACE_FILTERS[tab] || SPACE_FILTERS.concepts;
+  return cfg.options.includes(raw) ? raw : cfg.default;
+}
+function matchesConceptFilter(item, filter) {
+  const st = docStatusOf(item, "active");
+  return filter === "all" || st === filter;
+}
+function matchesSpecFilter(spec, filter) {
+  const st = docStatusOf(spec, "draft");
+  if (filter === "all") return true;
+  if (filter === "open") return st === "active" || st === "draft";
+  return st === filter;
+}
+function matchesTaskFilter(task, filter) {
+  const st = taskStatusOf(task);
+  if (filter === "all") return true;
+  if (filter === "open") return st !== "done";
+  return st === filter;
 }
 
 let epoch = 0, doc = null, editing = false, change = null;
@@ -82,25 +115,42 @@ function empty(node, label) { node.replaceChildren(el("p", "empty-state", label)
 
 function trustMarks(item) {
   const marks = [];
-  if (item.demoted) marks.push({label: "재확인 필요", warn: true});
-  if (item.stale) marks.push({label: "만료됨", warn: true});
-  if (item.status === "deprecated") marks.push({label: "폐기됨", warn: true});
+  const closed = isClosedStatus(item.status);
+  if (!closed) {
+    if (item.demoted) marks.push({label: "demoted", warn: true});
+    else if (item.trust === "unverified") marks.push({label: "unverified", warn: true});
+    if (item.stale) marks.push({label: "stale", warn: true});
+  }
+  if (item.status === "deprecated") marks.push({label: "deprecated", warn: true});
+  else if (item.status === "done") marks.push({label: "done", warn: false});
   return marks;
 }
 
-function row(title, {sub = "", excerpt = "", trailing = "", iconName = "file-text", marks = [], onClick}) {
+function statusPill(status) {
+  const cls = ["doing", "review", "todo", "blocked", "waiting", "done", "active", "draft", "deprecated", "missing"].includes(status) ? "status-pill status-" + status : "status-pill";
+  return el("span", cls, status);
+}
+
+function row(title, {sub = "", subNodes = null, excerpt = "", excerptClass = "", trailing = "", iconName = "file-text", leading = null, marks = [], rowClass = "", onClick}) {
   const wrap = el("div", "entry-wrap"); wrap.setAttribute("role", "listitem");
-  const node = el("button", "file-row"); node.type = "button";
-  node.append(icon(iconName, "item-icon"));
-  const main = el("span", "item-main"), head = el("span", "item-title", title);
+  const node = el("button", "file-row" + (rowClass ? " " + rowClass : "")); node.type = "button";
+  node.append(leading || icon(iconName, "item-icon"));
+  const main = el("span", "item-main"), head = el("span", "item-head");
+  head.append(el("span", "item-title", title));
   for (const mark of marks) {
     const label = typeof mark === "string" ? mark : mark.label;
     const cls = typeof mark === "object" && mark.warn ? "mark mark-warn" : "mark";
-    head.append(" ", el("span", cls, label));
+    head.append(el("span", cls, label));
   }
   main.append(head);
-  if (sub) main.append(el("span", "item-sub", sub));
-  if (excerpt) main.append(el("span", "item-excerpt", excerpt));
+  if (subNodes && subNodes.length) {
+    const subWrap = el("span", "item-sub item-meta");
+    subWrap.append(...subNodes);
+    main.append(subWrap);
+  } else if (sub) {
+    main.append(el("span", "item-sub", sub));
+  }
+  if (excerpt) main.append(el("span", "item-excerpt" + (excerptClass ? " " + excerptClass : ""), excerpt));
   node.append(main);
   if (trailing) node.append(el("span", "item-trailing", trailing));
   node.append(icon("chevron-right"));
@@ -158,6 +208,129 @@ async function openOverview(_, current) {
   } catch (error) { if (current === epoch) $("overview-error").textContent = error.message; }
 }
 
+function renderFilterBar(id, tab, filter, totalCount) {
+  const bar = $("space-filters");
+  const cfg = SPACE_FILTERS[tab] || SPACE_FILTERS.concepts;
+  if (totalCount === 0 && filter === cfg.default) {
+    bar.hidden = true;
+    bar.replaceChildren();
+    return;
+  }
+  bar.hidden = false;
+  bar.replaceChildren(...cfg.options.map(option => {
+    const btn = el("button", "filter-chip" + (option === filter ? " active" : ""), option);
+    btn.type = "button";
+    btn.dataset.status = option;
+    btn.setAttribute("aria-pressed", String(option === filter));
+    btn.addEventListener("click", () => {
+      if (option === filter) return;
+      go({view: "space", id, tab, status: option === cfg.default ? "" : option}, true).catch(report);
+    });
+    return btn;
+  }));
+}
+
+function taskRow(task, open) {
+  const st = taskStatusOf(task);
+  const subNodes = [el("span", "slug-id", task.id)];
+  if (task.owner) subNodes.push(el("span", "meta-chip", "@" + task.owner));
+  if (task.covers?.length) subNodes.push(el("span", "meta-chip", task.covers.join(", ")));
+  if (task.priority && task.priority !== "normal") subNodes.push(el("span", "meta-chip", PRIORITIES[task.priority] || task.priority));
+  let excerpt = "", excerptClass = "";
+  if (task.problem) {
+    excerpt = "확인 필요: " + task.problem;
+    excerptClass = "item-warn";
+  } else if (task.status !== "done" && task.blocked && task.open_deps?.length) {
+    excerpt = "선행 대기: " + task.open_deps.join(", ");
+    excerptClass = "item-blocked";
+  } else if (task.next) {
+    excerpt = "다음: " + task.next;
+  }
+  return row(task.title, {
+    leading: statusPill(st),
+    subNodes,
+    excerpt,
+    excerptClass,
+    trailing: task.check_total ? task.check_done + "/" + task.check_total : "",
+    rowClass: "task-row",
+    onClick: () => open(task.path)
+  });
+}
+
+function renderTaskGroups(list, allTasks, filteredTasks, allSpecs, open) {
+  const specMap = new Map((allSpecs || []).map(s => [s.id, s]));
+  const totalBySpec = new Map();
+  for (const t of allTasks || []) {
+    if (!t.spec) continue;
+    const rec = totalBySpec.get(t.spec) || {done: 0, total: 0};
+    rec.total++;
+    if (t.status === "done") rec.done++;
+    totalBySpec.set(t.spec, rec);
+  }
+  const bySpec = new Map(), standalone = [];
+  for (const t of filteredTasks) {
+    if (t.spec) {
+      if (!bySpec.has(t.spec)) bySpec.set(t.spec, []);
+      bySpec.get(t.spec).push(t);
+    } else {
+      standalone.push(t);
+    }
+  }
+  const specIDs = [...bySpec.keys()].sort((a, b) => {
+    const sa = specMap.get(a), sb = specMap.get(b);
+    const oa = sa ? (SPEC_STATUS_ORDER[docStatusOf(sa, "draft")] ?? 4) : 5;
+    const ob = sb ? (SPEC_STATUS_ORDER[docStatusOf(sb, "draft")] ?? 4) : 5;
+    if (oa !== ob) return oa - ob;
+    return a.localeCompare(b);
+  });
+  if (!specIDs.length) {
+    list.classList.remove("grouped-list");
+    const entries = el("div", "entries task-entries");
+    entries.setAttribute("role", "list");
+    for (const t of standalone) entries.append(taskRow(t, open));
+    list.append(entries);
+    return;
+  }
+  list.classList.add("grouped-list");
+  for (const slug of specIDs) {
+    const spec = specMap.get(slug);
+    const group = el("section", "task-group");
+    const counts = totalBySpec.get(slug) || {done: 0, total: bySpec.get(slug).length};
+    const progress = spec ? spec.tasks_done + "/" + spec.tasks_total : counts.done + "/" + counts.total;
+    const head = spec ? el("button", "task-group-head task-group-link") : el("div", "task-group-head");
+    if (spec) {
+      head.type = "button";
+      head.addEventListener("click", () => open(spec.path).catch(report));
+    }
+    const status = spec ? docStatusOf(spec, "draft") : "missing";
+    const info = el("span", "task-group-main");
+    const line = el("span", "task-group-line");
+    line.append(statusPill(status), el("span", "task-group-title", spec ? spec.title : slug));
+    info.append(line, el("span", "slug-id", slug));
+    head.append(info, el("span", "task-group-progress", progress));
+    if (spec) head.append(icon("chevron-right"));
+    const entries = el("div", "entries task-entries");
+    entries.setAttribute("role", "list");
+    for (const t of bySpec.get(slug)) entries.append(taskRow(t, open));
+    group.append(head, entries);
+    list.append(group);
+  }
+  if (standalone.length) {
+    const group = el("section", "task-group");
+    const head = el("div", "task-group-head");
+    const info = el("span", "task-group-main");
+    info.append(el("span", "task-group-title", "단독 작업"));
+    const doneCount = (allTasks || []).filter(t => !t.spec && t.status === "done").length;
+    const totalCount = (allTasks || []).filter(t => !t.spec).length;
+    head.append(info, el("span", "task-group-progress", doneCount + "/" + totalCount));
+    const entries = el("div", "entries task-entries");
+    entries.setAttribute("role", "list");
+    for (const t of standalone) entries.append(taskRow(t, open));
+    group.append(head, entries);
+    list.append(group);
+  }
+}
+
 async function openSpace(p, current) {
   show("space-view");
   let tab = TABS[p.tab] ? p.tab : "concepts";
@@ -173,68 +346,93 @@ async function openSpace(p, current) {
   $("tab-specs").hidden = isShared;
   $("tab-tasks").hidden = isShared;
   if (isShared && tab !== "concepts") tab = "concepts";
+  const filter = spaceFilterOf(tab, p.status);
+  const cfg = SPACE_FILTERS[tab] || SPACE_FILTERS.concepts;
+  lastSpaceFilter[p.id + ":" + tab] = filter === cfg.default ? "" : filter;
   selectTab();
   $("space-error").textContent = ""; $("space-list").replaceChildren();
+  $("space-list").classList.remove("grouped-list");
   $("space-list").setAttribute("aria-busy", "true");
   try {
     const space = await api("space", {id: p.id});
     if (current !== epoch) return;
     selectTab();
     const list = $("space-list"), open = path => go({view: "doc", path});
-    if (tab === "specs") for (const spec of space.specs || []) {
-      const latest = spec.verified?.length ? spec.verified[spec.verified.length - 1] : null;
-      const meta = [
-        STATUSES[spec.status] || spec.status,
-        trustLabelOf(spec.trust, latest?.by),
-        spec.tasks_total ? "작업 " + spec.tasks_done + "/" + spec.tasks_total : "",
-        spec.open_questions?.length ? "미정 " + spec.open_questions.length : ""
-      ].filter(Boolean).join(" · ");
-      list.append(row(spec.title, {
-        sub: meta,
-        marks: trustMarks(spec),
-        excerpt: spec.problem ? "확인 필요: " + spec.problem : spec.description || "",
-        onClick: () => open(spec.path)
-      }));
+    const allItems = tab === "specs" ? (space.specs || []) : tab === "tasks" ? (space.tasks || []) : (space.concepts || []);
+    renderFilterBar(p.id, tab, filter, allItems.length);
+    if (tab === "specs") {
+      const filtered = allItems.filter(spec => matchesSpecFilter(spec, filter));
+      for (const spec of filtered) {
+        const marks = trustMarks(spec);
+        const markLabels = new Set(marks.map(m => m.label));
+        const specStatus = docStatusOf(spec, "draft");
+        const specTrust = trustStatusOf(spec);
+        const meta = [
+          !markLabels.has(specStatus) ? specStatus : "",
+          !isClosedStatus(specStatus) && !markLabels.has(specTrust) ? specTrust : "",
+          spec.tasks_total ? "작업 " + spec.tasks_done + "/" + spec.tasks_total : "",
+          spec.open_questions?.length ? "미정 " + spec.open_questions.length : ""
+        ].filter(Boolean).join(" · ");
+        const subNodes = [el("span", "slug-id", spec.id)];
+        if (meta) subNodes.push(el("span", "", meta));
+        list.append(row(spec.title, {
+          subNodes,
+          marks,
+          excerpt: spec.problem ? "확인 필요: " + spec.problem : spec.description || "",
+          onClick: () => open(spec.path)
+        }));
+      }
+      if (!filtered.length) empty(list, allItems.length && filter !== "all" ? filter + " 스펙 없음" : "스펙 없음");
     }
-    if (tab === "tasks") for (const task of space.tasks || []) {
-      const meta = [
-        taskStateLabel(task),
-        PRIORITIES[task.priority],
-        task.check_total ? task.check_done + "/" + task.check_total : "",
-        task.spec ? "스펙:" + task.spec : "",
-        task.owner && "@" + task.owner
-      ].filter(Boolean).join(" · ");
-      list.append(row(task.title, {sub: meta, excerpt: task.problem ? "확인 필요: " + task.problem : task.next ? "다음: " + task.next : "", onClick: () => open(task.path)}));
+    if (tab === "tasks") {
+      const filtered = allItems.filter(task => matchesTaskFilter(task, filter));
+      if (filtered.length) {
+        renderTaskGroups(list, allItems, filtered, space.specs || [], open);
+      } else {
+        empty(list, allItems.length && filter !== "all" ? filter + " 작업 없음" : "작업 없음");
+      }
     }
-    if (tab === "concepts") for (const item of space.concepts) {
-      list.append(row(item.title, {
-        sub: item.description,
-        marks: trustMarks(item),
-        trailing: item.type || "",
-        excerpt: item.tags?.length ? "#" + item.tags.join(" #") : "",
-        onClick: () => open(item.path)
-      }));
+    if (tab === "concepts") {
+      const filtered = allItems.filter(item => matchesConceptFilter(item, filter));
+      for (const item of filtered) {
+        list.append(row(item.title, {
+          sub: item.description,
+          marks: trustMarks(item),
+          trailing: item.type || "",
+          excerpt: item.tags?.length ? "#" + item.tags.join(" #") : "",
+          onClick: () => open(item.path)
+        }));
+      }
+      if (!filtered.length) empty(list, allItems.length && filter !== "all" ? filter + " 지식 없음" : "지식 없음");
     }
-    if (!list.children.length) empty(list, {concepts: "지식 없음", specs: "스펙 없음", tasks: "작업 없음"}[tab]);
   } catch (error) { if (current === epoch) $("space-error").textContent = error.message; }
   finally { if (current === epoch) $("space-list").setAttribute("aria-busy", "false"); }
 }
 
 function docHome(path) {
   const parts = path.split("/");
-  if (parts[0] === "specs") return {view: "space", id: parts[1], tab: "specs"};
-  if (parts[0] === "tasks") return {view: "space", id: parts[1], tab: "tasks"};
-  if (parts[0] === "knowledge" && parts[1] === "shared") return {view: "space", id: "shared", tab: "concepts"};
-  if (parts[0] === "knowledge" && parts[1] === "workspaces") return {view: "space", id: parts[2], tab: "concepts"};
-  return {};
+  let home = {};
+  if (parts[0] === "specs") home = {view: "space", id: parts[1], tab: "specs"};
+  else if (parts[0] === "tasks") home = {view: "space", id: parts[1], tab: "tasks"};
+  else if (parts[0] === "knowledge" && parts[1] === "shared") home = {view: "space", id: "shared", tab: "concepts"};
+  else if (parts[0] === "knowledge" && parts[1] === "workspaces") home = {view: "space", id: parts[2], tab: "concepts"};
+  if (home.id && home.tab) {
+    const saved = lastSpaceFilter[home.id + ":" + home.tab];
+    if (saved) home.status = saved;
+  }
+  return home;
 }
 function showDocTab(source) {
   $("doc-tab-content").classList.toggle("selected", !source); $("doc-tab-content").setAttribute("aria-selected", String(!source));
   $("doc-tab-source").classList.toggle("selected", source); $("doc-tab-source").setAttribute("aria-selected", String(source));
   $("doc-content").hidden = source; $("doc-source").hidden = !source;
   const editable = doc && doc.layer !== "okf";
+  const verifiable = doc && (doc.layer === "knowledge" || (doc.layer === "specs" && !!doc.spec));
   $("doc-actions").hidden = !source || !editable;
-  $("doc-verify-actions").hidden = source || !doc || (doc.layer !== "knowledge" && doc.layer !== "specs");
+  $("doc-verify-actions").hidden = source || !verifiable;
+  if (doc) {
+    $("doc-verify").textContent = isConfirmedDoc(doc) ? "확인 해제" : "확인 표시";
+  }
   $("doc-raw").hidden = editing; $("doc-editor").hidden = !editing;
   $("doc-edit").hidden = editing; $("doc-cancel").hidden = !editing; $("doc-save").hidden = !editing;
 }
@@ -269,19 +467,24 @@ async function openDoc(p, current) {
     const loaded = await api("doc", {path: p.path});
     if (current !== epoch) return;
     doc = loaded;
-    const isKnowledge = doc.layer === "knowledge", isSpec = doc.layer === "specs", isTask = doc.layer === "tasks";
+    const isKnowledge = doc.layer === "knowledge", isSpec = doc.layer === "specs", isCanonicalSpec = isSpec && !!doc.spec, isTask = doc.layer === "tasks";
     $("doc-title").textContent = doc.title;
     $("doc-path").textContent = isKnowledge ? spaceLabel(doc.space) + " · " + (doc.type || "concept") : isSpec ? spaceLabel(doc.space) + " · 스펙" : isTask ? spaceLabel(doc.space) + " · 작업" : doc.path;
     $("doc-more-wrap").hidden = doc.layer === "okf";
-    $("doc-deprecate").hidden = !isKnowledge || doc.status === "deprecated";
 
     const meta = el("dl", "meta");
     const addMeta = (label, value) => { if (value) meta.append(el("dt", "", label), el("dd", "", value)); };
-    if (isKnowledge || isSpec) {
+    if (isKnowledge || isCanonicalSpec) {
+      if (isCanonicalSpec && doc.spec?.id) {
+        meta.append(el("dt", "", "ID"));
+        const dd = el("dd");
+        dd.append(el("code", "slug-id", doc.spec.id));
+        meta.append(dd);
+      }
       addMeta("종류", doc.type);
       const latest = doc.verified?.length ? doc.verified[doc.verified.length - 1] : null;
-      const trustParts = [doc.demoted ? "재확인 필요" : trustLabelOf(doc.trust, latest?.by)];
-      if (doc.stale) trustParts.push("만료됨");
+      const trustParts = [trustStatusOf(doc)];
+      if (doc.stale) trustParts.push("stale");
       if (!doc.demoted && latest) {
         const actor = latest.by && !["human", "agent", "process"].includes(latest.by.toLowerCase()) ? latest.by : "";
         const date = latest.at ? String(latest.at).slice(0, 10) : "";
@@ -290,27 +493,49 @@ async function openDoc(p, current) {
       }
       addMeta("확인", trustParts.join(" · "));
       addMeta("설명", doc.description);
-      const statusText = STATUSES[doc.status] || doc.status;
+      const statusText = docStatusOf(doc, isKnowledge ? "active" : "draft");
       if (statusText || doc.superseded_target) {
         meta.append(el("dt", "", "상태"));
-        const dd = el("dd", "", statusText || "");
+        const dd = el("dd", "meta-inline");
+        if (isKnowledge || (isCanonicalSpec && statusText !== "done")) {
+          const wrap = el("span", "meta-select-wrap");
+          const select = el("select", "meta-select");
+          select.id = "doc-status-select";
+          select.setAttribute("aria-label", isCanonicalSpec ? "스펙 상태" : "지식 상태");
+          const options = isCanonicalSpec ? ["draft", "active", "deprecated"] : ["active", "deprecated"];
+          for (const optionValue of options) {
+            const opt = el("option", "", optionValue);
+            opt.value = optionValue;
+            opt.selected = statusText === optionValue;
+            select.append(opt);
+          }
+          select.addEventListener("change", () => (isCanonicalSpec ? changeSpecStatus(select) : changeKnowledgeStatus(select)).catch(report));
+          wrap.append(select, icon("chevron-down", "meta-select-chevron"));
+          dd.append(wrap);
+        } else if (statusText) {
+          dd.append(el("span", "meta-status", statusText));
+        }
         if (doc.superseded_target) {
-          const link = el("button", "text-button", "대체 문서 보기"); link.type = "button";
+          const link = el("button", "text-button meta-link", "대체 문서 보기"); link.type = "button";
           link.addEventListener("click", () => go({view: "doc", path: doc.superseded_target}).catch(report));
-          if (statusText) dd.append(" · ");
           dd.append(link);
         }
         meta.append(dd);
       }
-      if (isSpec && doc.spec?.tasks_total) addMeta("작업", doc.spec.tasks_done + "/" + doc.spec.tasks_total + " 완료");
+      if (isCanonicalSpec && doc.spec?.tasks_total) addMeta("작업", doc.spec.tasks_done + "/" + doc.spec.tasks_total + " 완료");
       if (doc.tags?.length) addMeta("태그", doc.tags.join(", "));
       addMeta("만료일", doc.stale_after);
+      if (doc.generated) addMeta("작성", [doc.generated.by, doc.generated.at ? String(doc.generated.at).slice(0, 10) : ""].filter(Boolean).join(" · "));
+      if (doc.sources?.length) addMeta("근거", doc.sources.map(s => s.resource || s.title || s.id).filter(Boolean).join("\n"));
+    } else if (isSpec) {
+      addMeta("종류", doc.type);
+      addMeta("설명", doc.description);
       if (doc.generated) addMeta("작성", [doc.generated.by, doc.generated.at ? String(doc.generated.at).slice(0, 10) : ""].filter(Boolean).join(" · "));
       if (doc.sources?.length) addMeta("근거", doc.sources.map(s => s.resource || s.title || s.id).filter(Boolean).join("\n"));
     } else if (isTask) {
       const t = doc.task;
       if (t) {
-        addMeta("상태", taskStateLabel(t));
+        addMeta("상태", taskStatusOf(t));
         addMeta("우선순위", PRIORITIES[t.priority] || t.priority);
         addMeta("담당", t.owner);
         if (t.check_total) addMeta("완료 조건", t.check_done + "/" + t.check_total);
@@ -332,7 +557,7 @@ async function openDoc(p, current) {
           const dd = el("dd");
           doc.dep_tasks.forEach((dep, idx) => {
             if (idx) dd.append(", ");
-            const label = dep.id + " (" + (STATUSES[dep.status] || dep.status) + ")";
+            const label = dep.id + " (" + dep.status + ")";
             if (dep.path) {
               const link = el("button", "text-button", label); link.type = "button";
               link.addEventListener("click", () => go({view: "doc", path: dep.path}).catch(report));
@@ -362,7 +587,7 @@ async function openDoc(p, current) {
         box.append(el("h2", "graph-heading", "연결된 작업"));
         const list = el("div", "entries"); list.setAttribute("role", "list");
         for (const t of doc.spec_tasks) {
-          const sub = [taskStateLabel(t), t.check_total ? t.check_done + "/" + t.check_total : "", t.covers?.length ? t.covers.join(", ") : ""].filter(Boolean).join(" · ");
+          const sub = [taskStatusOf(t), t.check_total ? t.check_done + "/" + t.check_total : "", t.covers?.length ? t.covers.join(", ") : ""].filter(Boolean).join(" · ");
           list.append(row(t.title, {sub, trailing: t.id, onClick: () => go({view: "doc", path: t.path})}));
         }
         box.append(list);
@@ -415,21 +640,80 @@ async function saveDoc() {
 }
 async function verifyDoc() {
   if (!doc) return;
+  const target = doc;
+  if (isConfirmedDoc(target)) {
+    const closed = isClosedStatus(target.status);
+    const ok = await confirmDialog({
+      title: "확인을 해제할까요?",
+      target: target.title,
+      description: closed ? "unverified 상태로 전환됨" : "unverified 상태로 전환되고 확인 목록에 표시됨",
+      ok: "확인 해제",
+      run: () => api("doc-unverify", {}, {path: target.path})
+    });
+    if (ok) {
+      await render();
+      $("doc-verify")?.focus();
+      await refreshBadge();
+    }
+    return;
+  }
   busy($("doc-verify"), true);
   try {
-    await api("doc-verify", {}, {path: doc.path, by: "human"});
-    message("확인 표시됨");
+    $("doc-error").textContent = "";
+    await api("doc-verify", {}, {path: target.path, by: "human"});
     await render();
+    $("doc-verify")?.focus();
+    await refreshBadge();
   } catch (error) { $("doc-error").textContent = error.message; }
   finally { busy($("doc-verify"), false); }
 }
-async function deprecateDoc() {
-  closeMenu();
+async function changeSpecStatus(select) {
   if (!doc) return;
-  const target = doc;
-  const ok = await fieldDialog({title: "이 문서를 폐기할까요?", target: target.title, label: "대체 문서 경로 (선택)", ok: "폐기 표시",
-    run: sup => api("doc-deprecate", {}, {path: target.path, superseded_by: sup})});
-  if (ok) await render();
+  const target = doc, nextStatus = select.value;
+  if (nextStatus === docStatusOf(target, "draft")) return;
+  busy(select, true);
+  try {
+    $("doc-error").textContent = "";
+    await api("spec-status", {}, {path: target.path, status: nextStatus});
+    await render();
+    $("doc-status-select")?.focus();
+    await refreshBadge();
+  } catch (error) {
+    select.value = docStatusOf(target, "draft");
+    $("doc-error").textContent = error.message;
+  } finally {
+    busy(select, false);
+  }
+}
+async function changeKnowledgeStatus(select) {
+  if (!doc) return;
+  const target = doc, curStatus = docStatusOf(target, "active"), nextStatus = select.value;
+  if (nextStatus === curStatus) return;
+  if (nextStatus === "deprecated") {
+    const ok = await fieldDialog({title: "이 문서를 deprecated로 전환할까요?", target: target.title, label: "대체 문서 경로 (선택)", ok: "deprecated로 전환",
+      run: sup => api("doc-deprecate", {}, {path: target.path, superseded_by: sup})});
+    if (!ok) {
+      select.value = curStatus;
+      return;
+    }
+    await render();
+    $("doc-status-select")?.focus();
+    await refreshBadge();
+    return;
+  }
+  busy(select, true);
+  try {
+    $("doc-error").textContent = "";
+    await api("doc-restore", {}, {path: target.path});
+    await render();
+    $("doc-status-select")?.focus();
+    await refreshBadge();
+  } catch (error) {
+    select.value = curStatus;
+    $("doc-error").textContent = error.message;
+  } finally {
+    busy(select, false);
+  }
 }
 async function deleteDoc() {
   closeMenu();
@@ -943,7 +1227,7 @@ button("doc-tab-content", async () => { if (await leaveEdit()) showDocTab(false)
 button("doc-tab-source", () => showDocTab(true));
 button("doc-edit", () => { if (!doc) return; editing = true; $("doc-editor").value = doc.source; showDocTab(true); $("doc-editor").focus(); });
 button("doc-cancel", async () => { if (await leaveEdit()) showDocTab(true); });
-button("doc-save", saveDoc); button("doc-verify", verifyDoc); button("doc-deprecate", deprecateDoc); button("doc-delete", deleteDoc);
+button("doc-save", saveDoc); button("doc-verify", verifyDoc); button("doc-delete", deleteDoc);
 button("doc-more", () => toggleMenu($("doc-more"), $("doc-menu"))); button("skills-more", () => toggleMenu($("skills-more"), $("skills-menu")));
 button("skills-back", () => goSkills(skillParent(params().path))); button("skill-switch", toggleSkill);
 button("skill-file-back", () => goSkills(skillParent(params().path)));

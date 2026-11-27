@@ -311,15 +311,15 @@ func (d *Doc) LatestVerifiedBy() string {
 
 func (d *Doc) NeedsAttention() bool {
 	if d.Layer == LayerSpecs {
-		if strings.EqualFold(d.Status, "deprecated") || strings.EqualFold(d.Status, "done") {
+		if !isCanonicalSpec(d.Path) || strings.EqualFold(d.Status, "deprecated") || strings.EqualFold(d.Status, "done") {
 			return false
 		}
-		return d.Demoted || d.Stale
+		return d.Trust == TrustUnverified || d.Demoted || d.Stale
 	}
 	if d.Layer != LayerKnowledge || strings.EqualFold(d.Status, "deprecated") {
 		return false
 	}
-	return d.Demoted || d.Stale
+	return d.Trust == TrustUnverified || d.Demoted || d.Stale
 }
 
 func lineCount(source string) int {
@@ -582,6 +582,16 @@ func (h Home) Stats() (map[string]SpaceStats, error) {
 		return nil, err
 	}
 	out := map[string]SpaceStats{}
+	countTrust := func(stats *SpaceStats, doc *Doc) {
+		if doc.Demoted {
+			stats.Demoted++
+		} else if doc.Trust == TrustUnverified {
+			stats.Unverified++
+		}
+		if doc.Stale {
+			stats.Stale++
+		}
+	}
 	for _, doc := range view.Docs {
 		stats := out[doc.Space]
 		switch doc.Layer {
@@ -590,33 +600,21 @@ func (h Home) Stats() (map[string]SpaceStats, error) {
 				stats.Tasks++
 			}
 		case LayerSpecs:
-			activeSpec := !strings.EqualFold(doc.Status, "done") && !strings.EqualFold(doc.Status, "deprecated")
-			if isCanonicalSpec(doc.Path) && activeSpec {
+			activeSpec := isCanonicalSpec(doc.Path) && !strings.EqualFold(doc.Status, "done") && !strings.EqualFold(doc.Status, "deprecated")
+			if activeSpec {
 				stats.Specs++
+				countTrust(&stats, doc)
 			}
 			if doc.NeedsAttention() {
 				stats.Attention++
-			}
-			if activeSpec {
-				if doc.Demoted {
-					stats.Demoted++
-				}
-				if doc.Stale {
-					stats.Stale++
-				}
 			}
 		case LayerKnowledge:
-			stats.Concepts++
+			if !strings.EqualFold(doc.Status, "deprecated") {
+				stats.Concepts++
+				countTrust(&stats, doc)
+			}
 			if doc.NeedsAttention() {
 				stats.Attention++
-			}
-			if doc.Demoted {
-				stats.Demoted++
-			} else if doc.Trust == TrustUnverified && !strings.EqualFold(doc.Status, "deprecated") {
-				stats.Unverified++
-			}
-			if doc.Stale && !strings.EqualFold(doc.Status, "deprecated") {
-				stats.Stale++
 			}
 		}
 		out[doc.Space] = stats

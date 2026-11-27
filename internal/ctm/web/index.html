@@ -59,6 +59,7 @@
             <button id="tab-tasks" role="tab" aria-controls="space-list" type="button" data-tab="tasks">작업</button>
           </div>
         </div>
+        <div id="space-filters" class="filter-bar" role="group" aria-label="상태 필터" hidden></div>
         <p id="space-error" class="inline-error" role="alert"></p>
         <div id="space-list" class="entries" role="tabpanel"></div>
       </div>
@@ -72,7 +73,6 @@
           <div id="doc-more-wrap" class="actions-menu">
             <button id="doc-more" class="icon-button" type="button" aria-label="더보기" aria-haspopup="menu" aria-expanded="false" aria-controls="doc-menu"><span data-icon="more"></span></button>
             <div id="doc-menu" class="dropdown-menu" role="menu" aria-labelledby="doc-more" hidden>
-              <button id="doc-deprecate" type="button" role="menuitem">폐기 표시</button>
               <button id="doc-delete" class="danger-text" type="button" role="menuitem">문서 삭제</button>
             </div>
           </div>

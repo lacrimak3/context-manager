@@ -171,13 +171,14 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 			s := stats[space]
 			totalAttention += s.Attention
 			spaces = append(spaces, object{
-				"id":        spaceName(space),
-				"concepts":  s.Concepts,
-				"specs":     s.Specs,
-				"tasks":     s.Tasks,
-				"attention": s.Attention,
-				"demoted":   s.Demoted,
-				"stale":     s.Stale,
+				"id":         spaceName(space),
+				"concepts":   s.Concepts,
+				"specs":      s.Specs,
+				"tasks":      s.Tasks,
+				"attention":  s.Attention,
+				"unverified": s.Unverified,
+				"demoted":    s.Demoted,
+				"stale":      s.Stale,
 			})
 		}
 		return object{
@@ -223,8 +224,8 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 		return object{
 			"id":       spaceName(space),
 			"concepts": concepts,
-			"specs":    specsIn(view, space, false),
-			"tasks":    tasksIn(view, space, "", false),
+			"specs":    specsIn(view, space, true),
+			"tasks":    tasksIn(view, space, "", true),
 		}, nil
 	case operation == "doc" && !post:
 		doc, err := h.Read(get("path"), "")
@@ -301,7 +302,11 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 				deps := []object{}
 				for _, depID := range current.DependsOn {
 					if depTask, ok := byID[depID]; ok {
-						deps = append(deps, object{"id": depTask.ID, "title": depTask.Title, "status": depTask.Status, "path": depTask.Path})
+						depStatus := depTask.Status
+						if depTask.Blocked && depTask.Status == "todo" {
+							depStatus = "blocked"
+						}
+						deps = append(deps, object{"id": depTask.ID, "title": depTask.Title, "status": depStatus, "path": depTask.Path})
 					} else {
 						deps = append(deps, object{"id": depID, "title": depID, "status": "missing"})
 					}
@@ -334,7 +339,20 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 		if err != nil {
 			return nil, err
 		}
-		return object{"path": doc.Path, "trust": doc.Trust}, nil
+		return object{"path": doc.Path, "trust": doc.Trust, "demoted": doc.Demoted}, nil
+	case operation == "doc-unverify" && post:
+		var request struct {
+			Path   string `json:"path"`
+			Reason string `json:"reason"`
+		}
+		if err := decode(&request); err != nil {
+			return nil, err
+		}
+		doc, err := h.UnverifyDoc(request.Path, "", request.Reason)
+		if err != nil {
+			return nil, err
+		}
+		return object{"path": doc.Path, "trust": doc.Trust, "demoted": doc.Demoted}, nil
 	case operation == "doc-deprecate" && post:
 		var request struct {
 			Path         string `json:"path"`
@@ -349,6 +367,32 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 			return nil, err
 		}
 		return object{"path": doc.Path, "status": doc.Status}, nil
+	case operation == "doc-restore" && post:
+		var request struct {
+			Path   string `json:"path"`
+			Reason string `json:"reason"`
+		}
+		if err := decode(&request); err != nil {
+			return nil, err
+		}
+		doc, err := h.RestoreDoc(request.Path, "", request.Reason)
+		if err != nil {
+			return nil, err
+		}
+		return object{"path": doc.Path, "status": doc.Status}, nil
+	case operation == "spec-status" && post:
+		var request struct {
+			Path   string `json:"path"`
+			Status string `json:"status"`
+		}
+		if err := decode(&request); err != nil {
+			return nil, err
+		}
+		spec, err := h.SpecSetStatus(request.Path, request.Status)
+		if err != nil {
+			return nil, err
+		}
+		return object{"path": spec.Path, "status": spec.Status, "trust": spec.Trust, "demoted": spec.Demoted}, nil
 	case operation == "doc-delete" && post:
 		var request struct{ Path string }
 		if err := decode(&request); err != nil {

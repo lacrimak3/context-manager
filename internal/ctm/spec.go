@@ -83,10 +83,18 @@ type SpecDoneResult struct {
 	CleanedTasks []string   `json:"cleaned_tasks"`
 }
 
+func (in SpecInput) hasContent() bool {
+	return in.Title != nil || in.Description != nil || in.Intent != nil ||
+		in.Verification != nil || in.Requirements != nil || in.Decisions != nil ||
+		in.Questions != nil || in.Sources != nil || in.Body != nil
+}
+
 func (in SpecInput) empty() bool {
-	return in.Title == nil && in.Description == nil && in.Status == nil && in.Intent == nil &&
-		in.Verification == nil && in.Requirements == nil && in.Decisions == nil &&
-		in.Questions == nil && in.Sources == nil && in.Body == nil
+	return in.Status == nil && !in.hasContent()
+}
+
+func (in SpecInput) statusOnly() bool {
+	return in.Status != nil && !in.hasContent()
 }
 
 func (in SpecInput) validate() error {
@@ -396,7 +404,7 @@ func (h Home) findSpec(space, target string) (Spec, error) {
 			return spec, nil
 		}
 	}
-	return Spec{}, errf("스펙을 찾을 수 없습니다: %s", target)
+	return Spec{}, errf("%w: 스펙 %s", ErrNotFound, target)
 }
 
 func (h Home) SpecShow(space, target string) (Spec, *Doc, []Task, error) {
@@ -452,7 +460,9 @@ func applySpec(source string, in SpecInput, now time.Time) (string, error) {
 				removeMappingKey(mapping, "sources")
 			}
 		}
-		setMappingNode(mapping, "generated", actorTimeNode(ActorTime{By: by, At: now.UTC().Format(time.RFC3339)}))
+		if !in.statusOnly() {
+			setMappingNode(mapping, "generated", actorTimeNode(ActorTime{By: by, At: now.UTC().Format(time.RFC3339)}))
+		}
 		return nil
 	})
 	if err != nil {
@@ -543,21 +553,27 @@ func (h Home) SpecAdd(space, slug, title string, in SpecInput) (Spec, error) {
 	return specOf(doc), nil
 }
 
-func (h Home) SpecUpdate(space, target string, in SpecInput) (Spec, error) {
-	if in.empty() {
-		return Spec{}, errf("바꿀 항목을 하나 이상 지정하세요. 사용법은 ctm spec update -h에서 확인합니다")
-	}
-	if err := in.validate(); err != nil {
+func (h Home) specUpdateUnlocked(space, target string, in SpecInput, rejectDone bool) (Spec, error) {
+	if err := ValidateWorkspace(space); err != nil {
 		return Spec{}, err
 	}
-	unlock, err := h.Lock()
+	view, err := h.Load(Scope{Spaces: []string{space}})
 	if err != nil {
 		return Spec{}, err
 	}
-	defer unlock()
-	spec, err := h.findSpec(space, target)
-	if err != nil {
-		return Spec{}, err
+	var spec *Spec
+	for _, item := range specsIn(view, space, true) {
+		if item.ID == target || item.Path == target {
+			copyItem := item
+			spec = &copyItem
+			break
+		}
+	}
+	if spec == nil {
+		return Spec{}, errf("%w: 스펙 %s", ErrNotFound, target)
+	}
+	if rejectDone && spec.Status == "done" {
+		return Spec{}, errf("완료된 스펙의 상태는 변경할 수 없습니다: %s", spec.ID)
 	}
 	raw, err := os.ReadFile(h.path(spec.Path))
 	if err != nil {
@@ -572,18 +588,16 @@ func (h Home) SpecUpdate(space, target string, in SpecInput) (Spec, error) {
 	if len(dups) > 0 {
 		return Spec{}, errf("중복된 스펙 항목 ID가 있습니다: %s", strings.Join(dups, ", "))
 	}
-	itemSet := map[string]bool{}
-	for _, item := range updatedItems {
-		itemSet[item.ID] = true
-	}
-	view, err := h.Load(Scope{Spaces: []string{space}})
-	if err != nil {
-		return Spec{}, err
-	}
-	for _, task := range tasksIn(view, space, spec.ID, true) {
-		for _, cov := range task.Covers {
-			if !itemSet[cov] {
-				return Spec{}, errf("작업 %s이(가) 참조 중인 스펙 항목 ID를 제거할 수 없습니다: %s", task.ID, cov)
+	if in.hasContent() {
+		itemSet := map[string]bool{}
+		for _, item := range updatedItems {
+			itemSet[item.ID] = true
+		}
+		for _, task := range tasksIn(view, space, spec.ID, true) {
+			for _, cov := range task.Covers {
+				if !itemSet[cov] {
+					return Spec{}, errf("작업 %s이(가) 참조 중인 스펙 항목 ID를 제거할 수 없습니다: %s", task.ID, cov)
+				}
 			}
 		}
 	}
@@ -594,6 +608,42 @@ func (h Home) SpecUpdate(space, target string, in SpecInput) (Spec, error) {
 		return Spec{}, err
 	}
 	return specOf(doc), nil
+}
+
+func (h Home) SpecUpdate(space, target string, in SpecInput) (Spec, error) {
+	if in.empty() {
+		return Spec{}, errf("바꿀 항목을 하나 이상 지정하세요. 사용법은 ctm spec update -h에서 확인합니다")
+	}
+	if err := in.validate(); err != nil {
+		return Spec{}, err
+	}
+	unlock, err := h.Lock()
+	if err != nil {
+		return Spec{}, err
+	}
+	defer unlock()
+	return h.specUpdateUnlocked(space, target, in, false)
+}
+
+func (h Home) SpecSetStatus(target, status string) (Spec, error) {
+	rel, err := h.resolvePath(target, "")
+	if err != nil {
+		return Spec{}, err
+	}
+	docSpace, layer, _, ok := locate(rel)
+	if !ok || layer != LayerSpecs || !isCanonicalSpec(rel) {
+		return Spec{}, errf("스펙 문서만 상태를 변경할 수 있습니다: %s", rel)
+	}
+	status = strings.TrimSpace(status)
+	if status != "draft" && status != "active" && status != "deprecated" {
+		return Spec{}, errf("스펙 상태는 draft, active, deprecated 중 하나여야 합니다")
+	}
+	unlock, err := h.Lock()
+	if err != nil {
+		return Spec{}, err
+	}
+	defer unlock()
+	return h.specUpdateUnlocked(docSpace, specSlugOf(rel), SpecInput{Status: &status}, true)
 }
 
 func (h Home) SpecResolveQuestion(space, target, qid, answer, by string) (Spec, error) {
@@ -793,7 +843,7 @@ func (h Home) SpecRemove(space, target, reason string) (Spec, error) {
 		}
 	}
 	if spec == nil {
-		return Spec{}, errf("스펙을 찾을 수 없습니다: %s", target)
+		return Spec{}, errf("%w: 스펙 %s", ErrNotFound, target)
 	}
 	linked := tasksIn(view, space, spec.ID, true)
 	openTasks := []string{}

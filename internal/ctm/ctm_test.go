@@ -509,6 +509,12 @@ func TestSpecsCoverageAndLifecycle(t *testing.T) {
 	active := "active"
 	spec, err = h.SpecUpdate("demo", "raw-ingest", SpecInput{Status: &active})
 	check(t, err)
+	equal(t, spec.Status, "active")
+	equal(t, spec.Trust, TrustHumanReviewed)
+	equal(t, spec.Demoted, false)
+	updatedDesc := "원본 보관 및 정리 스펙 (수정)"
+	spec, err = h.SpecUpdate("demo", "raw-ingest", SpecInput{Description: &updatedDesc})
+	check(t, err)
 	equal(t, spec.Demoted, true)
 	_, err = h.VerifyDoc("raw-ingest", "demo", "human:reviewer", "", "재확인")
 	check(t, err)
@@ -793,13 +799,16 @@ func TestWeb(t *testing.T) {
 	}
 	status, overview := call("GET", "/api/overview", "", false)
 	equal(t, status, 200)
-	equal(t, overview["attention"].(float64), 0)
+	equal(t, overview["attention"].(float64), 1)
 
 	status, _ = call("POST", "/api/doc-verify", `{"path":"`+doc.Path+`"}`, false)
 	equal(t, status, 403)
 	status, verified := call("POST", "/api/doc-verify", `{"path":"`+doc.Path+`"}`, true)
 	equal(t, status, 200)
 	equal(t, verified["trust"].(string), TrustHumanReviewed)
+	status, overviewAfter := call("GET", "/api/overview", "", false)
+	equal(t, status, 200)
+	equal(t, overviewAfter["attention"].(float64), 0)
 
 	status, loaded := call("GET", "/api/doc?path="+doc.Path, "", false)
 	equal(t, status, 200)
@@ -837,4 +846,207 @@ func TestWeb(t *testing.T) {
 	}
 	status, _ = call("GET", "/", "", false)
 	equal(t, status, 200)
+}
+
+func TestStatusControlsAndAttentionAPI(t *testing.T) {
+	h := testHome(t)
+	doc, err := h.WriteConcept("demo", "guide.md", ConceptInput{
+		Type: "concept", Title: "운영 가이드", Description: "운영 규칙", Body: "초기 본문",
+	})
+	check(t, err)
+	repDoc, err := h.WriteConcept("demo", "guide-v2.md", ConceptInput{
+		Type: "concept", Title: "운영 가이드 v2", Description: "새 운영 규칙", Body: "새 본문", Verify: true, By: "human:reviewer",
+	})
+	check(t, err)
+	staleDoc, err := h.WriteConcept("demo", "stale.md", ConceptInput{
+		Type: "concept", Title: "만료 문서", Description: "만료됨", StaleAfter: "2020-01-01", Body: "옛날", Verify: true, By: "human:reviewer",
+	})
+	check(t, err)
+
+	spec, err := h.SpecAdd("demo", "alpha", "알파 스펙", SpecInput{})
+	check(t, err)
+	doneSpec, err := h.SpecAdd("demo", "finished", "완료 스펙", SpecInput{})
+	check(t, err)
+	doneStatus := "done"
+	_, err = h.SpecUpdate("demo", doneSpec.ID, SpecInput{Status: &doneStatus})
+	check(t, err)
+	depSpec, err := h.SpecAdd("demo", "old-spec", "폐기 스펙", SpecInput{})
+	check(t, err)
+	depStatus := "deprecated"
+	_, err = h.SpecUpdate("demo", depSpec.ID, SpecInput{Status: &depStatus})
+	check(t, err)
+	write(t, h, "specs/demo/old-spec/notes.md", "---\ntype: design\ntitle: 보조 설계\n---\n본문\n")
+	write(t, h, "specs/demo/legacy-gen/spec.md", "---\ntype: spec\ntitle: 생성시각 없는 스펙\nstatus: draft\ncreated: 2025-01-01\nverified:\n  - by: human:reviewer\n    at: \"2026-01-01T00:00:00Z\"\n---\n\n# 생성시각 없는 스펙\n")
+
+	specRef := spec.ID
+	t1, err := h.TaskAdd("demo", "선행 작업", TaskInput{Spec: &specRef})
+	check(t, err)
+	t2, err := h.TaskAdd("demo", "후속 작업", TaskInput{Spec: &specRef, DependsOn: &[]string{t1.ID}})
+	check(t, err)
+	t3, err := h.TaskAdd("demo", "차단된 선행의 후속", TaskInput{Spec: &specRef, DependsOn: &[]string{t2.ID}})
+	check(t, err)
+	_, err = h.TaskDone("demo", t1.ID, "완료", "")
+	check(t, err)
+	t4, err := h.TaskAdd("demo", "열린 선행 대기", TaskInput{Spec: &specRef, DependsOn: &[]string{t3.ID}})
+	check(t, err)
+
+	report, err := h.Attention(Scope{All: true})
+	check(t, err)
+	attnPaths := map[string]bool{}
+	for _, item := range report.Items {
+		attnPaths[item.Path] = true
+	}
+	equal(t, attnPaths[doc.Path], true)
+	equal(t, attnPaths[staleDoc.Path], true)
+	equal(t, attnPaths[spec.Path], true)
+	equal(t, attnPaths["specs/demo/old-spec/notes.md"], false)
+	equal(t, attnPaths["specs/demo/legacy-gen/spec.md"], false)
+	equal(t, attnPaths[repDoc.Path], false)
+	equal(t, attnPaths[doneSpec.Path], false)
+	equal(t, attnPaths[depSpec.Path], false)
+	equal(t, attnPaths[t2.Path], false)
+
+	_, err = h.UnverifyDoc(doc.Path, "", "")
+	fails(t, err, "확인 기록")
+	_, err = h.UnverifyDoc(t2.Path, "", "")
+	fails(t, err, "지식 또는 스펙")
+	_, err = h.UnverifyDoc("knowledge/workspaces/demo/missing.md", "", "")
+	fails(t, err, "찾을 수 없습니다")
+
+	_, err = h.VerifyDoc(doc.Path, "", "human:reviewer", "", "확인")
+	check(t, err)
+	unverified, err := h.UnverifyDoc(doc.Path, "", "재검토 필요")
+	check(t, err)
+	equal(t, unverified.Trust, TrustUnverified)
+	equal(t, unverified.Demoted, false)
+	equal(t, len(unverified.Verified), 0)
+	logDoc, err := h.Read("knowledge/log.md", "")
+	check(t, err)
+	if !strings.Contains(logDoc.Source, "Unverified `"+doc.Path+"`: 재검토 필요") {
+		t.Fatalf("expected unverify entry in log.md:\n%s", logDoc.Source)
+	}
+	hist, err := h.History("", doc.Path, 1)
+	check(t, err)
+	if len(hist) == 0 || !strings.Contains(hist[0].Subject, "지식 확인 해제") {
+		t.Fatalf("expected unverify commit in history: %+v", hist)
+	}
+
+	_, err = h.RestoreDoc(doc.Path, "", "")
+	fails(t, err, "폐기된")
+	_, err = h.RestoreDoc(spec.Path, "", "")
+	fails(t, err, "지식 문서만")
+	_, err = h.DeprecateDoc(doc.Path, "", repDoc.Path, "대체됨")
+	check(t, err)
+	attnAfterDep, err := h.Attention(Scope{All: true})
+	check(t, err)
+	for _, item := range attnAfterDep.Items {
+		if item.Path == doc.Path {
+			t.Fatal("deprecated knowledge doc must not be in attention")
+		}
+	}
+	restored, err := h.RestoreDoc(doc.Path, "", "다시 사용")
+	check(t, err)
+	equal(t, restored.Status, "active")
+	equal(t, restored.SupersededBy, "")
+	wsIdx, err := h.Read("knowledge/workspaces/demo/index.md", "")
+	check(t, err)
+	if strings.Contains(wsIdx.Source, "## Deprecated") || !strings.Contains(wsIdx.Source, "guide.md") {
+		t.Fatalf("restored doc should move back to Concepts in index.md:\n%s", wsIdx.Source)
+	}
+	logDoc, err = h.Read("knowledge/log.md", "")
+	check(t, err)
+	if !strings.Contains(logDoc.Source, "Restored `"+doc.Path+"`: 다시 사용") {
+		t.Fatalf("expected restore entry in log.md:\n%s", logDoc.Source)
+	}
+
+	verifiedSpec, err := h.VerifyDoc(spec.Path, "", "human:reviewer", "", "승인")
+	check(t, err)
+	origGenAt := verifiedSpec.Generated.At
+	time.Sleep(1100 * time.Millisecond)
+
+	server := httptest.NewServer(&Web{Home: h})
+	defer server.Close()
+	call := func(method, reqPath, body string, header bool) (int, map[string]any) {
+		request, _ := http.NewRequest(method, server.URL+reqPath, strings.NewReader(body))
+		if header {
+			request.Header.Set("X-CTM", "1")
+		}
+		response, err := http.DefaultClient.Do(request)
+		check(t, err)
+		defer response.Body.Close()
+		value := map[string]any{}
+		_ = json.NewDecoder(response.Body).Decode(&value)
+		return response.StatusCode, value
+	}
+
+	for _, nextStatus := range []string{"active", "deprecated", "draft"} {
+		status, res := call("POST", "/api/spec-status", fmt.Sprintf(`{"path":%q,"status":%q}`, spec.Path, nextStatus), true)
+		equal(t, status, 200)
+		equal(t, res["status"].(string), nextStatus)
+		equal(t, res["trust"].(string), TrustHumanReviewed)
+		equal(t, res["demoted"].(bool), false)
+	}
+	specAfter, err := h.Read(spec.Path, "")
+	check(t, err)
+	equal(t, specAfter.Generated.At, origGenAt)
+
+	status, _ := call("POST", "/api/spec-status", fmt.Sprintf(`{"path":%q,"status":"done"}`, spec.Path), true)
+	equal(t, status, 400)
+	status, _ = call("POST", "/api/spec-status", fmt.Sprintf(`{"path":%q,"status":"active"}`, doneSpec.Path), true)
+	equal(t, status, 400)
+	status, legacyRes := call("POST", "/api/spec-status", `{"path":"specs/demo/legacy-gen/spec.md","status":"active"}`, true)
+	equal(t, status, 200)
+	equal(t, legacyRes["trust"].(string), TrustHumanReviewed)
+	equal(t, legacyRes["demoted"].(bool), false)
+	status, _ = call("POST", "/api/spec-status", fmt.Sprintf(`{"path":%q,"status":"invalid"}`, spec.Path), true)
+	equal(t, status, 400)
+	status, _ = call("POST", "/api/spec-status", fmt.Sprintf(`{"path":%q,"status":"active"}`, doc.Path), true)
+	equal(t, status, 400)
+	status, _ = call("POST", "/api/spec-status", `{"path":"specs/demo/missing-spec/spec.md","status":"active"}`, true)
+	equal(t, status, 404)
+
+	status, t4Doc := call("GET", "/api/doc?path="+t4.Path, "", false)
+	equal(t, status, 200)
+	depTasks := t4Doc["dep_tasks"].([]any)
+	equal(t, len(depTasks), 1)
+	equal(t, depTasks[0].(map[string]any)["status"].(string), "blocked")
+
+	status, unvSpec := call("POST", "/api/doc-unverify", fmt.Sprintf(`{"path":%q}`, spec.Path), true)
+	equal(t, status, 200)
+	equal(t, unvSpec["trust"].(string), TrustUnverified)
+	status, _ = call("POST", "/api/doc-unverify", fmt.Sprintf(`{"path":%q}`, spec.Path), true)
+	equal(t, status, 400)
+
+	status, _ = call("POST", "/api/doc-deprecate", fmt.Sprintf(`{"path":%q}`, doc.Path), true)
+	equal(t, status, 200)
+	statsAfterDep, err := h.Stats()
+	check(t, err)
+	equal(t, statsAfterDep["demo"].Concepts, 2)
+	status, restRes := call("POST", "/api/doc-restore", fmt.Sprintf(`{"path":%q}`, doc.Path), true)
+	equal(t, status, 200)
+	equal(t, restRes["status"].(string), "active")
+	status, _ = call("POST", "/api/doc-restore", fmt.Sprintf(`{"path":%q}`, doc.Path), true)
+	equal(t, status, 400)
+
+	status, space := call("GET", "/api/space?id=demo", "", false)
+	equal(t, status, 200)
+	specsRaw := space["specs"].([]any)
+	equal(t, len(specsRaw), 4)
+	specStatusesSeen := map[string]bool{}
+	for _, raw := range specsRaw {
+		specStatusesSeen[raw.(map[string]any)["status"].(string)] = true
+	}
+	equal(t, specStatusesSeen["draft"], true)
+	equal(t, specStatusesSeen["active"], true)
+	equal(t, specStatusesSeen["done"], true)
+	equal(t, specStatusesSeen["deprecated"], true)
+
+	tasksRaw := space["tasks"].([]any)
+	equal(t, len(tasksRaw), 4)
+	taskStatusesSeen := map[string]bool{}
+	for _, raw := range tasksRaw {
+		taskStatusesSeen[raw.(map[string]any)["status"].(string)] = true
+	}
+	equal(t, taskStatusesSeen["done"], true)
+	equal(t, taskStatusesSeen["todo"], true)
 }
