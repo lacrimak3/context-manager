@@ -388,14 +388,31 @@ func TestTasks(t *testing.T) {
 	conditions := []string{"테스트 통과", "문서 갱신"}
 	task, err := h.TaskAdd("demo", "검색 정렬 수정", TaskInput{Goal: &goal, Next: &next, DoneWhen: &conditions})
 	check(t, err)
+	equal(t, task.ID, "검색-정렬-수정")
+	equal(t, task.Path, "tasks/demo/검색-정렬-수정.md")
 	equal(t, task.Status, "todo")
 	equal(t, task.Frontier, true)
 	equal(t, task.CheckTotal, 2)
 	equal(t, task.CheckDone, 0)
 	equal(t, task.Next, next)
-	if !strings.HasPrefix(task.Path, "tasks/demo/") {
-		t.Fatalf("tasks live separately from knowledge: %s", task.Path)
-	}
+
+	dupTitleTask, err := h.TaskAdd("demo", "검색 정렬 수정", TaskInput{})
+	check(t, err)
+	equal(t, dupTitleTask.ID, "검색-정렬-수정-2")
+	_, err = h.TaskDone("demo", dupTitleTask.ID, "", "")
+	check(t, err)
+
+	explicitID := "custom-slug"
+	explicitTask, err := h.TaskAdd("demo", "명시 슬러그 작업", TaskInput{ID: &explicitID})
+	check(t, err)
+	equal(t, explicitTask.ID, "custom-slug")
+	_, err = h.TaskAdd("demo", "중복 슬러그", TaskInput{ID: &explicitID})
+	fails(t, err, "이미 존재")
+	badID := "bad/id"
+	_, err = h.TaskAdd("demo", "잘못된 슬러그", TaskInput{ID: &badID})
+	fails(t, err, "작업 ID")
+	_, err = h.TaskDone("demo", explicitTask.ID, "", "")
+	check(t, err)
 	_, rawDoc, err := h.TaskShow("demo", task.ID)
 	check(t, err)
 	equal(t, rawDoc.Type, "task")

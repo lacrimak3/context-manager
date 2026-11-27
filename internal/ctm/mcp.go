@@ -236,6 +236,7 @@ func mcpTools() []mcpTool {
 			InputSchema: schema(map[string]any{
 				"scope":       prop("string", "Workspace name"),
 				"title":       prop("string", "Task title"),
+				"id":          prop("string", "Optional readable slug ID (auto-generated from title if omitted)"),
 				"description": prop("string", "Short summary"),
 				"spec":        prop("string", "Optional spec ID"),
 				"covers":      strArr("Spec item IDs covered by this task (e.g. R1, R3)"),
@@ -702,6 +703,7 @@ func callMCPTool(h Home, name string, args map[string]any) (any, error) {
 			by = "agent:mcp"
 		}
 		in := TaskInput{
+			ID:          argStringPtr(args, "id"),
 			Description: argStringPtr(args, "description"),
 			Spec:        argStringPtr(args, "spec"),
 			By:          &by,

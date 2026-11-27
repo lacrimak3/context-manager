@@ -283,7 +283,7 @@ func (a *app) taskCommand() *cobra.Command {
 		flags.String("description", "", "한 줄 요약")
 		flags.String("spec", "", "연결할 스펙 ID")
 		flags.StringSlice("covers", nil, "다루는 스펙 항목 ID (예: R1,R3)")
-		flags.StringSlice("depends-on", nil, "선행 작업 ID (예: t1a8c0)")
+		flags.StringSlice("depends-on", nil, "선행 작업 ID (예: raw-storage-cli)")
 		flags.String("goal", "", "목표와 범위 밖")
 		flags.StringArray("done-when", nil, "완료 조건 체크리스트 (여러 번 지정)")
 		flags.String("current", "", "지금 사실인 상황")
@@ -294,6 +294,8 @@ func (a *app) taskCommand() *cobra.Command {
 		flags.String("by", "", "작성자 식별자 (기본: agent:ctm)")
 		if update {
 			flags.String("title", "", "작업 제목")
+		} else {
+			flags.String("id", "", "작업 슬러그 ID (생략 시 제목에서 자동 생성)")
 		}
 		return func() ctm.TaskInput {
 			in := ctm.TaskInput{}
@@ -309,6 +311,8 @@ func (a *app) taskCommand() *cobra.Command {
 			in.Owner, in.Priority, in.Status = text("owner"), text("priority"), text("status")
 			if update {
 				in.Title = text("title")
+			} else {
+				in.ID = text("id")
 			}
 			if flags.Changed("covers") {
 				items, _ := flags.GetStringSlice("covers")
@@ -326,7 +330,7 @@ func (a *app) taskCommand() *cobra.Command {
 		}
 	}
 	add := &cobra.Command{Use: "add TITLE", Short: "작업 만들기", Args: cobra.ExactArgs(1),
-		Example: `  ctm task add --scope my-workspace "검색 결과 정렬 수정" --spec search-fix --covers R1 --goal "동점일 때 순서가 일정하다. 범위 밖: UI 변경" --done-when "동점 순서 테스트 통과" --next "internal/ctm/search.go 정렬 조건 확인"`}
+		Example: `  ctm task add --scope my-workspace "검색 결과 정렬 수정" --id search-sort-tie --spec search-fix --covers R1 --goal "동점일 때 순서가 일정하다. 범위 밖: UI 변경" --done-when "동점 순서 테스트 통과" --next "internal/ctm/search.go 정렬 조건 확인"`}
 	addInput := fields(add, false)
 	add.RunE = func(cmd *cobra.Command, args []string) error {
 		id, err := workspace(cmd)
@@ -346,7 +350,7 @@ func (a *app) taskCommand() *cobra.Command {
 	}
 	update := &cobra.Command{Use: "update ID", Short: "작업의 상태와 내용 바꾸기", Args: cobra.ExactArgs(1),
 		Long:    "지정한 항목만 바뀌고 나머지는 유지됩니다. 본문 항목은 그 절 전체를 대체합니다. 완료 조건 체크는 check/uncheck를 사용합니다.",
-		Example: `  ctm task update --scope my-workspace t3f9a2 --status doing --current "정렬 조건 반영, 경계 조건 미확인" --next "internal/ctm/ctm_test.go 동점 테스트 추가"`}
+		Example: `  ctm task update --scope my-workspace search-sort-tie --status doing --current "정렬 조건 반영, 경계 조건 미확인" --next "internal/ctm/ctm_test.go 동점 테스트 추가"`}
 	updateInput := fields(update, true)
 	update.RunE = func(cmd *cobra.Command, args []string) error {
 		id, err := workspace(cmd)
@@ -366,7 +370,7 @@ func (a *app) taskCommand() *cobra.Command {
 	}
 	checkCmd := func(use, short string, checked bool) *cobra.Command {
 		cmd := &cobra.Command{Use: use + " ID INDEX...", Short: short, Args: cobra.MinimumNArgs(2),
-			Example: fmt.Sprintf("  ctm task %s --scope my-workspace t3f9a2 1 2", use)}
+			Example: fmt.Sprintf("  ctm task %s --scope my-workspace search-sort-tie 1 2", use)}
 		by := cmd.Flags().String("by", "", "작성자 식별자 (기본: agent:ctm)")
 		cmd.RunE = func(cmd *cobra.Command, args []string) error {
 			id, err := workspace(cmd)

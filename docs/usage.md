@@ -72,17 +72,17 @@ ctm spec done --scope my-workspace raw-ingest
 ## 작업 (실행 단위 및 세션 핸드오프)
 
 ```sh
-ctm task add --scope my-workspace "원본 보관 CLI 동작" --spec raw-ingest --covers R1 \
+ctm task add --scope my-workspace "원본 보관 CLI 동작" --id raw-storage-cli --spec raw-ingest --covers R1 \
   --goal "CLI로 원본 보관·조회·삭제. 범위 밖: 웹 UI" \
   --done-when "ctm raw add|ls|read|rm 동작 테스트 통과" \
   --next "internal/ctm/raw.go 구현 시작"
 ctm task next --scope my-workspace
-ctm task update --scope my-workspace <ID> --status doing --owner claude --current "..." --next "..."
-ctm task check --scope my-workspace <ID> 1
-ctm task done --scope my-workspace <ID>
+ctm task update --scope my-workspace raw-storage-cli --status doing --owner claude --current "..." --next "..."
+ctm task check --scope my-workspace raw-storage-cli 1
+ctm task done --scope my-workspace raw-storage-cli
 ```
 
-- 작업 문서는 OKF v0.3 형식(`type: task`)과 `x-id`, `x-spec`, `x-covers`, `x-depends-on`, `x-priority`, `x-owner` 확장 필드를 사용합니다.
+- 작업 문서는 OKF v0.3 형식(`type: task`)과 `x-id`, `x-spec`, `x-covers`, `x-depends-on`, `x-priority`, `x-owner` 확장 필드를 사용합니다. `--id`를 생략하면 제목에서 읽기 쉬운 슬러그 ID가 자동 생성됩니다.
 - `ctm task next`는 내 진행 중 작업이 없으면 `x-depends-on`이 모두 완료되고 미선점인(프론티어) 작업 중 우선순위가 가장 높은 작업을 선택합니다.
 - 완료 조건 체크리스트에 미체크 항목이 있으면 `task done`이 차단됩니다. 참조 없는 단독 완료 작업은 즉시 정리되고, 스펙 소속이나 선행 참조 중인 완료 작업은 참조가 끝나면 자동 정리됩니다.
 

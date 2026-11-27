@@ -3,6 +3,7 @@ package ctm
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"regexp"
 	"sort"
@@ -35,6 +36,47 @@ func randomHex(bytes int) string {
 	return hex.EncodeToString(raw)
 }
 
+func ValidateTaskID(name string) error {
+	valid := name != "" && name != "." && name != ".." && utf8.RuneCountInString(name) <= 80
+	for _, r := range name {
+		valid = valid && (unicode.IsLetter(r) || unicode.IsNumber(r) || r == '-' || r == '_')
+	}
+	if !valid {
+		return errf("작업 ID에는 문자, 숫자, '-'와 '_'만 80자 이내로 사용하세요: %s", name)
+	}
+	return nil
+}
+
+func slugifyTaskID(title string) string {
+	var b strings.Builder
+	prevDash := false
+	for _, r := range strings.TrimSpace(title) {
+		switch {
+		case unicode.IsLetter(r) || unicode.IsNumber(r):
+			b.WriteRune(unicode.ToLower(r))
+			prevDash = false
+		case r == '-' || r == '_' || unicode.IsSpace(r) || unicode.IsPunct(r) || unicode.IsSymbol(r):
+			if b.Len() > 0 && !prevDash {
+				b.WriteByte('-')
+				prevDash = true
+			}
+		}
+	}
+	slug := strings.Trim(b.String(), "-")
+	runes := []rune(slug)
+	if len(runes) > 48 {
+		cut := string(runes[:48])
+		if idx := strings.LastIndex(cut, "-"); idx >= 24 {
+			cut = cut[:idx]
+		}
+		slug = strings.Trim(cut, "-")
+	}
+	if slug == "" || slug == "." || slug == ".." {
+		return "task-" + randomHex(3)
+	}
+	return slug
+}
+
 type CheckItem struct {
 	Index   int    `json:"index"`
 	Checked bool   `json:"checked"`
@@ -65,6 +107,7 @@ type Task struct {
 }
 
 type TaskInput struct {
+	ID          *string
 	Title       *string
 	Description *string
 	Status      *string
@@ -659,7 +702,25 @@ func (h Home) TaskAdd(space, title string, in TaskInput) (Task, error) {
 		return Task{}, err
 	}
 	defer unlock()
-	id := "t" + randomHex(3)
+	id := ""
+	if in.ID != nil && strings.TrimSpace(*in.ID) != "" {
+		id = strings.TrimSpace(*in.ID)
+		if err := ValidateTaskID(id); err != nil {
+			return Task{}, err
+		}
+		if _, err := os.Stat(h.path(taskSpaceRoot(space) + "/" + id + ".md")); err == nil {
+			return Task{}, errf("이미 존재하는 작업 ID입니다: %s", id)
+		}
+	} else {
+		base := slugifyTaskID(title)
+		id = base
+		for n := 2; ; n++ {
+			if _, err := os.Stat(h.path(taskSpaceRoot(space) + "/" + id + ".md")); os.IsNotExist(err) {
+				break
+			}
+			id = fmt.Sprintf("%s-%d", base, n)
+		}
+	}
 	specID := ""
 	if in.Spec != nil {
 		specID = *in.Spec
