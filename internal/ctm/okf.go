@@ -907,6 +907,22 @@ type NeighborsResult struct {
 	Backlinks []Neighbor `json:"backlinks"`
 }
 
+func neighborsIn(view *View, doc *Doc) (outgoing, backlinks []Neighbor) {
+	outgoing = []Neighbor{}
+	backlinks = []Neighbor{}
+	for _, link := range doc.Links {
+		if targetDoc := view.find(link); targetDoc != nil {
+			outgoing = append(outgoing, Neighbor{targetDoc.Path, targetDoc.Title, targetDoc.Type, targetDoc.Trust, targetDoc.Description})
+		} else {
+			outgoing = append(outgoing, Neighbor{Path: link, Title: path.Base(link)})
+		}
+	}
+	for _, back := range view.Backlinks(doc.Path) {
+		backlinks = append(backlinks, Neighbor{back.Path, back.Title, back.Type, back.Trust, back.Description})
+	}
+	return outgoing, backlinks
+}
+
 func (h Home) Neighbors(target, space string) (*NeighborsResult, error) {
 	doc, err := h.Read(target, space)
 	if err != nil {
@@ -916,18 +932,8 @@ func (h Home) Neighbors(target, space string) (*NeighborsResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	res := &NeighborsResult{Path: doc.Path, Outgoing: []Neighbor{}, Backlinks: []Neighbor{}}
-	for _, link := range doc.Links {
-		if targetDoc := view.find(link); targetDoc != nil {
-			res.Outgoing = append(res.Outgoing, Neighbor{targetDoc.Path, targetDoc.Title, targetDoc.Type, targetDoc.Trust, targetDoc.Description})
-		} else {
-			res.Outgoing = append(res.Outgoing, Neighbor{Path: link, Title: path.Base(link)})
-		}
-	}
-	for _, back := range view.Backlinks(doc.Path) {
-		res.Backlinks = append(res.Backlinks, Neighbor{back.Path, back.Title, back.Type, back.Trust, back.Description})
-	}
-	return res, nil
+	outgoing, backlinks := neighborsIn(view, doc)
+	return &NeighborsResult{Path: doc.Path, Outgoing: outgoing, Backlinks: backlinks}, nil
 }
 
 type ConceptLine struct {

@@ -783,27 +783,28 @@ func (h Home) ReadDetail(target, space string) (*DocDetail, error) {
 		}
 	}
 	if doc.Layer == LayerKnowledge || doc.Layer == LayerSpecs {
+		var allView *View
 		if view, err := h.Load(Scope{All: true}); err == nil {
-			for _, link := range doc.Links {
-				if targetDoc := view.find(link); targetDoc != nil {
-					detail.Outgoing = append(detail.Outgoing, Neighbor{targetDoc.Path, targetDoc.Title, targetDoc.Type, targetDoc.Trust, targetDoc.Description})
-				} else {
-					detail.Outgoing = append(detail.Outgoing, Neighbor{Path: link, Title: path.Base(link)})
+			allView = view
+			detail.Outgoing, detail.Backlinks = neighborsIn(view, doc)
+		}
+		if doc.Layer == LayerSpecs && isCanonicalSpec(doc.Path) {
+			specView := allView
+			if specView == nil {
+				if v, err := h.Load(Scope{Spaces: []string{doc.Space}}); err == nil {
+					specView = v
 				}
 			}
-			for _, back := range view.Backlinks(doc.Path) {
-				detail.Backlinks = append(detail.Backlinks, Neighbor{back.Path, back.Title, back.Type, back.Trust, back.Description})
-			}
-			if doc.Layer == LayerSpecs && isCanonicalSpec(doc.Path) {
+			if specView != nil {
 				slug := specSlugOf(doc.Path)
-				for _, spec := range specsIn(view, doc.Space, true) {
+				for _, spec := range specsIn(specView, doc.Space, true) {
 					if spec.ID == slug {
 						copySpec := spec
 						detail.Spec = &copySpec
 						break
 					}
 				}
-				detail.SpecTasks = tasksIn(view, doc.Space, slug, true)
+				detail.SpecTasks = tasksIn(specView, doc.Space, slug, true)
 			}
 		}
 	}

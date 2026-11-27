@@ -72,7 +72,7 @@ func mcpTools() []mcpTool {
 		},
 		{
 			Name:        "read",
-			Description: "Read a knowledge document, index.md, or log.md along with verification state, sources, outgoing links, and backlinks.",
+			Description: "Read a knowledge, spec, task, index.md, or log.md document along with verification state, sources, outgoing links, and backlinks.",
 			InputSchema: schema(map[string]any{
 				"path":  prop("string", "Path inside home or relative to workspace"),
 				"scope": prop("string", "Optional workspace name to resolve relative paths"),
@@ -391,18 +391,17 @@ func handleMCPRequest(h Home, req rpcRequest) rpcResponse {
 		})
 	case "resources/list":
 		resources := []map[string]any{}
-		if items, err := h.Resources(); err == nil {
-			for _, item := range items {
-				entry := map[string]any{
-					"uri":      "ctm:///" + item.Path,
-					"name":     item.Name,
-					"mimeType": "text/markdown",
-				}
-				if item.Description != "" {
-					entry["description"] = item.Description
-				}
-				resources = append(resources, entry)
+		items, _ := h.Resources()
+		for _, item := range items {
+			entry := map[string]any{
+				"uri":      "ctm:///" + item.Path,
+				"name":     item.Name,
+				"mimeType": "text/markdown",
 			}
+			if item.Description != "" {
+				entry["description"] = item.Description
+			}
+			resources = append(resources, entry)
 		}
 		return ok(map[string]any{"resources": resources})
 	case "resources/read":

@@ -1131,6 +1131,21 @@ func TestCoreAdapterQueryAPIs(t *testing.T) {
 	equal(t, len(sv.Specs), 1)
 	equal(t, len(sv.Tasks), 3)
 
+	sharedView, err := h.SpaceView("")
+	check(t, err)
+	equal(t, sharedView.ID, "shared")
+	equal(t, len(sharedView.Concepts), 1)
+	equal(t, len(sharedView.Specs), 0)
+	equal(t, len(sharedView.Tasks), 0)
+	_, err = h.SpaceView("bad space")
+	fails(t, err, "워크스페이스 이름")
+
+	indexDetail, err := h.ReadDetail("knowledge/index.md", "")
+	check(t, err)
+	equal(t, indexDetail.Doc.Layer, "okf")
+	equal(t, len(indexDetail.Outgoing), 0)
+	equal(t, len(indexDetail.Backlinks), 0)
+
 	detailB, err := h.ReadDetail(docB.Path, "")
 	check(t, err)
 	equal(t, detailB.Space, "demo")
@@ -1153,6 +1168,13 @@ func TestCoreAdapterQueryAPIs(t *testing.T) {
 	equal(t, detailT3.DepTasks[0].ID, t2.ID)
 	equal(t, detailT3.DepTasks[0].Status, "blocked")
 
+	write(t, h, "tasks/demo/missing-dep.md", "---\ntype: task\ntitle: 누락 선행\nstatus: todo\nx-id: missing-dep\nx-priority: normal\nx-depends-on:\n  - ghost-dep\n---\n\n# 누락 선행\n")
+	detailMissingDep, err := h.ReadDetail("tasks/demo/missing-dep.md", "")
+	check(t, err)
+	equal(t, len(detailMissingDep.DepTasks), 1)
+	equal(t, detailMissingDep.DepTasks[0].ID, "ghost-dep")
+	equal(t, detailMissingDep.DepTasks[0].Status, "missing")
+
 	resList, err := h.Resources()
 	check(t, err)
 	resPaths := map[string]bool{}
@@ -1165,6 +1187,7 @@ func TestCoreAdapterQueryAPIs(t *testing.T) {
 	equal(t, resPaths[spec.Path], true)
 	equal(t, resPaths[t1.Path], false)
 
+	write(t, h, "knowledge/workspaces/demo/demoted.md", "---\ntype: decision\ntitle: 강등 문서\nstatus: active\ngenerated:\n  by: agent:ctm\n  at: \"2026-02-01T00:00:00Z\"\nverified:\n  - by: human:reviewer\n    at: \"2026-01-01T00:00:00Z\"\n---\n\n본문\n")
 	verifiedDocs, err := h.ListKnowledge(ListOptions{Scope: Scope{All: true}, Trust: "verified"})
 	check(t, err)
 	equal(t, len(verifiedDocs), 2)
@@ -1175,10 +1198,23 @@ func TestCoreAdapterQueryAPIs(t *testing.T) {
 	check(t, err)
 	equal(t, len(staleDocs), 1)
 	equal(t, staleDocs[0].Path, docB.Path)
+	typeDocs, err := h.ListKnowledge(ListOptions{Scope: Scope{All: true}, Types: []string{"DECISION"}})
+	check(t, err)
+	equal(t, len(typeDocs), 1)
+	equal(t, typeDocs[0].Path, "knowledge/workspaces/demo/demoted.md")
+	statusDocs, err := h.ListKnowledge(ListOptions{Scope: Scope{All: true}, Status: "deprecated"})
+	check(t, err)
+	equal(t, len(statusDocs), 1)
+	equal(t, statusDocs[0].Path, docB.Path)
+	demotedDocs, err := h.ListKnowledge(ListOptions{Scope: Scope{All: true}, Trust: "demoted"})
+	check(t, err)
+	equal(t, len(demotedDocs), 1)
+	equal(t, demotedDocs[0].Path, "knowledge/workspaces/demo/demoted.md")
 
 	origin := gitRepo(t, map[string]string{
 		"skills/tdd/SKILL.md":  skillFile("tdd", "테스트 우선"),
 		"skills/tdd/notes.txt": "plain text",
+		"skills/tdd/bin.md":    "bad\x00md",
 	})
 	_, err = h.SkillAdd(origin, "pack")
 	check(t, err)
@@ -1193,6 +1229,10 @@ func TestCoreAdapterQueryAPIs(t *testing.T) {
 	txtFile, err := h.ReadSkillFile("skills/vendor/pack/skills/tdd/notes.txt")
 	check(t, err)
 	equal(t, txtFile.Markdown, false)
+	binMdFile, err := h.ReadSkillFile("skills/vendor/pack/skills/tdd/bin.md")
+	check(t, err)
+	equal(t, binMdFile.Binary, true)
+	equal(t, binMdFile.Markdown, false)
 
 	server := httptest.NewServer(&Web{Home: h})
 	defer server.Close()
