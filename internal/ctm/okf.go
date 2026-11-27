@@ -1,6 +1,7 @@
 package ctm
 
 import (
+	"fmt"
 	"os"
 	"path"
 	"path/filepath"
@@ -872,4 +873,117 @@ func (h Home) Start(space string) (*Summary, error) {
 		}
 	}
 	return summary, nil
+}
+
+func TrustBadge(trust string, demoted, stale bool) string {
+	parts := []string{}
+	if trust != "" {
+		parts = append(parts, trust)
+	}
+	if demoted {
+		parts = append(parts, "demoted")
+	}
+	if stale {
+		parts = append(parts, "stale")
+	}
+	return strings.Join(parts, "·")
+}
+
+func FormatSpecLine(spec Spec) string {
+	parts := []string{spec.Status, TrustBadge(spec.Trust, spec.Demoted, spec.Stale)}
+	if spec.TasksTotal > 0 {
+		parts = append(parts, fmt.Sprintf("작업 %d/%d", spec.TasksDone, spec.TasksTotal))
+	}
+	if len(spec.OpenQuestions) > 0 {
+		parts = append(parts, fmt.Sprintf("미정 %d", len(spec.OpenQuestions)))
+	}
+	line := fmt.Sprintf("- %s [%s] %s", spec.ID, strings.Join(parts, " · "), spec.Title)
+	if spec.Description != "" {
+		line += " — " + spec.Description
+	}
+	if spec.Problem != "" {
+		line += fmt.Sprintf("\n  문제: %s (%s)", spec.Problem, spec.Path)
+	}
+	return line
+}
+
+func FormatTaskLine(task Task) string {
+	state := task.Status
+	if task.Frontier {
+		state = "ready"
+	} else if task.Blocked && task.Status == "todo" {
+		state = "blocked:" + strings.Join(task.OpenDeps, ",")
+	}
+	meta := []string{state + "·" + task.Priority}
+	if task.CheckTotal > 0 {
+		meta = append(meta, fmt.Sprintf("%d/%d", task.CheckDone, task.CheckTotal))
+	}
+	if task.Spec != "" {
+		tag := "spec:" + task.Spec
+		if len(task.Covers) > 0 {
+			tag += "(" + strings.Join(task.Covers, ",") + ")"
+		}
+		meta = append(meta, tag)
+	}
+	owner := ""
+	if task.Owner != "" {
+		owner = " @" + task.Owner
+	}
+	line := fmt.Sprintf("- %s [%s]%s %s", task.ID, strings.Join(meta, " · "), owner, task.Title)
+	if task.Next != "" {
+		line += "\n  다음: " + task.Next
+	}
+	if task.Problem != "" {
+		line += fmt.Sprintf("\n  문제: %s (%s)", task.Problem, task.Path)
+	}
+	return line
+}
+
+func FormatStart(s *Summary, guide string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "워크스페이스: %s\n", s.Workspace)
+	if len(s.Specs) > 0 {
+		b.WriteString("\n스펙\n")
+		for _, spec := range s.Specs {
+			b.WriteString(FormatSpecLine(spec) + "\n")
+		}
+	}
+	b.WriteString("\n작업\n")
+	for _, task := range s.Tasks {
+		b.WriteString(FormatTaskLine(task) + "\n")
+	}
+	if len(s.Tasks) == 0 {
+		b.WriteString("- 없음\n")
+	}
+	index := func(title string, items []ConceptLine, more int) {
+		if len(items) == 0 {
+			return
+		}
+		fmt.Fprintf(&b, "\n%s\n", title)
+		for _, item := range items {
+			fmt.Fprintf(&b, "- %s [%s · %s] — %s\n", item.Path, item.Type, TrustBadge(item.Trust, item.Demoted, item.Stale), item.Description)
+		}
+		if more > 0 {
+			fmt.Fprintf(&b, "- 외 %d개는 ctm search 또는 %s로 찾습니다\n", more, s.IndexPath)
+		}
+	}
+	index("지식. 필요한 것만 ctm read로 읽습니다.", s.Concepts, s.More)
+	index("공용 지식", s.Shared, s.SharedMore)
+	if len(s.Concepts) == 0 && len(s.Shared) == 0 {
+		b.WriteString("\n지식 없음\n")
+	}
+	alerts := []string{}
+	if s.Demoted > 0 {
+		alerts = append(alerts, fmt.Sprintf("재확인 필요 %d", s.Demoted))
+	}
+	if s.Stale > 0 {
+		alerts = append(alerts, fmt.Sprintf("만료됨 %d", s.Stale))
+	}
+	if len(alerts) > 0 {
+		fmt.Fprintf(&b, "\n점검 필요: %s (ctm validate --drift --scope %s)\n", strings.Join(alerts, " · "), s.Workspace)
+	}
+	if trimmed := strings.TrimSpace(guide); trimmed != "" {
+		b.WriteString("\n" + trimmed + "\n")
+	}
+	return b.String()
 }

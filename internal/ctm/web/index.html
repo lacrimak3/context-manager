@@ -41,7 +41,10 @@
     <section id="space-view" class="view" aria-label="워크스페이스" hidden>
       <div class="view-shell">
         <div class="location-bar"><button id="space-back" class="icon-button" type="button" aria-label="지식 목록" title="지식 목록"><span data-icon="arrow-left"></span></button></div>
-        <div class="collection-head"><div class="collection-heading"><h1 id="space-title"></h1></div></div>
+        <div class="collection-head">
+          <div class="collection-heading"><h1 id="space-title"></h1></div>
+          <div class="collection-actions"><button id="space-start-open" class="quiet-button" type="button" hidden>에이전트 시작 화면</button></div>
+        </div>
         <div class="reader-subbar">
           <div id="space-tabs" class="tabs" role="tablist" aria-label="종류">
             <button id="tab-concepts" role="tab" aria-controls="space-list" type="button" data-tab="concepts">지식</button>
@@ -168,7 +171,13 @@
     <section id="help-view" class="view" aria-label="도움말" hidden>
       <div class="view-shell system-shell">
         <div class="system-header"><button id="help-back" class="icon-button" type="button" aria-label="도움말 닫기"><span data-icon="arrow-left"></span></button><h1 id="help-title">도움말</h1></div>
-        <nav id="help-list" class="system-list" aria-label="명령어"></nav>
+        <div id="help-scope-bar" class="help-scope-bar" hidden>
+          <label for="help-scope">워크스페이스</label>
+          <select id="help-scope"></select>
+        </div>
+        <p id="help-command" class="path-line"></p>
+        <p id="help-error" class="inline-error" role="alert"></p>
+        <nav id="help-list" class="system-list" aria-label="안내"></nav>
         <article id="help-content" class="file-content guide-content" hidden><pre id="help-text"></pre></article>
       </div>
     </section>

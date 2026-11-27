@@ -169,6 +169,7 @@ async function openSpace(p, current) {
   };
   $("space-title").textContent = spaceLabel(p.id);
   const isShared = p.id === "shared";
+  $("space-start-open").hidden = isShared;
   $("tab-specs").hidden = isShared;
   $("tab-tasks").hidden = isShared;
   if (isShared && tab !== "concepts") tab = "concepts";
@@ -746,19 +747,47 @@ async function openSkillFile(p, current) {
 
 async function openHelp(p, current) {
   show("help-view");
-  const result = await api("help");
-  if (current !== epoch) return;
-  const page = p.command === "setup" ? {command: "설정 안내", content: result.setup} : result.pages.find(item => item.command === p.command);
-  $("help-list").hidden = !!page; $("help-content").hidden = !page;
-  $("help-title").textContent = page ? page.command : "도움말";
-  if (page) { $("help-text").textContent = page.content; return; }
-  const item = (label, command) => {
-    const node = el("button", "system-row"); node.type = "button";
-    node.append(icon("book"), el("span", "", label), icon("chevron-right"));
-    node.addEventListener("click", () => go({view: "help", command}).catch(report));
-    return node;
-  };
-  $("help-list").replaceChildren(item("설정 안내", "setup"), ...result.pages.map(page => item(page.command + " -h", page.command)));
+  $("help-error").textContent = "";
+  $("help-scope-bar").hidden = true;
+  $("help-command").textContent = "";
+  try {
+    const result = await api("help");
+    if (current !== epoch) return;
+    if (p.command === "start") {
+      const workspaces = result.workspaces || [];
+      const selected = p.scope && workspaces.includes(p.scope) ? p.scope : (workspaces[0] || "");
+      $("help-list").hidden = true;
+      $("help-content").hidden = false;
+      $("help-title").textContent = "에이전트 시작 화면";
+      if (workspaces.length) {
+        $("help-scope").replaceChildren(...workspaces.map(ws => { const opt = el("option", "", ws); opt.value = ws; return opt; }));
+        $("help-scope").value = selected;
+        $("help-scope-bar").hidden = false;
+      }
+      const preview = await api("start-preview", selected ? {scope: selected} : {});
+      if (current !== epoch) return;
+      $("help-command").textContent = preview.command || "";
+      $("help-text").textContent = preview.content || "";
+      return;
+    }
+    const page = (result.pages || []).find(item => item.command === p.command);
+    $("help-list").hidden = !!page;
+    $("help-content").hidden = !page;
+    $("help-title").textContent = page ? (page.title || page.command) : "도움말";
+    if (page) { $("help-text").textContent = page.content; return; }
+    const item = (label, command) => {
+      const node = el("button", "system-row"); node.type = "button";
+      node.append(icon("book"), el("span", "", label), icon("chevron-right"));
+      node.addEventListener("click", () => go({view: "help", command}).catch(report));
+      return node;
+    };
+    $("help-list").replaceChildren(
+      item("에이전트 시작 화면 (ctm start)", "start"),
+      ...(result.pages || []).map(page => item(page.title || page.command, page.command))
+    );
+  } catch (error) {
+    if (current === epoch) $("help-error").textContent = error.message;
+  }
 }
 
 function confirmDialog({title, target = "", description = "", ok, cancel = "취소", danger = false, run = null}) {
@@ -866,7 +895,10 @@ button("skills-update-open", () => { if (library?.source) go({view: "change", sk
 button("open-log", () => go({view: "doc", path: "knowledge/log.md"}));
 button("skills-open", () => go({view: "skills"})); button("help-open", () => go({view: "help"}));
 button("space-back", () => go({})); button("doc-back", () => go(doc ? docHome(doc.path) : docHome(params().path || "")));
-button("change-back", () => go({view: "attention"})); button("help-back", () => go(params().command ? {view: "help"} : {}));
+button("space-start-open", () => { const id = params().id; if (id && id !== "shared") go({view: "help", command: "start", scope: id, from: id}); });
+button("change-back", () => go({view: "attention"}));
+button("help-back", () => { const p = params(); return go(p.from ? {view: "space", id: p.from} : p.command ? {view: "help"} : {}); });
+$("help-scope").addEventListener("change", () => { const p = params(); go({view: "help", command: "start", scope: $("help-scope").value, from: p.from}, true).catch(report); });
 for (const node of $("space-tabs").children) node.addEventListener("click", () => go({view: "space", id: params().id, tab: node.dataset.tab}, true).catch(report));
 button("doc-tab-content", async () => { if (await leaveEdit()) showDocTab(false); });
 button("doc-tab-source", () => showDocTab(true));

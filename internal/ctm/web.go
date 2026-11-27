@@ -50,6 +50,7 @@ func Setup() string { return Guide("setup", "") }
 
 type HelpPage struct {
 	Command string `json:"command"`
+	Title   string `json:"title"`
 	Content string `json:"content"`
 }
 
@@ -497,7 +498,29 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 		}
 		return object{"source": request.Source}, h.SkillResolve(request.Source, request.Action)
 	case operation == "help" && !post:
-		return object{"pages": web.Help, "setup": Setup()}, nil
+		workspaces, err := h.Workspaces()
+		if err != nil {
+			return nil, err
+		}
+		return object{"pages": web.Help, "workspaces": workspaces}, nil
+	case operation == "start-preview" && !post:
+		ws := strings.TrimSpace(get("scope"))
+		if ws == "" {
+			return object{
+				"workspace": "",
+				"command":   "ctm start --scope <워크스페이스>",
+				"content":   Guide("start", ""),
+			}, nil
+		}
+		summary, err := h.Start(ws)
+		if err != nil {
+			return nil, err
+		}
+		return object{
+			"workspace": ws,
+			"command":   "ctm start --scope " + ws,
+			"content":   FormatStart(summary, Guide("start", ws)),
+		}, nil
 	}
 	return nil, ErrNotFound
 }

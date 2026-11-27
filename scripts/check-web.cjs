@@ -162,8 +162,20 @@ function seed() {
 
     await button("도움말").click();
     await page.locator("#help-list .system-row").first().waitFor();
-    await page.locator("#help-list").getByRole("button", {name: "ctm validate -h", exact: true}).click();
-    await page.locator("#help-text").getByText("깨진 링크", {exact: false}).waitFor();
+    assert.equal(await page.locator("#help-list .system-row").count(), 5);
+    await page.locator("#help-list").getByRole("button", {name: "에이전트 시작 화면 (ctm start)", exact: true}).click();
+    await page.locator("#help-text").getByText("워크스페이스: demo", {exact: false}).waitFor();
+    await page.locator("#help-text").getByText("검색 정렬 개선", {exact: false}).waitFor();
+    await page.locator("#help-text").getByText("사용법", {exact: false}).waitFor();
+    await page.locator("#help-back").click();
+    await page.locator("#help-list").getByRole("button", {name: "명령어 요약 (ctm -h)", exact: true}).click();
+    await page.locator("#help-text").getByText("점검 · 이력:", {exact: false}).waitFor();
+
+    await page.goto(base + "/?view=space&id=demo");
+    await button("에이전트 시작 화면").click();
+    await page.locator("#help-command").getByText("ctm start --scope demo", {exact: true}).waitFor();
+    await page.locator("#help-back").click();
+    await page.locator("#space-title").getByText("demo", {exact: true}).waitFor();
 
     await page.goto(base);
     await button("테마").click();
@@ -173,7 +185,7 @@ function seed() {
     assert.equal(await page.locator("html").getAttribute("data-theme"), "dark");
     for (const width of [390, 320]) {
       await page.setViewportSize({width, height: 780});
-      for (const query of [{}, {view: "space", id: "demo", tab: "concepts"}, {view: "space", id: "demo", tab: "specs"}, {view: "space", id: "demo", tab: "tasks"}, {view: "doc", path: "knowledge/workspaces/demo/deploy.md"}, {view: "doc", path: "specs/demo/search-sort/spec.md"}, {view: "attention"}, {view: "skills"}, {view: "help"}]) {
+      for (const query of [{}, {view: "space", id: "demo", tab: "concepts"}, {view: "space", id: "demo", tab: "specs"}, {view: "space", id: "demo", tab: "tasks"}, {view: "doc", path: "knowledge/workspaces/demo/deploy.md"}, {view: "doc", path: "specs/demo/search-sort/spec.md"}, {view: "attention"}, {view: "skills"}, {view: "help"}, {view: "help", command: "start", scope: "demo"}]) {
         await page.goto(base + "/?" + new URLSearchParams(query));
         await page.waitForLoadState("networkidle");
         await fits(width + "px " + (query.view || "overview"));

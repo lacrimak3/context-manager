@@ -94,7 +94,7 @@ func trustBadge(trust string, demoted, stale bool) string {
 
 func NewCommand(out, stderr io.Writer) *cobra.Command {
 	a := &app{out: out}
-	root := &cobra.Command{Use: "ctm", Short: "지식, 작업, 스킬을 한 곳에서 관리합니다", Version: ctm.Version, SilenceUsage: true, SilenceErrors: true,
+	root := &cobra.Command{Use: "ctm", Short: "지식, 스펙, 작업, 스킬을 한 곳에서 관리합니다", Version: ctm.Version, SilenceUsage: true, SilenceErrors: true,
 		RunE: func(*cobra.Command, []string) error { return fmt.Errorf("실행할 명령을 지정하세요") }}
 	root.SetOut(out)
 	root.SetErr(stderr)
@@ -134,8 +134,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 			*ctm.Summary
 			Guide string `json:"guide"`
 		}{summary, guide}, func() {
-			a.start(summary)
-			a.line("\n%s", strings.TrimSpace(guide))
+			fmt.Fprint(a.out, ctm.FormatStart(summary, guide))
 		})
 	}
 
@@ -646,11 +645,25 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 	web.Flags().StringVar(&host, "host", "127.0.0.1", "수신 주소")
 	web.Flags().IntVar(&port, "port", 7420, "포트")
 
-	root.AddCommand(
-		start, search, read, ls, writeCmd, verifyCmd, deprecateCmd, rmCmd, neighborsCmd,
-		validateCmd, syncCmd, logCmd, historyCmd, revertCmd, migrateCmd, mcpCmd,
-		a.specCommand(), a.taskCommand(), a.skillCommand(), setup, info, web,
+	root.AddGroup(
+		&cobra.Group{ID: "knowledge", Title: "지식:"},
+		&cobra.Group{ID: "work", Title: "작업:"},
+		&cobra.Group{ID: "skill", Title: "스킬:"},
+		&cobra.Group{ID: "audit", Title: "점검 · 이력:"},
+		&cobra.Group{ID: "system", Title: "실행 · 설정:"},
 	)
+	assign := func(groupID string, cmds ...*cobra.Command) {
+		for _, cmd := range cmds {
+			cmd.GroupID = groupID
+			root.AddCommand(cmd)
+		}
+	}
+	assign("knowledge", start, search, read, ls, neighborsCmd, writeCmd, verifyCmd, deprecateCmd, rmCmd)
+	assign("work", a.specCommand(), a.taskCommand())
+	assign("skill", a.skillCommand())
+	assign("audit", validateCmd, syncCmd, logCmd, historyCmd, revertCmd)
+	assign("system", web, mcpCmd, setup, info, migrateCmd)
+	root.SetHelpCommandGroupID("system")
 	root.InitDefaultHelpCmd()
 	return root
 }
@@ -696,116 +709,38 @@ func matchesTrustCLI(doc *ctm.Doc, filter string) bool {
 	}
 }
 
-func (a *app) start(s *ctm.Summary) {
-	a.line("워크스페이스: %s", s.Workspace)
-	if len(s.Specs) > 0 {
-		a.line("\n스펙")
-		for _, spec := range s.Specs {
-			a.specLine(spec)
-		}
-	}
-	a.line("\n작업")
-	for _, task := range s.Tasks {
-		a.taskLine(task)
-	}
-	if len(s.Tasks) == 0 {
-		a.line("- 없음")
-	}
-	index := func(title string, items []ctm.ConceptLine, more int) {
-		if len(items) == 0 {
-			return
-		}
-		a.line("\n%s", title)
-		for _, item := range items {
-			a.line("- %s [%s · %s] — %s", item.Path, item.Type, trustBadge(item.Trust, item.Demoted, item.Stale), item.Description)
-		}
-		if more > 0 {
-			a.line("- 외 %d개는 ctm search 또는 %s로 찾습니다", more, s.IndexPath)
-		}
-	}
-	index("지식. 필요한 것만 ctm read로 읽습니다.", s.Concepts, s.More)
-	index("공용 지식", s.Shared, s.SharedMore)
-	if len(s.Concepts) == 0 && len(s.Shared) == 0 {
-		a.line("\n지식 없음")
-	}
-	alerts := []string{}
-	if s.Demoted > 0 {
-		alerts = append(alerts, fmt.Sprintf("재확인 필요 %d", s.Demoted))
-	}
-	if s.Stale > 0 {
-		alerts = append(alerts, fmt.Sprintf("만료됨 %d", s.Stale))
-	}
-	if len(alerts) > 0 {
-		a.line("\n점검 필요: %s (ctm validate --drift --scope %s)", strings.Join(alerts, " · "), s.Workspace)
-	}
-}
-
 func (a *app) specLine(spec ctm.Spec) {
-	parts := []string{spec.Status, trustBadge(spec.Trust, spec.Demoted, spec.Stale)}
-	if spec.TasksTotal > 0 {
-		parts = append(parts, fmt.Sprintf("작업 %d/%d", spec.TasksDone, spec.TasksTotal))
-	}
-	if len(spec.OpenQuestions) > 0 {
-		parts = append(parts, fmt.Sprintf("미정 %d", len(spec.OpenQuestions)))
-	}
-	line := fmt.Sprintf("- %s [%s] %s", spec.ID, strings.Join(parts, " · "), spec.Title)
-	if spec.Description != "" {
-		line += " — " + spec.Description
-	}
-	a.line("%s", line)
-	if spec.Problem != "" {
-		a.line("  문제: %s (%s)", spec.Problem, spec.Path)
-	}
+	a.line("%s", ctm.FormatSpecLine(spec))
 }
 
 func (a *app) taskLine(task ctm.Task) {
-	state := task.Status
-	if task.Frontier {
-		state = "ready"
-	} else if task.Blocked && task.Status == "todo" {
-		state = "blocked:" + strings.Join(task.OpenDeps, ",")
-	}
-	meta := []string{state + "·" + task.Priority}
-	if task.CheckTotal > 0 {
-		meta = append(meta, fmt.Sprintf("%d/%d", task.CheckDone, task.CheckTotal))
-	}
-	if task.Spec != "" {
-		tag := "spec:" + task.Spec
-		if len(task.Covers) > 0 {
-			tag += "(" + strings.Join(task.Covers, ",") + ")"
-		}
-		meta = append(meta, tag)
-	}
-	owner := ""
-	if task.Owner != "" {
-		owner = " @" + task.Owner
-	}
-	a.line("- %s [%s]%s %s", task.ID, strings.Join(meta, " · "), owner, task.Title)
-	if task.Next != "" {
-		a.line("  다음: %s", task.Next)
-	}
-	if task.Problem != "" {
-		a.line("  문제: %s (%s)", task.Problem, task.Path)
-	}
+	a.line("%s", ctm.FormatTaskLine(task))
 }
 
 func HelpPages() []ctm.HelpPage {
 	root := NewCommand(io.Discard, io.Discard)
-	pages := []ctm.HelpPage{}
-	var collect func(*cobra.Command)
-	collect = func(cmd *cobra.Command) {
-		if !cmd.Hidden && cmd.Name() != "help" {
-			cmd.InitDefaultHelpFlag()
-			var text bytes.Buffer
-			cmd.SetOut(&text)
-			_ = cmd.Help()
-			pages = append(pages, ctm.HelpPage{Command: cmd.CommandPath(), Content: text.String()})
+	find := func(name string) *cobra.Command {
+		for _, cmd := range root.Commands() {
+			if cmd.Name() == name {
+				return cmd
+			}
 		}
-		for _, child := range cmd.Commands() {
-			collect(child)
-		}
+		return nil
 	}
-	collect(root)
+	var rootHelp bytes.Buffer
+	root.InitDefaultHelpFlag()
+	root.SetOut(&rootHelp)
+	_ = root.Help()
+	pages := []ctm.HelpPage{
+		{Command: "setup", Title: "프로젝트 진입 설정", Content: ctm.Setup()},
+	}
+	if specCmd := find("spec"); specCmd != nil {
+		pages = append(pages, ctm.HelpPage{Command: "spec", Title: "스펙 작성 기준", Content: specCmd.Long})
+	}
+	if taskCmd := find("task"); taskCmd != nil {
+		pages = append(pages, ctm.HelpPage{Command: "task", Title: "작업 작성·진행 기준", Content: taskCmd.Long})
+	}
+	pages = append(pages, ctm.HelpPage{Command: "cli", Title: "명령어 요약 (ctm -h)", Content: rootHelp.String()})
 	return pages
 }
 

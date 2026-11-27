@@ -123,7 +123,13 @@ func TestUsageErrors(t *testing.T) {
 	if out := ok(t, "setup"); !strings.Contains(out, "ctm start --scope <WORKSPACE_ID>") || !strings.Contains(out, "ctm mcp") {
 		t.Fatalf("setup:\n%s", out)
 	}
-	if pages := HelpPages(); len(pages) < 20 {
+	if pages := HelpPages(); len(pages) != 4 {
 		t.Fatalf("help pages: %d", len(pages))
+	}
+	rootHelp := ok(t, "-h")
+	for _, group := range []string{"지식:", "작업:", "스킬:", "점검 · 이력:", "실행 · 설정:"} {
+		if !strings.Contains(rootHelp, group) {
+			t.Fatalf("root help missing group %q:\n%s", group, rootHelp)
+		}
 	}
 }
