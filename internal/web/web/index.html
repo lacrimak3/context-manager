@@ -87,6 +87,7 @@
           </div>
           <div id="doc-verify-actions" class="editor-actions" hidden>
             <button id="doc-verify" class="quiet-button" type="button">확인 표시</button>
+            <button id="doc-done" class="primary-button" type="button" hidden>완료</button>
           </div>
         </div>
         <p id="doc-error" class="inline-error" role="alert"></p>
@@ -274,6 +275,7 @@
       <p id="confirm-target" class="dialog-file"></p>
       <p id="confirm-description" class="dialog-text"></p>
       <p id="confirm-error" class="inline-error" role="alert"></p>
+      <ul id="confirm-items" class="dialog-items" hidden></ul>
       <div class="dialog-actions wide-actions"><button id="confirm-cancel" class="secondary-button" type="button">취소</button><button id="confirm-ok" class="primary-button" type="submit"></button></div>
     </form>
   </dialog>
@@ -291,6 +293,7 @@
       <p id="field-target" class="dialog-file"></p>
       <label id="field-label" for="field-input"></label><input id="field-input" autocomplete="off" spellcheck="false"><select id="field-select"></select>
       <span id="field-error" class="form-error" role="alert"></span>
+      <ul id="field-items" class="dialog-items" hidden></ul>
       <div class="dialog-actions"><button id="field-cancel" class="quiet-button" type="button">취소</button><button id="field-ok" class="primary-button" type="submit"></button></div>
     </form>
   </dialog>

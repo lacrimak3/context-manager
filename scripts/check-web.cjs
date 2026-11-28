@@ -20,6 +20,7 @@ function seed() {
   ctm("write", "--scope", "demo", "deploy.md", "--type", "runbook", "--title", "배포 절차", "--description", "배포 절차의 예외. 배포가 시작되지 않을 때 읽는다.", "--source", "docs/deploy.md", "--tag", "ops", "--body", "# 배포\n\n태그를 달면 배포가 시작된다. [공용 규칙](../../shared/rules.md)");
   ctm("verify", "--scope", "demo", "deploy.md", "--by", "human:tester", "--reason", "직접 확인");
   ctm("write", "--scope", "demo", "staging.md", "--type", "concept", "--title", "Staging DB 초기화", "--description", "staging DB 초기화 시각. 데이터가 사라졌을 때 읽는다.", "--source", "사용자 발언", "--body", "staging DB는 매일 03:00에 초기화된다. 관련: [배포 절차](./deploy.md)");
+  ctm("write", "--scope", "demo", "draft-guide.md", "--type", "concept", "--title", "초안 운영 문서", "--description", "작성 중인 초안 문서", "--status", "draft", "--body", "초안 본문");
   ctm("write", "--scope", "demo", "legacy.md", "--type", "concept", "--title", "구버전 배포 문서", "--description", "폐기된 배포 가이드", "--body", "구버전 본문");
   ctm("deprecate", "--scope", "demo", "legacy.md", "--superseded-by", "deploy.md", "--reason", "신규 문서로 대체");
   ctm("write", "--scope", "shared", "rules.md", "--type", "policy", "--title", "저장소 공통 규칙", "--description", "저장소 공통 배포 규칙", "--body", "모든 저장소는 main에서 배포한다.");
@@ -29,7 +30,11 @@ function seed() {
   ctm("spec", "add", "legacy-spec", "폐기된 스펙", "--description", "더 이상 쓰지 않는 스펙", "--req", "구버전 요구");
   ctm("spec", "update", "legacy-spec", "--status", "deprecated");
   ctm("spec", "add", "done-spec", "완료된 스펙", "--description", "완료 상태 조회 테스트");
-  ctm("spec", "update", "done-spec", "--status", "done");
+  ctm("verify", "--scope", "demo", "specs/demo/done-spec/spec.md", "--by", "human:tester", "--reason", "완료 테스트 승인");
+  ctm("task", "add", "완료 스펙 하위 작업", "--id", "done-spec-task", "--spec", "done-spec", "--done-when", "하위 검증 완료");
+  ctm("task", "check", "done-spec-task", "1");
+  ctm("task", "done", "done-spec-task", "--summary", "하위 완료");
+  ctm("spec", "done", "done-spec");
   ctm("task", "add", "검색 결과 정렬 수정", "--id", "sort-fix", "--spec", "search-sort", "--covers", "R1", "--goal", "동점 순서가 일정해야 한다", "--done-when", "동점 테스트 통과", "--next", "internal/ctm/search.go 확인");
   ctm("task", "add", "정렬 후속 검증", "--id", "sort-verify", "--spec", "search-sort", "--covers", "R2", "--depends-on", "sort-fix", "--done-when", "회귀 테스트 통과");
   ctm("task", "add", "사전 준비 완료 작업", "--id", "sort-prep", "--spec", "search-sort", "--done-when", "준비 완료");
@@ -68,7 +73,7 @@ function seed() {
     assert.equal(await page.locator("#spaces .file-row").count(), 4);
     assert.equal(await page.locator("#attention-badge").innerText(), "4");
     const spacesTopBefore = await page.locator("#spaces").evaluate(el => el.getBoundingClientRect().top);
-    assert.match(await page.locator("#spaces").innerText(), /지식 2 · 스펙 1 · 작업 5/);
+    assert.match(await page.locator("#spaces").innerText(), /지식 3 · 스펙 1 · 작업 5/);
     await shot("overview");
     ctm("write", "--scope", "demo", "expired.md", "--type", "concept", "--title", "만료 문서", "--description", "만료 알림 테스트", "--stale-after", "2020-01-01", "--body", "만료됨");
     await page.reload();
@@ -114,10 +119,33 @@ function seed() {
 
     await page.locator("#spaces").getByRole("button", {name: /demo/}).click();
     await page.locator("#space-list").getByText("배포 절차", {exact: true}).waitFor();
-    assert.equal(await page.locator("#space-list .mark").count(), 1);
-    assert.equal(await page.locator("#space-list .mark").first().innerText(), "unverified");
+    assert.deepEqual(await page.locator("#space-filters .filter-chip").allInnerTexts(), ["open", "active", "draft", "deprecated", "all"]);
+    assert.deepEqual(await page.locator("#space-list .mark").allInnerTexts(), ["draft", "unverified"]);
     assert.deepEqual(await page.getByRole("tab").allInnerTexts(), ["지식", "스펙", "작업"]);
+    assert.equal(await page.locator("#space-list .file-row").count(), 3);
+    await page.locator("#space-filters").getByRole("button", {name: "draft", exact: true}).click();
+    await page.locator("#space-list").getByText("초안 운영 문서", {exact: true}).waitFor();
+    assert.equal(await page.locator("#space-list .file-row").count(), 1);
+    assert.match(page.url(), /status=draft/);
+    await page.locator("#space-list").getByRole("button", {name: /초안 운영 문서/}).click();
+    await page.waitForFunction(() => document.querySelector("#doc-status-select")?.value === "draft");
+    assert.deepEqual(await page.locator("#doc-status-select option").allInnerTexts(), ["draft", "active", "deprecated"]);
+    await page.locator("#doc-status-select").selectOption("active");
+    await page.waitForFunction(() => document.activeElement?.id === "doc-status-select" && document.activeElement.value === "active" && !document.activeElement.disabled);
+    assert.equal(await page.locator("#attention-badge").innerText(), "5");
+    await page.locator("#doc-status-select").selectOption("draft");
+    await page.waitForFunction(() => document.activeElement?.id === "doc-status-select" && document.activeElement.value === "draft" && !document.activeElement.disabled);
+    assert.equal(await page.locator("#attention-badge").innerText(), "4");
+    await page.goBack();
+    await page.locator("#space-list").getByText("초안 운영 문서", {exact: true}).waitFor();
+    assert.match(page.url(), /status=draft/);
+    await page.locator("#space-filters").getByRole("button", {name: "active", exact: true}).click();
+    await page.locator("#space-list").getByText("배포 절차", {exact: true}).waitFor();
     assert.equal(await page.locator("#space-list .file-row").count(), 2);
+    assert.match(page.url(), /status=active/);
+    await page.locator("#space-filters").getByRole("button", {name: "all", exact: true}).click();
+    await page.locator("#space-list").getByText("구버전 배포 문서", {exact: true}).waitFor();
+    assert.equal(await page.locator("#space-list .file-row").count(), 4);
     await page.locator("#space-filters").getByRole("button", {name: "deprecated", exact: true}).click();
     await page.locator("#space-list").getByText("구버전 배포 문서", {exact: true}).waitFor();
     assert.match(page.url(), /status=deprecated/);
@@ -126,7 +154,7 @@ function seed() {
     await page.goBack();
     await page.locator("#space-list").getByText("구버전 배포 문서", {exact: true}).waitFor();
     assert.match(page.url(), /status=deprecated/);
-    await page.locator("#space-filters").getByRole("button", {name: "active", exact: true}).click();
+    await page.locator("#space-filters").getByRole("button", {name: "open", exact: true}).click();
     await page.locator("#space-list").getByText("배포 절차", {exact: true}).waitFor();
 
     await page.getByRole("tab", {name: "스펙", exact: true}).click();
@@ -201,7 +229,7 @@ function seed() {
     assert.equal(await page.locator("#space-list .task-row").count(), 1);
     await page.locator("#space-filters").getByRole("button", {name: "done", exact: true}).click();
     await page.locator("#space-list").getByText("사전 준비 완료 작업", {exact: true}).waitFor();
-    assert.equal(await page.locator("#space-list .task-row").count(), 1);
+    assert.equal(await page.locator("#space-list .task-row").count(), 2);
     await page.locator("#space-filters").getByRole("button", {name: "waiting", exact: true}).click();
     await page.locator("#space-list").getByText("waiting 작업 없음", {exact: true}).waitFor();
     await page.locator("#space-filters").getByRole("button", {name: "open", exact: true}).click();
@@ -316,6 +344,74 @@ function seed() {
     assert.match(await page.locator("#doc-content .meta").innerText(), /1\/3/);
     await page.locator("#doc-content").getByText("다음 작업 확인", {exact: false}).waitFor();
 
+    await page.goto(base + "/?view=doc&path=specs/demo/search-sort/spec.md");
+    await page.locator("#doc-content .markdown").waitFor();
+    assert.equal(await page.locator("#doc-done").isVisible(), true);
+    await page.locator("#doc-done").click();
+    await page.locator("#confirm-dialog").getByRole("button", {name: "완료", exact: true}).click();
+    await page.locator("#confirm-items li").first().waitFor({state: "visible"});
+    assert.ok((await page.locator("#confirm-items li").count()) >= 2);
+    await page.locator("#confirm-dialog").getByRole("button", {name: "취소", exact: true}).click();
+    assert.equal(await page.locator("#doc-status-select").inputValue(), "active");
+
+    await page.goto(base + "/?view=doc&path=tasks/demo/sort-verify.md");
+    await page.locator("#doc-content .markdown").waitFor();
+    assert.equal(await page.locator("#doc-status-select").inputValue(), "todo");
+    assert.equal(await page.locator("#doc-content .meta .status-blocked").innerText(), "blocked");
+
+    await page.goto(base + "/?view=doc&path=specs/demo/done-spec/spec.md");
+    await page.locator("#doc-content .markdown").waitFor();
+    assert.equal(await page.locator("#doc-status-select").inputValue(), "done");
+    assert.equal(await page.locator('#doc-status-select option[value="done"]').evaluate(el => el.disabled), true);
+    assert.equal(await page.locator("#doc-done").isVisible(), false);
+    await page.locator("#doc-status-select").selectOption("active");
+    await page.waitForFunction(() => document.activeElement?.id === "doc-status-select" && document.activeElement.value === "active" && !document.activeElement.disabled);
+    assert.equal(await page.locator("#doc-done").isVisible(), true);
+    await page.locator("#doc-done").click();
+    await page.locator("#confirm-dialog").getByRole("button", {name: "완료", exact: true}).click();
+    await page.waitForFunction(() => document.querySelector("#doc-status-select")?.value === "done");
+    assert.equal(await page.locator("#doc-done").isVisible(), false);
+
+    await page.goto(base + "/?view=doc&path=tasks/demo/done-spec-task.md");
+    await page.locator("#doc-content .markdown").waitFor();
+    assert.equal(await page.locator("#doc-status-select").inputValue(), "done");
+    assert.equal(await page.locator('#doc-status-select option[value="done"]').evaluate(el => el.disabled), true);
+    assert.equal(await page.locator("#doc-done").isVisible(), false);
+    assert.equal(await page.locator(".task-check-input").first().isDisabled(), true);
+    await page.locator("#doc-status-select").selectOption("doing");
+    await page.waitForFunction(() => document.activeElement?.id === "doc-status-select" && document.activeElement.value === "doing" && !document.activeElement.disabled);
+    assert.equal(await page.locator(".task-check-input").first().isDisabled(), false);
+    assert.equal(await page.locator("#doc-done").isVisible(), true);
+    await page.goto(base + "/?view=doc&path=specs/demo/done-spec/spec.md");
+    await page.locator("#doc-content .markdown").waitFor();
+    assert.equal(await page.locator("#doc-status-select").inputValue(), "active");
+    assert.match(await page.locator("#doc-content .meta").innerText(), /human-reviewed/);
+
+    await page.goto(base + "/?view=doc&path=tasks/demo/done-spec-task.md");
+    await page.locator("#doc-content .markdown").waitFor();
+    const taskBodyTop = await page.locator("#doc-content .markdown").evaluate(el => el.getBoundingClientRect().top);
+    await page.locator(".task-check-input").first().uncheck();
+    await page.locator("#doc-content .meta").getByText("0/1", {exact: true}).waitFor();
+    assert.equal(await page.locator(".task-check-input").first().isChecked(), false);
+    assert.equal(await page.locator("#doc-content .markdown").evaluate(el => el.getBoundingClientRect().top), taskBodyTop);
+    await page.locator("#doc-done").click();
+    await page.locator("#field-dialog").getByRole("button", {name: "완료", exact: true}).click();
+    await page.locator("#field-items li").first().waitFor({state: "visible"});
+    assert.match(await page.locator("#field-items").innerText(), /하위 검증 완료/);
+    await page.locator("#field-dialog").getByRole("button", {name: "취소", exact: true}).click();
+    await page.locator(".task-check-input").first().check();
+    await page.locator("#doc-content .meta").getByText("1/1", {exact: true}).waitFor();
+    assert.equal(await page.locator(".task-check-input").first().isChecked(), true);
+    await page.locator("#doc-done").click();
+    await page.locator("#field-input").fill("웹 완료 검증");
+    await page.locator("#field-dialog").getByRole("button", {name: "완료", exact: true}).click();
+    await page.waitForFunction(() => document.querySelector("#doc-status-select")?.value === "done");
+    assert.equal(await page.locator(".task-check-input").first().isDisabled(), true);
+    await page.locator("#doc-content").getByText("웹 완료 검증", {exact: false}).waitFor();
+
+    await page.goto(base + "/?view=doc&path=tasks/demo/long-standalone.md");
+    await page.locator("#doc-content .markdown").waitFor();
+
     await page.goto(base + "/?view=doc&path=knowledge/workspaces/demo/deploy.md");
     await page.locator("#doc-content .markdown").waitFor();
 
@@ -375,7 +471,7 @@ function seed() {
     await page.locator("#history-list .file-row").first().waitFor();
     await page.locator("#history-list .file-row").first().click();
     await page.locator("#change-diff .diff-added").first().waitFor();
-    assert.match(await page.locator("#change-diff").innerText(), /다음 작업 확인/);
+    assert.match(await page.locator("#change-diff").innerText(), /웹 완료 검증/);
     await button("이 변경 되돌리기").click();
     await page.locator("#confirm-dialog").getByRole("button", {name: "되돌리기", exact: true}).click();
     await page.locator("#attention-view").waitFor();
@@ -432,7 +528,7 @@ function seed() {
     assert.equal(await page.locator("html").getAttribute("data-theme"), "dark");
     for (const width of [390, 320]) {
       await page.setViewportSize({width, height: 780});
-      for (const query of [{}, {view: "space", id: "demo", tab: "concepts"}, {view: "space", id: "demo", tab: "concepts", status: "deprecated"}, {view: "space", id: "demo", tab: "specs"}, {view: "space", id: "demo", tab: "specs", status: "all"}, {view: "space", id: "demo", tab: "tasks"}, {view: "space", id: "demo", tab: "tasks", status: "all"}, {view: "doc", path: "knowledge/workspaces/demo/deploy.md"}, {view: "doc", path: "knowledge/workspaces/demo/legacy.md"}, {view: "doc", path: "specs/demo/search-sort/spec.md"}, {view: "attention"}, {view: "skills"}, {view: "help"}, {view: "help", command: "start-preview", scope: "demo"}]) {
+      for (const query of [{}, {view: "space", id: "demo", tab: "concepts"}, {view: "space", id: "demo", tab: "concepts", status: "draft"}, {view: "space", id: "demo", tab: "concepts", status: "deprecated"}, {view: "space", id: "demo", tab: "specs"}, {view: "space", id: "demo", tab: "specs", status: "all"}, {view: "space", id: "demo", tab: "tasks"}, {view: "space", id: "demo", tab: "tasks", status: "all"}, {view: "doc", path: "knowledge/workspaces/demo/deploy.md"}, {view: "doc", path: "knowledge/workspaces/demo/draft-guide.md"}, {view: "doc", path: "knowledge/workspaces/demo/legacy.md"}, {view: "doc", path: "specs/demo/search-sort/spec.md"}, {view: "doc", path: "tasks/demo/sort-verify.md"}, {view: "doc", path: "tasks/demo/long-standalone.md"}, {view: "attention"}, {view: "skills"}, {view: "help"}, {view: "help", command: "start-preview", scope: "demo"}]) {
         await page.goto(base + "/?" + new URLSearchParams(query));
         await page.waitForLoadState("networkidle");
         await fits(width + "px " + (query.view || "overview"));

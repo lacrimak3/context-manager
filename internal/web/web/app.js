@@ -35,7 +35,7 @@ document.querySelectorAll("[data-icon]").forEach(node => node.replaceWith(icon(n
 
 const TABS = {concepts: "지식", specs: "스펙", tasks: "작업"};
 const SPACE_FILTERS = {
-  concepts: {default: "active", options: ["active", "deprecated", "all"]},
+  concepts: {default: "open", options: ["open", "active", "draft", "deprecated", "all"]},
   specs: {default: "open", options: ["open", "active", "draft", "done", "deprecated", "all"]},
   tasks: {default: "open", options: ["open", "doing", "review", "todo", "blocked", "waiting", "done", "all"]}
 };
@@ -65,7 +65,9 @@ function spaceFilterOf(tab, raw) {
 }
 function matchesConceptFilter(item, filter) {
   const st = docStatusOf(item, "active");
-  return filter === "all" || st === filter;
+  if (filter === "all") return true;
+  if (filter === "open") return st === "active" || st === "draft";
+  return st === filter;
 }
 function matchesSpecFilter(spec, filter) {
   const st = docStatusOf(spec, "draft");
@@ -102,7 +104,16 @@ async function api(operation, params = {}, body = null) {
     method: "POST", headers: {"Content-Type": "application/json", "X-CTM": "1"}, body: JSON.stringify(body)
   });
   const result = await response.json().catch(() => ({error: "응답 오류"}));
-  if (!response.ok) { const error = new Error(result.error || "요청 실패"); error.code = result.code; error.status = response.status; error.conflicts = Array.isArray(result.conflicts) ? result.conflicts : []; throw error; }
+  if (!response.ok) {
+    const error = new Error(result.error || "요청 실패");
+    error.code = result.code;
+    error.status = response.status;
+    error.conflicts = Array.isArray(result.conflicts) ? result.conflicts : [];
+    error.doneTarget = result.target || "";
+    error.doneMessage = result.message || "";
+    error.items = Array.isArray(result.items) ? result.items : [];
+    throw error;
+  }
   return result;
 }
 function spaceLabel(id) { return id === "shared" ? "공용" : id; }
@@ -114,14 +125,16 @@ function button(id, action) { $(id).addEventListener("click", () => Promise.reso
 function busy(node, on) { node.setAttribute("aria-busy", String(on)); node.disabled = on; }
 function empty(node, label) { node.replaceChildren(el("p", "empty-state", label)); }
 
-function trustMarks(item) {
+function trustMarks(item, {draftQuiet = false} = {}) {
   const marks = [];
   const closed = isClosedStatus(item.status);
-  if (!closed) {
+  const draftKnowledge = draftQuiet && item.status === "draft";
+  if (!closed && !draftKnowledge) {
     if (item.demoted) marks.push({label: "demoted", warn: true});
     else if (item.trust === "unverified") marks.push({label: "unverified", warn: true});
     if (item.stale) marks.push({label: "stale", warn: true});
   }
+  if (draftKnowledge) marks.push({label: "draft", warn: false});
   if (item.status === "deprecated") marks.push({label: "deprecated", warn: true});
   else if (item.status === "done") marks.push({label: "done", warn: false});
   return marks;
@@ -399,7 +412,7 @@ async function openSpace(p, current) {
       for (const item of filtered) {
         list.append(row(item.title, {
           sub: item.description,
-          marks: trustMarks(item),
+          marks: trustMarks(item, {draftQuiet: true}),
           trailing: item.type || "",
           excerpt: item.tags?.length ? "#" + item.tags.join(" #") : "",
           onClick: () => open(item.path)
@@ -428,9 +441,15 @@ function showDocTab(source) {
   $("doc-tab-content").classList.toggle("selected", !source); $("doc-tab-content").setAttribute("aria-selected", String(!source));
   $("doc-tab-source").classList.toggle("selected", source); $("doc-tab-source").setAttribute("aria-selected", String(source));
   $("doc-content").hidden = source; $("doc-source").hidden = !source;
-  const verifiable = doc && (doc.layer === "knowledge" || (doc.layer === "specs" && !!doc.spec));
-  $("doc-verify-actions").hidden = source || editing || !verifiable;
-  if (doc) {
+  const verifiable = !!doc && (doc.layer === "knowledge" || (doc.layer === "specs" && !!doc.spec));
+  const completable = !!doc && (
+    (doc.layer === "specs" && !!doc.spec && !isClosedStatus(docStatusOf(doc, "draft"))) ||
+    (doc.layer === "tasks" && !!doc.task && doc.task.status !== "done")
+  );
+  $("doc-verify").hidden = !verifiable;
+  $("doc-done").hidden = !completable;
+  $("doc-verify-actions").hidden = source || editing || (!verifiable && !completable);
+  if (doc && verifiable) {
     $("doc-verify").textContent = isConfirmedDoc(doc) ? "확인 해제" : "확인 표시";
   }
 }
@@ -483,6 +502,59 @@ function linkKnowledgeDocs(body, base) {
     link.addEventListener("click", event => { if (event.ctrlKey || event.metaKey || event.shiftKey) return; event.preventDefault(); go(next).catch(report); });
   }
 }
+function renderDocStatusSelect(statusText, options, ariaLabel, onChange) {
+  const wrap = el("span", "meta-select-wrap");
+  const select = el("select", "meta-select");
+  select.id = "doc-status-select";
+  select.setAttribute("aria-label", ariaLabel);
+  for (const optionValue of options) {
+    const opt = el("option", "", optionValue);
+    opt.value = optionValue;
+    opt.selected = statusText === optionValue;
+    select.append(opt);
+  }
+  if (statusText === "done") {
+    const doneOpt = el("option", "", "done");
+    doneOpt.value = "done";
+    doneOpt.disabled = true;
+    doneOpt.selected = true;
+    select.append(doneOpt);
+  }
+  select.addEventListener("change", () => onChange(select).catch(report));
+  wrap.append(select, icon("chevron-down", "meta-select-chevron"));
+  return wrap;
+}
+function enhanceTaskChecklist(body, target) {
+  const checks = target.task?.checks || [];
+  if (!checks.length) return;
+  const disabled = target.task.status === "done" || !target.editable;
+  const list = el("ul", "task-checklist");
+  for (const item of checks) {
+    const li = el("li", "task-check-item");
+    const label = el("label", "task-check-label" + (item.checked ? " is-checked" : "") + (disabled ? " is-disabled" : ""));
+    const input = el("input", "task-check-input");
+    input.type = "checkbox";
+    input.checked = !!item.checked;
+    input.disabled = disabled;
+    input.dataset.checkIndex = String(item.index);
+    input.addEventListener("change", () => toggleTaskCheck(input, item).catch(report));
+    const text = el("span", "task-check-text", item.text);
+    label.append(input, text);
+    li.append(label);
+    list.append(li);
+  }
+  const heading = [...body.querySelectorAll("h2")].find(h => h.textContent.trim() === "완료 조건");
+  if (heading) {
+    let next = heading.nextElementSibling;
+    if (next && next.tagName === "UL") {
+      next.replaceWith(list);
+      return;
+    }
+    heading.after(list);
+    return;
+  }
+  body.append(list);
+}
 function renderDocView() {
   if (!doc) return;
   const isKnowledge = doc.layer === "knowledge", isSpec = doc.layer === "specs", isCanonicalSpec = isSpec && !!doc.spec, isTask = doc.layer === "tasks";
@@ -511,21 +583,9 @@ function renderDocView() {
     if (statusText || doc.superseded_target) {
       meta.append(el("dt", "", "상태"));
       const dd = el("dd", "meta-inline");
-      if (isKnowledge || (isCanonicalSpec && statusText !== "done")) {
-        const wrap = el("span", "meta-select-wrap");
-        const select = el("select", "meta-select");
-        select.id = "doc-status-select";
-        select.setAttribute("aria-label", isCanonicalSpec ? "스펙 상태" : "지식 상태");
-        const options = isCanonicalSpec ? ["draft", "active", "deprecated"] : ["active", "deprecated"];
-        for (const optionValue of options) {
-          const opt = el("option", "", optionValue);
-          opt.value = optionValue;
-          opt.selected = statusText === optionValue;
-          select.append(opt);
-        }
-        select.addEventListener("change", () => (isCanonicalSpec ? changeSpecStatus(select) : changeKnowledgeStatus(select)).catch(report));
-        wrap.append(select, icon("chevron-down", "meta-select-chevron"));
-        dd.append(wrap);
+      if (isKnowledge || isCanonicalSpec) {
+        const options = ["draft", "active", "deprecated"];
+        dd.append(renderDocStatusSelect(statusText, options, isCanonicalSpec ? "스펙 상태" : "지식 상태", isCanonicalSpec ? changeSpecStatus : changeKnowledgeStatus));
       } else if (statusText) {
         dd.append(el("span", "meta-status", statusText));
       }
@@ -550,7 +610,14 @@ function renderDocView() {
   } else if (isTask) {
     const t = doc.task;
     if (t) {
-      addMeta("상태", taskStatusOf(t));
+      meta.append(el("dt", "", "상태"));
+      const statusDD = el("dd", "meta-inline");
+      const storedStatus = t.status || "todo";
+      statusDD.append(renderDocStatusSelect(storedStatus, ["todo", "doing", "waiting", "review"], "작업 상태", changeTaskStatus));
+      if (t.blocked && storedStatus !== "done") {
+        statusDD.append(statusPill("blocked"));
+      }
+      meta.append(statusDD);
       addMeta("우선순위", PRIORITIES[t.priority] || t.priority);
       addMeta("담당", t.owner);
       if (t.check_total) addMeta("완료 조건", t.check_done + "/" + t.check_total);
@@ -588,6 +655,7 @@ function renderDocView() {
   }
   const body = el("div", "markdown"); body.innerHTML = doc.html;
   if (isKnowledge || isSpec || doc.layer === "okf") linkKnowledgeDocs(body, doc.path);
+  if (isTask && doc.task) enhanceTaskChecklist(body, doc);
 
   const nodes = [];
   if (meta.children.length) nodes.push(meta);
@@ -964,6 +1032,15 @@ async function verifyDoc() {
   } catch (error) { $("doc-error").textContent = error.message; }
   finally { busy($("doc-verify"), false); }
 }
+async function reloadDocInPlace() {
+  if (!doc) return;
+  const loaded = await api("doc", {path: doc.path});
+  doc = loaded;
+  $("doc-title").textContent = doc.title;
+  $("doc-raw").textContent = doc.source;
+  renderDocView();
+  showDocTab(false);
+}
 async function changeSpecStatus(select) {
   if (!doc) return;
   const target = doc, nextStatus = select.value;
@@ -972,14 +1049,13 @@ async function changeSpecStatus(select) {
   try {
     $("doc-error").textContent = "";
     await api("spec-status", {}, {path: target.path, status: nextStatus});
-    await render();
+    await Promise.all([reloadDocInPlace(), refreshBadge()]);
     $("doc-status-select")?.focus();
-    await refreshBadge();
   } catch (error) {
     select.value = docStatusOf(target, "draft");
     $("doc-error").textContent = error.message;
   } finally {
-    busy(select, false);
+    if (select.isConnected) busy(select, false);
   }
 }
 async function changeKnowledgeStatus(select) {
@@ -993,23 +1069,92 @@ async function changeKnowledgeStatus(select) {
       select.value = curStatus;
       return;
     }
-    await render();
+    await Promise.all([reloadDocInPlace(), refreshBadge()]);
     $("doc-status-select")?.focus();
-    await refreshBadge();
     return;
   }
   busy(select, true);
   try {
     $("doc-error").textContent = "";
-    await api("doc-restore", {}, {path: target.path});
-    await render();
+    await api("concept-update", {}, {path: target.path, status: nextStatus});
+    await Promise.all([reloadDocInPlace(), refreshBadge()]);
     $("doc-status-select")?.focus();
-    await refreshBadge();
   } catch (error) {
     select.value = curStatus;
     $("doc-error").textContent = error.message;
   } finally {
-    busy(select, false);
+    if (select.isConnected) busy(select, false);
+  }
+}
+async function changeTaskStatus(select) {
+  if (!doc?.task) return;
+  const target = doc, curStatus = target.task.status || "todo", nextStatus = select.value;
+  if (nextStatus === curStatus) return;
+  busy(select, true);
+  try {
+    $("doc-error").textContent = "";
+    await api("task-update", {}, {path: target.path, status: nextStatus});
+    await Promise.all([reloadDocInPlace(), refreshBadge()]);
+    $("doc-status-select")?.focus();
+  } catch (error) {
+    select.value = curStatus;
+    $("doc-error").textContent = error.message;
+  } finally {
+    if (select.isConnected) busy(select, false);
+  }
+}
+async function toggleTaskCheck(input, item) {
+  if (!doc?.task) return;
+  const target = doc, nextChecked = input.checked;
+  busy(input, true);
+  try {
+    $("doc-error").textContent = "";
+    clearDocConflict();
+    await api("task-check", {}, {path: target.path, items: [{index: item.index, text: item.text}], checked: nextChecked});
+    await reloadDocInPlace();
+    const nextInput = document.querySelector('.task-check-input[data-check-index="' + item.index + '"]');
+    nextInput?.focus();
+  } catch (error) {
+    input.checked = !nextChecked;
+    if (error.code === "conflict") {
+      showDocConflict(error.message, error.conflicts || []);
+    } else {
+      $("doc-error").textContent = error.message;
+    }
+    input.focus();
+  } finally {
+    if (input.isConnected) busy(input, false);
+  }
+}
+async function completeDoc() {
+  if (!doc) return;
+  const target = doc;
+  if (target.layer === "specs" && target.spec) {
+    const ok = await confirmDialog({
+      title: "이 스펙을 완료할까요?",
+      target: target.title,
+      description: "done 상태로 전환됨",
+      ok: "완료",
+      run: () => api("spec-done", {}, {path: target.path})
+    });
+    if (ok) {
+      await reloadDocInPlace();
+      await refreshBadge();
+    }
+    return;
+  }
+  if (target.layer === "tasks" && target.task) {
+    const ok = await fieldDialog({
+      title: "이 작업을 완료할까요?",
+      target: target.title,
+      label: "완료 요약 (선택)",
+      ok: "완료",
+      run: summary => api("task-done", {}, {path: target.path, summary})
+    });
+    if (ok) {
+      await reloadDocInPlace();
+      await refreshBadge();
+    }
   }
 }
 async function deleteDoc() {
@@ -1414,10 +1559,27 @@ async function openHelp(p, current) {
   }
 }
 
+function formatBlockingItem(item) {
+  if (item.kind === "open_question") return [item.id, item.text].filter(Boolean).join(": ");
+  if (item.kind === "open_task") return [item.id, item.status ? "[" + item.status + "]" : "", item.text].filter(Boolean).join(" ");
+  return item.text || item.id || "";
+}
+function renderDialogItems(node, items) {
+  node.replaceChildren();
+  if (!items || !items.length) {
+    node.hidden = true;
+    return;
+  }
+  for (const item of items) {
+    node.append(el("li", "", formatBlockingItem(item)));
+  }
+  node.hidden = false;
+}
 function confirmDialog({title, target = "", description = "", ok, cancel = "취소", danger = false, run = null}) {
   const dialog = $("confirm-dialog"), focus = document.activeElement;
   $("confirm-title").textContent = title; $("confirm-target").textContent = target; $("confirm-target").hidden = !target;
   $("confirm-description").textContent = description; $("confirm-error").textContent = "";
+  renderDialogItems($("confirm-items"), []);
   $("confirm-ok").textContent = ok; $("confirm-cancel").textContent = cancel;
   $("confirm-ok").classList.toggle("danger-button", danger);
   return new Promise(resolve => {
@@ -1428,8 +1590,17 @@ function confirmDialog({title, target = "", description = "", ok, cancel = "취�
       if (working) return;
       if (!run) return done(true);
       working = true; busy($("confirm-ok"), true); $("confirm-cancel").disabled = true;
+      $("confirm-error").textContent = ""; renderDialogItems($("confirm-items"), []);
       try { await run(); working = false; release(); done(true); }
-      catch (error) { working = false; release(); $("confirm-error").textContent = error.message; }
+      catch (error) {
+        working = false; release();
+        if (error.code === "done_blocked" && error.items?.length) {
+          $("confirm-error").textContent = error.doneMessage || "완료할 수 없음";
+          renderDialogItems($("confirm-items"), error.items);
+        } else {
+          $("confirm-error").textContent = error.message;
+        }
+      }
     };
     const release = () => { busy($("confirm-ok"), false); $("confirm-cancel").disabled = false; };
     const close = () => { if (!working) done(false); };
@@ -1446,6 +1617,7 @@ function fieldDialog({title, target = "", label, value = "", options = null, ok,
   const dialog = $("field-dialog"), focus = document.activeElement, input = options ? $("field-select") : $("field-input");
   $("field-title").textContent = title; $("field-target").textContent = target; $("field-target").hidden = !target;
   $("field-label").textContent = label; $("field-label").htmlFor = input.id; $("field-error").textContent = "";
+  renderDialogItems($("field-items"), []);
   $("field-input").hidden = !!options; $("field-select").hidden = !options; $("field-ok").textContent = ok;
   if (options) $("field-select").replaceChildren(...options.map(option => { const node = el("option", "", option.label); node.value = option.value; return node; }));
   else $("field-input").value = value;
@@ -1456,8 +1628,18 @@ function fieldDialog({title, target = "", label, value = "", options = null, ok,
       event.preventDefault();
       if (working) return;
       working = true; busy($("field-ok"), true); $("field-cancel").disabled = true; $("field-error").textContent = "";
+      renderDialogItems($("field-items"), []);
       try { await run(input.value.trim()); working = false; release(); done(true); }
-      catch (error) { working = false; release(); $("field-error").textContent = error.message; input.focus(); }
+      catch (error) {
+        working = false; release();
+        if (error.code === "done_blocked" && error.items?.length) {
+          $("field-error").textContent = error.doneMessage || "완료할 수 없음";
+          renderDialogItems($("field-items"), error.items);
+        } else {
+          $("field-error").textContent = error.message;
+        }
+        input.focus();
+      }
     };
     const release = () => { busy($("field-ok"), false); $("field-cancel").disabled = false; };
     const close = () => { if (!working) done(false); };
@@ -1742,7 +1924,7 @@ async function runSearch(explicit = false) {
     $("search-results").replaceChildren();
     for (const hit of items) {
       const sub = hit.layer === "tasks" ? spaceLabel(hit.space) + " · 작업" : hit.layer === "specs" ? spaceLabel(hit.space) + " · 스펙" : [spaceLabel(hit.space || "shared"), hit.type].filter(Boolean).join(" · ");
-      $("search-results").append(row(hit.title, {sub, marks: hit.layer === "knowledge" || hit.layer === "specs" ? trustMarks(hit) : [], excerpt: hit.snippet === hit.title ? "" : hit.snippet,
+      $("search-results").append(row(hit.title, {sub, marks: hit.layer === "knowledge" ? trustMarks(hit, {draftQuiet: true}) : hit.layer === "specs" ? trustMarks(hit) : [], excerpt: hit.snippet === hit.title ? "" : hit.snippet,
         onClick: () => go({view: "doc", path: hit.path})}));
     }
     if (!items.length) {
@@ -1791,7 +1973,7 @@ for (const node of $("space-tabs").children) node.addEventListener("click", () =
 button("doc-tab-content", () => showDocTab(false));
 button("doc-tab-source", async () => { if (editing) { if (!(await leaveEdit())) return; clearDocConflict(); $("doc-error").textContent = ""; renderDocView(); } showDocTab(true); });
 button("doc-edit", () => { closeMenu(); startEdit(); });
-button("doc-verify", verifyDoc); button("doc-delete", deleteDoc);
+button("doc-verify", verifyDoc); button("doc-done", completeDoc); button("doc-delete", deleteDoc);
 button("doc-more", () => toggleMenu($("doc-more"), $("doc-menu"))); button("skills-more", () => toggleMenu($("skills-more"), $("skills-menu")));
 button("skills-back", () => goSkills(skillParent(params().path))); button("skill-switch", toggleSkill);
 button("skill-file-back", () => goSkills(skillParent(params().path)));
