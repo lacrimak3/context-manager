@@ -123,15 +123,29 @@ func TestWeb(t *testing.T) {
 	if !strings.Contains(loaded["html"].(string), "<h1>제목</h1>") {
 		t.Fatalf("rendered html: %v", loaded["html"])
 	}
-	editBody, _ := json.Marshal(map[string]string{
+	rawEditBody, _ := json.Marshal(map[string]string{
 		"path":    doc.Path,
-		"content": strings.Replace(loaded["source"].(string), "본문", "고친 본문", 1),
-		"base":    loaded["source"].(string),
+		"content": loaded["source"].(string),
+		"base":    loaded["base"].(string),
 	})
-	status, _ = call("POST", "/api/doc", string(editBody), true)
+	status, _ = call("POST", "/api/doc", string(rawEditBody), true)
+	equal(t, status, 404)
+
+	editBody, _ := json.Marshal(map[string]any{
+		"path": doc.Path,
+		"body": "# 제목\n\n고친 본문",
+		"base": loaded["base"].(string),
+	})
+	status, _ = call("POST", "/api/concept-update", string(editBody), true)
 	equal(t, status, 200)
-	status, _ = call("POST", "/api/doc", string(editBody), true)
+	conflictBody, _ := json.Marshal(map[string]any{
+		"path": doc.Path,
+		"body": "# 제목\n\n충돌 본문",
+		"base": loaded["base"].(string),
+	})
+	status, conflictRes := call("POST", "/api/concept-update", string(conflictBody), true)
 	equal(t, status, 409)
+	equal(t, conflictRes["code"].(string), "conflict")
 
 	status, search := call("GET", "/api/search?q=고친", "", false)
 	equal(t, status, 200)

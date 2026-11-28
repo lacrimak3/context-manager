@@ -80,7 +80,7 @@ function matchesTaskFilter(task, filter) {
   return st === filter;
 }
 
-let epoch = 0, doc = null, editing = false, change = null, cachedSpaces = null;
+let epoch = 0, doc = null, editing = false, editSources = [], editInitial = "", change = null, cachedSpaces = null;
 let statusTimer, searchTimer, searchFocus, lastUrl = location.href;
 
 function el(tag, className = "", text = "") {
@@ -102,7 +102,7 @@ async function api(operation, params = {}, body = null) {
     method: "POST", headers: {"Content-Type": "application/json", "X-CTM": "1"}, body: JSON.stringify(body)
   });
   const result = await response.json().catch(() => ({error: "응답 오류"}));
-  if (!response.ok) { const error = new Error(result.error || "요청 실패"); error.code = result.code; throw error; }
+  if (!response.ok) { const error = new Error(result.error || "요청 실패"); error.code = result.code; error.status = response.status; error.conflicts = Array.isArray(result.conflicts) ? result.conflicts : []; throw error; }
   return result;
 }
 function spaceLabel(id) { return id === "shared" ? "공용" : id; }
@@ -428,15 +428,39 @@ function showDocTab(source) {
   $("doc-tab-content").classList.toggle("selected", !source); $("doc-tab-content").setAttribute("aria-selected", String(!source));
   $("doc-tab-source").classList.toggle("selected", source); $("doc-tab-source").setAttribute("aria-selected", String(source));
   $("doc-content").hidden = source; $("doc-source").hidden = !source;
-  const editable = doc && doc.layer !== "okf";
   const verifiable = doc && (doc.layer === "knowledge" || (doc.layer === "specs" && !!doc.spec));
-  $("doc-actions").hidden = !source || !editable;
-  $("doc-verify-actions").hidden = source || !verifiable;
+  $("doc-verify-actions").hidden = source || editing || !verifiable;
   if (doc) {
     $("doc-verify").textContent = isConfirmedDoc(doc) ? "확인 해제" : "확인 표시";
   }
-  $("doc-raw").hidden = editing; $("doc-editor").hidden = !editing;
-  $("doc-edit").hidden = editing; $("doc-cancel").hidden = !editing; $("doc-save").hidden = !editing;
+}
+function clearDocConflict() {
+  const box = $("doc-conflict");
+  box.hidden = true;
+  box.replaceChildren();
+}
+function showDocConflict(msg, conflicts = []) {
+  const box = $("doc-conflict");
+  box.replaceChildren();
+  box.append(el("p", "", msg || "다른 변경과 충돌했습니다."));
+  if (conflicts.length) {
+    box.append(el("p", "conflict-items", "충돌 항목: " + conflicts.join(", ")));
+  }
+  const actions = el("div", "conflict-actions");
+  const reload = el("button", "secondary-button", "최신 내용 불러오기");
+  reload.type = "button";
+  reload.id = "doc-reload-latest";
+  reload.addEventListener("click", () => {
+    editing = false;
+    editInitial = "";
+    clearDocConflict();
+    $("doc-error").textContent = "";
+    render().catch(report);
+  });
+  actions.append(reload);
+  box.append(actions);
+  box.hidden = false;
+  reload.focus();
 }
 function linkKnowledgeDocs(body, base) {
   for (const link of body.querySelectorAll("a[href]")) {
@@ -459,9 +483,160 @@ function linkKnowledgeDocs(body, base) {
     link.addEventListener("click", event => { if (event.ctrlKey || event.metaKey || event.shiftKey) return; event.preventDefault(); go(next).catch(report); });
   }
 }
+function renderDocView() {
+  if (!doc) return;
+  const isKnowledge = doc.layer === "knowledge", isSpec = doc.layer === "specs", isCanonicalSpec = isSpec && !!doc.spec, isTask = doc.layer === "tasks";
+  const meta = el("dl", "meta");
+  const addMeta = (label, value) => { if (value) meta.append(el("dt", "", label), el("dd", "", value)); };
+  if (isKnowledge || isCanonicalSpec) {
+    if (isCanonicalSpec && doc.spec?.id) {
+      meta.append(el("dt", "", "ID"));
+      const dd = el("dd");
+      dd.append(el("code", "slug-id", doc.spec.id));
+      meta.append(dd);
+    }
+    addMeta("종류", doc.type);
+    const latest = doc.verified?.length ? doc.verified[doc.verified.length - 1] : null;
+    const trustParts = [trustStatusOf(doc)];
+    if (doc.stale) trustParts.push("stale");
+    if (!doc.demoted && latest) {
+      const actor = latest.by && !["human", "agent", "process"].includes(latest.by.toLowerCase()) ? latest.by : "";
+      const date = latest.at ? String(latest.at).slice(0, 10) : "";
+      const detail = [actor, date].filter(Boolean).join(" · ");
+      if (detail) trustParts.push(detail);
+    }
+    addMeta("확인", trustParts.join(" · "));
+    addMeta("설명", doc.description);
+    const statusText = docStatusOf(doc, isKnowledge ? "active" : "draft");
+    if (statusText || doc.superseded_target) {
+      meta.append(el("dt", "", "상태"));
+      const dd = el("dd", "meta-inline");
+      if (isKnowledge || (isCanonicalSpec && statusText !== "done")) {
+        const wrap = el("span", "meta-select-wrap");
+        const select = el("select", "meta-select");
+        select.id = "doc-status-select";
+        select.setAttribute("aria-label", isCanonicalSpec ? "스펙 상태" : "지식 상태");
+        const options = isCanonicalSpec ? ["draft", "active", "deprecated"] : ["active", "deprecated"];
+        for (const optionValue of options) {
+          const opt = el("option", "", optionValue);
+          opt.value = optionValue;
+          opt.selected = statusText === optionValue;
+          select.append(opt);
+        }
+        select.addEventListener("change", () => (isCanonicalSpec ? changeSpecStatus(select) : changeKnowledgeStatus(select)).catch(report));
+        wrap.append(select, icon("chevron-down", "meta-select-chevron"));
+        dd.append(wrap);
+      } else if (statusText) {
+        dd.append(el("span", "meta-status", statusText));
+      }
+      if (doc.superseded_target) {
+        const link = el("button", "text-button meta-link", "대체 문서 보기"); link.type = "button";
+        link.addEventListener("click", () => go({view: "doc", path: doc.superseded_target}).catch(report));
+        dd.append(link);
+      }
+      meta.append(dd);
+    }
+    if (isCanonicalSpec && doc.spec?.tasks_total) addMeta("작업", doc.spec.tasks_done + "/" + doc.spec.tasks_total + " 완료");
+    if (doc.tags?.length) addMeta("태그", doc.tags.join(", "));
+    addMeta("리소스", doc.resource);
+    addMeta("만료일", doc.stale_after);
+    if (doc.generated) addMeta("작성", [doc.generated.by, doc.generated.at ? String(doc.generated.at).slice(0, 10) : ""].filter(Boolean).join(" · "));
+    if (doc.sources?.length) addMeta("근거", doc.sources.map(s => s.resource || s.title || s.id).filter(Boolean).join("\n"));
+  } else if (isSpec) {
+    addMeta("종류", doc.type);
+    addMeta("설명", doc.description);
+    if (doc.generated) addMeta("작성", [doc.generated.by, doc.generated.at ? String(doc.generated.at).slice(0, 10) : ""].filter(Boolean).join(" · "));
+    if (doc.sources?.length) addMeta("근거", doc.sources.map(s => s.resource || s.title || s.id).filter(Boolean).join("\n"));
+  } else if (isTask) {
+    const t = doc.task;
+    if (t) {
+      addMeta("상태", taskStatusOf(t));
+      addMeta("우선순위", PRIORITIES[t.priority] || t.priority);
+      addMeta("담당", t.owner);
+      if (t.check_total) addMeta("완료 조건", t.check_done + "/" + t.check_total);
+      if (t.spec) {
+        meta.append(el("dt", "", "스펙"));
+        const dd = el("dd");
+        if (doc.spec_path) {
+          const link = el("button", "text-button", t.spec); link.type = "button";
+          link.addEventListener("click", () => go({view: "doc", path: doc.spec_path}).catch(report));
+          dd.append(link);
+        } else {
+          dd.textContent = t.spec;
+        }
+        meta.append(dd);
+      }
+      if (t.covers?.length) addMeta("포함 항목", t.covers.join(", "));
+      if (doc.dep_tasks?.length) {
+        meta.append(el("dt", "", "선행 작업"));
+        const dd = el("dd");
+        doc.dep_tasks.forEach((dep, idx) => {
+          if (idx) dd.append(", ");
+          const label = dep.id + " (" + dep.status + ")";
+          if (dep.path) {
+            const link = el("button", "text-button", label); link.type = "button";
+            link.addEventListener("click", () => go({view: "doc", path: dep.path}).catch(report));
+            dd.append(link);
+          } else {
+            dd.append(label);
+          }
+        });
+        meta.append(dd);
+      }
+      if (doc.generated) addMeta("작성", [doc.generated.by, doc.generated.at ? String(doc.generated.at).slice(0, 10) : ""].filter(Boolean).join(" · "));
+    }
+  }
+  const body = el("div", "markdown"); body.innerHTML = doc.html;
+  if (isKnowledge || isSpec || doc.layer === "okf") linkKnowledgeDocs(body, doc.path);
+
+  const nodes = [];
+  if (meta.children.length) nodes.push(meta);
+  nodes.push(body);
+  if (isSpec && (doc.spec_tasks?.length || doc.spec?.uncovered?.length || doc.spec?.files?.length)) {
+    const box = el("section", "graph-box");
+    if (doc.spec?.uncovered?.length) {
+      box.append(el("h2", "graph-heading", "미배정 요구사항"));
+      box.append(el("p", "state-line", doc.spec.uncovered.join(", ")));
+    }
+    if (doc.spec_tasks?.length) {
+      box.append(el("h2", "graph-heading", "연결된 작업"));
+      const list = el("div", "entries"); list.setAttribute("role", "list");
+      for (const t of doc.spec_tasks) {
+        const sub = [taskStatusOf(t), t.check_total ? t.check_done + "/" + t.check_total : "", t.covers?.length ? t.covers.join(", ") : ""].filter(Boolean).join(" · ");
+        list.append(row(t.title, {sub, trailing: t.id, onClick: () => go({view: "doc", path: t.path})}));
+      }
+      box.append(list);
+    }
+    if (doc.spec?.files?.length) {
+      box.append(el("h2", "graph-heading", "보조 문서"));
+      const list = el("div", "entries"); list.setAttribute("role", "list");
+      for (const f of doc.spec.files) list.append(row(f.split("/").pop(), {sub: f, onClick: () => go({view: "doc", path: f})}));
+      box.append(list);
+    }
+    nodes.push(box);
+  }
+  if (doc.outgoing?.length || doc.backlinks?.length) {
+    const graph = el("section", "graph-box");
+    if (doc.outgoing?.length) {
+      graph.append(el("h2", "graph-heading", "연결된 지식"));
+      const list = el("div", "entries"); list.setAttribute("role", "list");
+      for (const n of doc.outgoing) list.append(row(n.title, {sub: n.description || n.path, trailing: n.type || "", onClick: () => go({view: "doc", path: n.path})}));
+      graph.append(list);
+    }
+    if (doc.backlinks?.length) {
+      graph.append(el("h2", "graph-heading", "역링크"));
+      const list = el("div", "entries"); list.setAttribute("role", "list");
+      for (const n of doc.backlinks) list.append(row(n.title, {sub: n.description || n.path, trailing: n.type || "", onClick: () => go({view: "doc", path: n.path})}));
+      graph.append(list);
+    }
+    nodes.push(graph);
+  }
+  $("doc-content").replaceChildren(...nodes);
+}
 async function openDoc(p, current) {
-  show("doc-view"); doc = null; editing = false;
+  show("doc-view"); doc = null; editing = false; editSources = []; editInitial = "";
   $("doc-title").textContent = ""; $("doc-path").textContent = p.path || ""; $("doc-error").textContent = "";
+  clearDocConflict();
   $("doc-content").replaceChildren(); $("doc-raw").textContent = "";
   $("doc-more-wrap").hidden = true;
   showDocTab(false);
@@ -469,176 +644,296 @@ async function openDoc(p, current) {
     const loaded = await api("doc", {path: p.path});
     if (current !== epoch) return;
     doc = loaded;
-    const isKnowledge = doc.layer === "knowledge", isSpec = doc.layer === "specs", isCanonicalSpec = isSpec && !!doc.spec, isTask = doc.layer === "tasks";
+    const isKnowledge = doc.layer === "knowledge", isSpec = doc.layer === "specs", isTask = doc.layer === "tasks", isOKF = doc.layer === "okf";
     $("doc-title").textContent = doc.title;
     $("doc-path").textContent = isKnowledge ? spaceLabel(doc.space) + " · " + (doc.type || "concept") : isSpec ? spaceLabel(doc.space) + " · 스펙" : isTask ? spaceLabel(doc.space) + " · 작업" : doc.path;
-    $("doc-more-wrap").hidden = doc.layer === "okf";
-
-    const meta = el("dl", "meta");
-    const addMeta = (label, value) => { if (value) meta.append(el("dt", "", label), el("dd", "", value)); };
-    if (isKnowledge || isCanonicalSpec) {
-      if (isCanonicalSpec && doc.spec?.id) {
-        meta.append(el("dt", "", "ID"));
-        const dd = el("dd");
-        dd.append(el("code", "slug-id", doc.spec.id));
-        meta.append(dd);
-      }
-      addMeta("종류", doc.type);
-      const latest = doc.verified?.length ? doc.verified[doc.verified.length - 1] : null;
-      const trustParts = [trustStatusOf(doc)];
-      if (doc.stale) trustParts.push("stale");
-      if (!doc.demoted && latest) {
-        const actor = latest.by && !["human", "agent", "process"].includes(latest.by.toLowerCase()) ? latest.by : "";
-        const date = latest.at ? String(latest.at).slice(0, 10) : "";
-        const detail = [actor, date].filter(Boolean).join(" · ");
-        if (detail) trustParts.push(detail);
-      }
-      addMeta("확인", trustParts.join(" · "));
-      addMeta("설명", doc.description);
-      const statusText = docStatusOf(doc, isKnowledge ? "active" : "draft");
-      if (statusText || doc.superseded_target) {
-        meta.append(el("dt", "", "상태"));
-        const dd = el("dd", "meta-inline");
-        if (isKnowledge || (isCanonicalSpec && statusText !== "done")) {
-          const wrap = el("span", "meta-select-wrap");
-          const select = el("select", "meta-select");
-          select.id = "doc-status-select";
-          select.setAttribute("aria-label", isCanonicalSpec ? "스펙 상태" : "지식 상태");
-          const options = isCanonicalSpec ? ["draft", "active", "deprecated"] : ["active", "deprecated"];
-          for (const optionValue of options) {
-            const opt = el("option", "", optionValue);
-            opt.value = optionValue;
-            opt.selected = statusText === optionValue;
-            select.append(opt);
-          }
-          select.addEventListener("change", () => (isCanonicalSpec ? changeSpecStatus(select) : changeKnowledgeStatus(select)).catch(report));
-          wrap.append(select, icon("chevron-down", "meta-select-chevron"));
-          dd.append(wrap);
-        } else if (statusText) {
-          dd.append(el("span", "meta-status", statusText));
-        }
-        if (doc.superseded_target) {
-          const link = el("button", "text-button meta-link", "대체 문서 보기"); link.type = "button";
-          link.addEventListener("click", () => go({view: "doc", path: doc.superseded_target}).catch(report));
-          dd.append(link);
-        }
-        meta.append(dd);
-      }
-      if (isCanonicalSpec && doc.spec?.tasks_total) addMeta("작업", doc.spec.tasks_done + "/" + doc.spec.tasks_total + " 완료");
-      if (doc.tags?.length) addMeta("태그", doc.tags.join(", "));
-      addMeta("만료일", doc.stale_after);
-      if (doc.generated) addMeta("작성", [doc.generated.by, doc.generated.at ? String(doc.generated.at).slice(0, 10) : ""].filter(Boolean).join(" · "));
-      if (doc.sources?.length) addMeta("근거", doc.sources.map(s => s.resource || s.title || s.id).filter(Boolean).join("\n"));
-    } else if (isSpec) {
-      addMeta("종류", doc.type);
-      addMeta("설명", doc.description);
-      if (doc.generated) addMeta("작성", [doc.generated.by, doc.generated.at ? String(doc.generated.at).slice(0, 10) : ""].filter(Boolean).join(" · "));
-      if (doc.sources?.length) addMeta("근거", doc.sources.map(s => s.resource || s.title || s.id).filter(Boolean).join("\n"));
-    } else if (isTask) {
-      const t = doc.task;
-      if (t) {
-        addMeta("상태", taskStatusOf(t));
-        addMeta("우선순위", PRIORITIES[t.priority] || t.priority);
-        addMeta("담당", t.owner);
-        if (t.check_total) addMeta("완료 조건", t.check_done + "/" + t.check_total);
-        if (t.spec) {
-          meta.append(el("dt", "", "스펙"));
-          const dd = el("dd");
-          if (doc.spec_path) {
-            const link = el("button", "text-button", t.spec); link.type = "button";
-            link.addEventListener("click", () => go({view: "doc", path: doc.spec_path}).catch(report));
-            dd.append(link);
-          } else {
-            dd.textContent = t.spec;
-          }
-          meta.append(dd);
-        }
-        if (t.covers?.length) addMeta("포함 항목", t.covers.join(", "));
-        if (doc.dep_tasks?.length) {
-          meta.append(el("dt", "", "선행 작업"));
-          const dd = el("dd");
-          doc.dep_tasks.forEach((dep, idx) => {
-            if (idx) dd.append(", ");
-            const label = dep.id + " (" + dep.status + ")";
-            if (dep.path) {
-              const link = el("button", "text-button", label); link.type = "button";
-              link.addEventListener("click", () => go({view: "doc", path: dep.path}).catch(report));
-              dd.append(link);
-            } else {
-              dd.append(label);
-            }
-          });
-          meta.append(dd);
-        }
-        if (doc.generated) addMeta("작성", [doc.generated.by, doc.generated.at ? String(doc.generated.at).slice(0, 10) : ""].filter(Boolean).join(" · "));
-      }
-    }
-    const body = el("div", "markdown"); body.innerHTML = doc.html;
-    if (isKnowledge || isSpec || doc.layer === "okf") linkKnowledgeDocs(body, doc.path);
-
-    const nodes = [];
-    if (meta.children.length) nodes.push(meta);
-    nodes.push(body);
-    if (isSpec && (doc.spec_tasks?.length || doc.spec?.uncovered?.length || doc.spec?.files?.length)) {
-      const box = el("section", "graph-box");
-      if (doc.spec?.uncovered?.length) {
-        box.append(el("h2", "graph-heading", "미배정 요구사항"));
-        box.append(el("p", "state-line", doc.spec.uncovered.join(", ")));
-      }
-      if (doc.spec_tasks?.length) {
-        box.append(el("h2", "graph-heading", "연결된 작업"));
-        const list = el("div", "entries"); list.setAttribute("role", "list");
-        for (const t of doc.spec_tasks) {
-          const sub = [taskStatusOf(t), t.check_total ? t.check_done + "/" + t.check_total : "", t.covers?.length ? t.covers.join(", ") : ""].filter(Boolean).join(" · ");
-          list.append(row(t.title, {sub, trailing: t.id, onClick: () => go({view: "doc", path: t.path})}));
-        }
-        box.append(list);
-      }
-      if (doc.spec?.files?.length) {
-        box.append(el("h2", "graph-heading", "보조 문서"));
-        const list = el("div", "entries"); list.setAttribute("role", "list");
-        for (const f of doc.spec.files) list.append(row(f.split("/").pop(), {sub: f, onClick: () => go({view: "doc", path: f})}));
-        box.append(list);
-      }
-      nodes.push(box);
-    }
-    if (doc.outgoing?.length || doc.backlinks?.length) {
-      const graph = el("section", "graph-box");
-      if (doc.outgoing?.length) {
-        graph.append(el("h2", "graph-heading", "연결된 지식"));
-        const list = el("div", "entries"); list.setAttribute("role", "list");
-        for (const n of doc.outgoing) list.append(row(n.title, {sub: n.description || n.path, trailing: n.type || "", onClick: () => go({view: "doc", path: n.path})}));
-        graph.append(list);
-      }
-      if (doc.backlinks?.length) {
-        graph.append(el("h2", "graph-heading", "역링크"));
-        const list = el("div", "entries"); list.setAttribute("role", "list");
-        for (const n of doc.backlinks) list.append(row(n.title, {sub: n.description || n.path, trailing: n.type || "", onClick: () => go({view: "doc", path: n.path})}));
-        graph.append(list);
-      }
-      nodes.push(graph);
-    }
-    $("doc-content").replaceChildren(...nodes);
+    $("doc-more-wrap").hidden = false;
+    $("doc-edit").disabled = !doc.editable;
+    const reason = !doc.editable && doc.edit_reason ? doc.edit_reason : "";
+    $("doc-edit-reason").textContent = reason;
+    $("doc-edit-reason").hidden = !reason;
+    $("doc-menu-sep").hidden = isOKF;
+    $("doc-delete").hidden = isOKF;
+    renderDocView();
     $("doc-raw").textContent = doc.source;
     showDocTab(false);
   } catch (error) { if (current === epoch) $("doc-error").textContent = error.code === "not_found" ? "문서 없음" : error.message; }
 }
-function dirty() { return editing && $("doc-editor").value !== doc?.source; }
+function editField(id, labelText, control, wide = false) {
+  const wrap = el("div", "edit-field" + (wide ? " edit-field-wide" : ""));
+  const label = el("label", "", labelText);
+  label.htmlFor = id;
+  control.id = id;
+  wrap.append(label, control);
+  return wrap;
+}
+function textInput(value, {placeholder = "", list = ""} = {}) {
+  const input = el("input");
+  input.type = "text";
+  input.value = value || "";
+  input.autocomplete = "off";
+  input.spellcheck = false;
+  if (placeholder) input.placeholder = placeholder;
+  if (list) input.setAttribute("list", list);
+  return input;
+}
+function textareaInput(value, className = "edit-textarea") {
+  const area = el("textarea", className);
+  area.value = value || "";
+  area.spellcheck = false;
+  return area;
+}
+function sourceSummary(item) {
+  const parts = [];
+  if (item.title) parts.push(item.title);
+  if (item.resource) parts.push(item.resource);
+  if (item.author) parts.push(item.author);
+  if (item.id) parts.push("#" + item.id);
+  return parts.join(" · ") || "(빈 근거)";
+}
+function renderEditSources() {
+  const list = $("edit-source-list");
+  if (!list) return;
+  list.replaceChildren();
+  editSources.forEach((item, index) => {
+    const rowNode = el("div", "source-row");
+    rowNode.setAttribute("role", "listitem");
+    rowNode.append(el("span", "source-label", sourceSummary(item)));
+    const remove = el("button", "quiet-button source-remove", "삭제");
+    remove.type = "button";
+    remove.setAttribute("aria-label", "근거 삭제: " + sourceSummary(item));
+    remove.addEventListener("click", () => {
+      editSources.splice(index, 1);
+      renderEditSources();
+    });
+    rowNode.append(remove);
+    list.append(rowNode);
+  });
+}
+function buildSourcesField() {
+  const wrap = el("div", "edit-field edit-field-wide");
+  const label = el("label", "", "근거");
+  label.htmlFor = "edit-source-input";
+  const list = el("div", "source-list");
+  list.id = "edit-source-list";
+  list.setAttribute("role", "list");
+  const addRow = el("div", "source-add-row");
+  const input = textInput("", {placeholder: "근거 경로 또는 출처"});
+  input.id = "edit-source-input";
+  const addBtn = el("button", "secondary-button", "추가");
+  addBtn.type = "button";
+  addBtn.id = "edit-source-add";
+  const addSource = () => {
+    const value = input.value.trim();
+    if (!value) return;
+    editSources.push({resource: value});
+    input.value = "";
+    renderEditSources();
+    input.focus();
+  };
+  addBtn.addEventListener("click", addSource);
+  input.addEventListener("keydown", event => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      addSource();
+    }
+  });
+  addRow.append(input, addBtn);
+  wrap.append(label, list, addRow);
+  return wrap;
+}
+function startEdit() {
+  if (!doc || !doc.editable || editing) return;
+  editing = true;
+  $("doc-error").textContent = "";
+  clearDocConflict();
+  editSources = (doc.sources || []).map(s => ({...s}));
+  const form = el("form", "edit-form");
+  form.id = "doc-edit-form";
+  form.noValidate = true;
+  const grid = el("div", "edit-grid");
+  const isKnowledge = doc.layer === "knowledge";
+  const isSpec = doc.layer === "specs" && !!doc.spec;
+  const isTask = doc.layer === "tasks" && !!doc.task;
+  if (isKnowledge) {
+    const typeList = el("datalist");
+    typeList.id = "edit-type-list";
+    for (const t of ["concept", "decision", "runbook", "policy", "design"]) {
+      const opt = el("option"); opt.value = t; typeList.append(opt);
+    }
+    grid.append(
+      editField("edit-title", "제목", textInput(doc.title), true),
+      editField("edit-type", "종류", textInput(doc.type || "concept", {list: "edit-type-list"})),
+      editField("edit-stale-after", "만료일", textInput(doc.stale_after || "", {placeholder: "YYYY-MM-DD"})),
+      editField("edit-description", "설명", textInput(doc.description || ""), true),
+      editField("edit-tags", "태그 (쉼표 구분)", textInput((doc.tags || []).join(", "))),
+      editField("edit-resource", "리소스", textInput(doc.resource || "")),
+      buildSourcesField(),
+      editField("edit-body", "본문", textareaInput(doc.body || "", "edit-textarea edit-body"), true)
+    );
+    form.append(typeList, grid);
+  } else if (isSpec) {
+    grid.append(
+      editField("edit-title", "제목", textInput(doc.title), true),
+      editField("edit-description", "설명", textInput(doc.description || ""), true),
+      buildSourcesField(),
+      editField("edit-body", "본문", textareaInput(doc.body || "", "edit-textarea edit-body"), true)
+    );
+    form.append(grid);
+  } else if (isTask) {
+    const t = doc.task;
+    const sections = doc.task_sections || {};
+    const prioritySelect = el("select");
+    for (const [val, label] of [["high", "high"], ["normal", "normal"], ["low", "low"]]) {
+      const opt = el("option", "", label);
+      opt.value = val;
+      opt.selected = (t.priority || "normal") === val;
+      prioritySelect.append(opt);
+    }
+    const doneWhenText = (t.checks || []).map(c => (c.checked ? "[x] " : "[ ] ") + c.text).join("\n");
+    grid.append(
+      editField("edit-title", "제목", textInput(doc.title), true),
+      editField("edit-description", "설명", textInput(doc.description || ""), true),
+      editField("edit-priority", "우선순위", prioritySelect),
+      editField("edit-owner", "담당", textInput(t.owner || "")),
+      editField("edit-spec", "스펙", textInput(t.spec || "")),
+      editField("edit-covers", "포함 항목 (쉼표 구분)", textInput((t.covers || []).join(", "))),
+      editField("edit-depends-on", "선행 작업 (쉼표 구분)", textInput((t.depends_on || []).join(", ")), true),
+      editField("edit-goal", "목표", textareaInput(sections.goal || ""), true),
+      editField("edit-done-when", "완료 조건 (줄바꿈 구분)", textareaInput(doneWhenText), true),
+      editField("edit-current", "현재 상황", textareaInput(sections.current || ""), true),
+      editField("edit-next", "다음 행동", textareaInput(sections.next || ""), true)
+    );
+    form.append(grid);
+  }
+  const footer = el("div", "edit-footer");
+  if (isKnowledge || isSpec) {
+    const checkLabel = el("label", "edit-verify-check");
+    const checkbox = el("input");
+    checkbox.type = "checkbox";
+    checkbox.id = "edit-verify";
+    checkbox.checked = doc.trust === "human-reviewed" && !doc.stale;
+    checkLabel.append(checkbox, el("span", "", "확인 표시"));
+    footer.append(checkLabel);
+  }
+  const buttons = el("div", "edit-buttons");
+  const cancelBtn = el("button", "secondary-button", "취소");
+  cancelBtn.type = "button";
+  cancelBtn.id = "doc-cancel";
+  cancelBtn.addEventListener("click", () => cancelEdit().catch(report));
+  const saveBtn = el("button", "primary-button", "저장");
+  saveBtn.type = "submit";
+  saveBtn.id = "doc-save";
+  buttons.append(cancelBtn, saveBtn);
+  footer.append(buttons);
+  form.append(footer);
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    saveDoc().catch(report);
+  });
+  $("doc-content").replaceChildren(form);
+  renderEditSources();
+  editInitial = JSON.stringify(collectEditPayload());
+  showDocTab(false);
+  $("edit-title")?.focus();
+}
+function splitComma(value) {
+  return value.split(",").map(s => s.trim()).filter(Boolean);
+}
+function splitLines(value) {
+  return value.replace(/\r\n/g, "\n").split("\n").map(s => s.trim()).filter(Boolean);
+}
+function collectEditPayload() {
+  if (!doc || !$("doc-edit-form")) return null;
+  if (doc.layer === "knowledge") {
+    return {
+      path: doc.path,
+      base: doc.base || "",
+      title: $("edit-title").value.trim(),
+      type: $("edit-type").value.trim(),
+      description: $("edit-description").value.trim(),
+      tags: splitComma($("edit-tags").value),
+      resource: $("edit-resource").value.trim(),
+      stale_after: $("edit-stale-after").value.trim(),
+      sources: editSources.map(s => ({...s})),
+      body: $("edit-body").value,
+      verify: $("edit-verify").checked
+    };
+  }
+  if (doc.layer === "specs" && doc.spec) {
+    return {
+      path: doc.path,
+      base: doc.base || "",
+      title: $("edit-title").value.trim(),
+      description: $("edit-description").value.trim(),
+      sources: editSources.map(s => ({...s})),
+      body: $("edit-body").value,
+      verify: $("edit-verify").checked
+    };
+  }
+  if (doc.layer === "tasks" && doc.task) {
+    return {
+      path: doc.path,
+      base: doc.base || "",
+      title: $("edit-title").value.trim(),
+      description: $("edit-description").value.trim(),
+      priority: $("edit-priority").value,
+      owner: $("edit-owner").value.trim(),
+      spec: $("edit-spec").value.trim(),
+      covers: splitComma($("edit-covers").value),
+      depends_on: splitComma($("edit-depends-on").value),
+      goal: $("edit-goal").value.trim(),
+      done_when: splitLines($("edit-done-when").value),
+      current: $("edit-current").value.trim(),
+      next: $("edit-next").value.trim()
+    };
+  }
+  return null;
+}
+function dirty() {
+  if (!editing) return false;
+  const payload = collectEditPayload();
+  return payload !== null && JSON.stringify(payload) !== editInitial;
+}
 async function leaveEdit() {
-  if (!dirty()) { editing = false; return true; }
+  if (!dirty()) { editing = false; editInitial = ""; return true; }
   const leave = await confirmDialog({title: "편집을 버리고 나갈까요?", ok: "나가기", cancel: "계속 편집", danger: true});
-  if (leave) editing = false;
+  if (leave) { editing = false; editInitial = ""; }
   return leave;
+}
+async function cancelEdit() {
+  if (!(await leaveEdit())) return;
+  clearDocConflict();
+  $("doc-error").textContent = "";
+  renderDocView();
+  showDocTab(false);
 }
 async function saveDoc() {
   if (!doc || !editing) return;
-  busy($("doc-save"), true);
+  const payload = collectEditPayload();
+  if (!payload) return;
+  const endpoint = doc.layer === "knowledge" ? "concept-update" : doc.layer === "specs" ? "spec-update" : "task-update";
+  const saveBtn = $("doc-save"), cancelBtn = $("doc-cancel");
+  if (saveBtn) busy(saveBtn, true);
+  if (cancelBtn) cancelBtn.disabled = true;
+  $("doc-error").textContent = "";
+  clearDocConflict();
   try {
-    await api("doc", {}, {path: doc.path, content: $("doc-editor").value, base: doc.source});
+    await api(endpoint, {}, payload);
     editing = false;
+    editInitial = "";
     await render();
-  } catch (error) { $("doc-error").textContent = error.message; }
-  finally { busy($("doc-save"), false); }
+    await refreshBadge();
+  } catch (error) {
+    if (error.code === "conflict") {
+      showDocConflict(error.message, error.conflicts || []);
+    } else {
+      $("doc-error").textContent = error.message;
+    }
+  } finally {
+    if (saveBtn?.isConnected) busy(saveBtn, false);
+    if (cancelBtn?.isConnected) cancelBtn.disabled = false;
+  }
 }
 async function verifyDoc() {
   if (!doc) return;
@@ -723,7 +1018,11 @@ async function deleteDoc() {
   const target = doc;
   const ok = await confirmDialog({title: "이 문서를 삭제할까요?", target: target.title, description: "삭제 전 내용은 이력에 남음", ok: "삭제하기", danger: true,
     run: () => api("doc-delete", {}, {path: target.path})});
-  if (ok) await go(docHome(target.path), true);
+  if (ok) {
+    editing = false;
+    editInitial = "";
+    await go(docHome(target.path), true);
+  }
 }
 
 async function openAttention(_, current) {
@@ -1181,7 +1480,7 @@ function toggleMenu(trigger, menu) {
   closeMenu(); closeThemeMenu();
   if (!open) return;
   menu.hidden = false; trigger.setAttribute("aria-expanded", "true"); openMenu = {menu, trigger};
-  menu.querySelector("button:not(:disabled)")?.focus();
+  menu.querySelector("button:not(:disabled):not([hidden])")?.focus();
 }
 function closeThemeMenu() { $("theme-menu").hidden = true; $("theme-toggle").setAttribute("aria-expanded", "false"); }
 function setTheme(value) {
@@ -1489,11 +1788,10 @@ button("space-start-open", () => { closeMenu(); const id = params().id; if (id &
 button("change-back", () => go({view: "attention"}));
 button("help-back", () => { const p = params(); return go(p.from ? {view: "space", id: p.from} : helpParent ? {view: "help", command: helpParent} : p.command ? {view: "help"} : {}); });
 for (const node of $("space-tabs").children) node.addEventListener("click", () => go({view: "space", id: params().id, tab: node.dataset.tab}, true).catch(report));
-button("doc-tab-content", async () => { if (await leaveEdit()) showDocTab(false); });
-button("doc-tab-source", () => showDocTab(true));
-button("doc-edit", () => { if (!doc) return; editing = true; $("doc-editor").value = doc.source; showDocTab(true); $("doc-editor").focus(); });
-button("doc-cancel", async () => { if (await leaveEdit()) showDocTab(true); });
-button("doc-save", saveDoc); button("doc-verify", verifyDoc); button("doc-delete", deleteDoc);
+button("doc-tab-content", () => showDocTab(false));
+button("doc-tab-source", async () => { if (editing) { if (!(await leaveEdit())) return; clearDocConflict(); $("doc-error").textContent = ""; renderDocView(); } showDocTab(true); });
+button("doc-edit", () => { closeMenu(); startEdit(); });
+button("doc-verify", verifyDoc); button("doc-delete", deleteDoc);
 button("doc-more", () => toggleMenu($("doc-more"), $("doc-menu"))); button("skills-more", () => toggleMenu($("skills-more"), $("skills-menu")));
 button("skills-back", () => goSkills(skillParent(params().path))); button("skill-switch", toggleSkill);
 button("skill-file-back", () => goSkills(skillParent(params().path)));

@@ -37,7 +37,9 @@ function seed() {
   ctm("task", "done", "sort-prep", "--summary", "준비 마침");
   ctm("task", "add", "폐기 스펙 연결 작업", "--id", "legacy-task", "--spec", "legacy-spec", "--covers", "R1");
   fs.writeFileSync(file("tasks/demo/ghost-task.md"), "---\ntype: task\ntitle: 누락 스펙 작업\nstatus: todo\nx-id: ghost-task\nx-priority: normal\nx-spec: ghost-spec\n---\n\n# 누락 스펙 작업\n");
-  ctm("task", "add", "아주 긴 제목의 작업으로 좁은 화면에서도 줄바꿈이 되는지 확인하기 위한 작업 문서", "--id", "long-standalone", "--status", "doing", "--owner", "claude", "--done-when", "줄바꿈 확인");
+  fs.writeFileSync(file("specs/demo/search-sort/aux.md"), "---\ntype: design\ntitle: 보조 설계\n---\n\n보조 본문\n");
+  ctm("task", "add", "아주 긴 제목의 작업으로 좁은 화면에서도 줄바꿈이 되는지 확인하기 위한 작업 문서", "--id", "long-standalone", "--status", "doing", "--owner", "claude", "--done-when", "줄바꿈 확인", "--done-when", "두 번째 조건");
+  ctm("task", "check", "long-standalone", "1");
   const origin = path.join(root, "origin");
   fs.mkdirSync(path.join(origin, "skills/engineering/tdd/references"), {recursive: true});
   fs.writeFileSync(path.join(origin, "skills/engineering/tdd/SKILL.md"), skill("tdd", "테스트를 먼저 작성한다. 기능을 구현하거나 버그를 고칠 때 사용한다."));
@@ -231,12 +233,91 @@ function seed() {
     await page.locator("#doc-content .graph-box").getByText("역링크", {exact: true}).waitFor();
 
     await page.getByRole("tab", {name: "원문", exact: true}).click();
-    await button("편집").click();
-    const orig = await page.locator("#doc-editor").inputValue();
-    await page.locator("#doc-editor").fill(orig + "\neditsentinel\n");
+    await page.locator("#doc-raw").waitFor({state: "visible"});
+    assert.equal(await page.locator("#doc-editor").count(), 0);
+    await page.locator("#doc-more").click();
+    await page.locator("#doc-menu").getByRole("menuitem", {name: "편집", exact: true}).click();
+    await page.locator("#doc-edit-form").waitFor({state: "visible"});
+    assert.equal(await page.locator("#doc-verify-actions").isVisible(), false);
+    assert.equal(await page.locator("#edit-verify").isChecked(), true);
+    assert.equal(await page.locator("#edit-source-list .source-row").count(), 1);
+    await page.locator("#edit-source-input").fill("docs/extra.md");
+    await page.locator("#edit-source-add").click();
+    assert.equal(await page.locator("#edit-source-list .source-row").count(), 2);
+    const origBody = await page.locator("#edit-body").inputValue();
+    await page.locator("#edit-body").fill(origBody + "\n\neditsentinel");
+    await page.getByRole("tab", {name: "원문", exact: true}).click();
+    await page.locator("#confirm-dialog").getByRole("button", {name: "계속 편집", exact: true}).click();
+    assert.equal(await page.locator("#doc-edit-form").isVisible(), true);
+    ctm("write", "--scope", "demo", "deploy.md", "--description", "동시 수정된 배포 설명");
+    await page.locator("#edit-verify").uncheck();
     await button("저장").click();
-    await page.locator("#doc-editor").waitFor({state: "hidden"});
+    await page.locator("#doc-edit-form").waitFor({state: "hidden"});
     await page.locator("#doc-content").getByText("editsentinel", {exact: false}).waitFor();
+    assert.match(await page.locator("#doc-content .meta").innerText(), /동시 수정된 배포 설명/);
+    assert.match(await page.locator("#doc-content .meta").innerText(), /docs\/extra\.md/);
+    assert.match(await page.locator("#doc-content .meta").innerText(), /demoted/);
+
+    await page.locator("#doc-more").click();
+    await page.locator("#doc-menu").getByRole("menuitem", {name: "편집", exact: true}).click();
+    await page.locator("#doc-edit-form").waitFor({state: "visible"});
+    assert.equal(await page.locator("#edit-verify").isChecked(), false);
+    await page.locator("#edit-body").fill("# 배포\n\n웹 충돌 본문\n\neditsentinel");
+    ctm("write", "--scope", "demo", "deploy.md", "--body", "# 배포\n\nCLI 충돌 본문\n\neditsentinel");
+    await button("저장").click();
+    await page.locator("#doc-conflict").waitFor({state: "visible"});
+    assert.match(await page.locator("#doc-conflict").innerText(), /충돌 항목/);
+    await page.locator("#doc-reload-latest").click();
+    await page.locator("#doc-edit-form").waitFor({state: "hidden"});
+    assert.equal(await page.locator("#confirm-dialog").isVisible(), false);
+    await page.locator("#doc-content").getByText("CLI 충돌 본문", {exact: false}).waitFor();
+
+    await page.goto(base + "/?view=doc&path=knowledge/log.md");
+    await page.locator("#doc-content .markdown").waitFor();
+    assert.equal(await page.locator("#doc-more-wrap").isVisible(), true);
+    await page.locator("#doc-more").click();
+    assert.equal(await page.locator("#doc-edit").isDisabled(), true);
+    assert.equal(await page.locator("#doc-edit-reason").isVisible(), true);
+    assert.equal(await page.locator("#doc-delete").isVisible(), false);
+    await page.keyboard.press("Escape");
+
+    await page.goto(base + "/?view=doc&path=specs/demo/search-sort/aux.md");
+    await page.locator("#doc-content .markdown").waitFor();
+    await page.locator("#doc-more").click();
+    assert.equal(await page.locator("#doc-edit").isDisabled(), true);
+    assert.equal(await page.locator("#doc-edit-reason").isVisible(), true);
+    assert.equal(await page.locator("#doc-delete").isVisible(), true);
+    await page.keyboard.press("Escape");
+
+    await page.goto(base + "/?view=doc&path=specs/demo/search-sort/spec.md");
+    await page.locator("#doc-content .markdown").waitFor();
+    await page.locator("#doc-more").click();
+    await page.locator("#doc-menu").getByRole("menuitem", {name: "편집", exact: true}).click();
+    await page.locator("#doc-edit-form").waitFor({state: "visible"});
+    assert.equal(await page.locator("#edit-verify").isChecked(), true);
+    await page.locator("#edit-description").fill("구조화 편집된 스펙 설명");
+    await button("저장").click();
+    await page.locator("#doc-edit-form").waitFor({state: "hidden"});
+    assert.match(await page.locator("#doc-content .meta").innerText(), /구조화 편집된 스펙 설명/);
+    assert.match(await page.locator("#doc-content .meta").innerText(), /human-reviewed/);
+
+    await page.goto(base + "/?view=doc&path=tasks/demo/long-standalone.md");
+    await page.locator("#doc-content .markdown").waitFor();
+    await page.locator("#doc-more").click();
+    await page.locator("#doc-menu").getByRole("menuitem", {name: "편집", exact: true}).click();
+    await page.locator("#doc-edit-form").waitFor({state: "visible"});
+    const doneWhenVal = await page.locator("#edit-done-when").inputValue();
+    assert.match(doneWhenVal, /\[x\] 줄바꿈 확인/);
+    assert.match(doneWhenVal, /\[ \] 두 번째 조건/);
+    await page.locator("#edit-done-when").fill(doneWhenVal + "\n세 번째 조건");
+    await page.locator("#edit-next").fill("다음 작업 확인");
+    await button("저장").click();
+    await page.locator("#doc-edit-form").waitFor({state: "hidden"});
+    assert.match(await page.locator("#doc-content .meta").innerText(), /1\/3/);
+    await page.locator("#doc-content").getByText("다음 작업 확인", {exact: false}).waitFor();
+
+    await page.goto(base + "/?view=doc&path=knowledge/workspaces/demo/deploy.md");
+    await page.locator("#doc-content .markdown").waitFor();
 
     await page.keyboard.press("Control+k");
     await page.locator("#query").fill("editsentinel");
@@ -294,7 +375,7 @@ function seed() {
     await page.locator("#history-list .file-row").first().waitFor();
     await page.locator("#history-list .file-row").first().click();
     await page.locator("#change-diff .diff-added").first().waitFor();
-    assert.match(await page.locator("#change-diff").innerText(), /editsentinel/);
+    assert.match(await page.locator("#change-diff").innerText(), /다음 작업 확인/);
     await button("이 변경 되돌리기").click();
     await page.locator("#confirm-dialog").getByRole("button", {name: "되돌리기", exact: true}).click();
     await page.locator("#attention-view").waitFor();
@@ -368,6 +449,20 @@ function seed() {
       assert.ok(popBox && popBox.x >= 0 && popBox.x + popBox.width <= width + 1, width + "px search popover clipped");
       await page.keyboard.press("Escape");
       await page.keyboard.press("Escape");
+      await page.goto(base + "/?view=doc&path=knowledge/workspaces/demo/deploy.md");
+      await page.locator("#doc-content .markdown").waitFor();
+      await page.locator("#doc-more").click();
+      await page.locator("#doc-menu").getByRole("menuitem", {name: "편집", exact: true}).click();
+      await page.locator("#doc-edit-form").waitFor({state: "visible"});
+      await fits(width + "px doc-edit-knowledge");
+      await page.locator("#doc-cancel").click();
+      await page.goto(base + "/?view=doc&path=tasks/demo/long-standalone.md");
+      await page.locator("#doc-content .markdown").waitFor();
+      await page.locator("#doc-more").click();
+      await page.locator("#doc-menu").getByRole("menuitem", {name: "편집", exact: true}).click();
+      await page.locator("#doc-edit-form").waitFor({state: "visible"});
+      await fits(width + "px doc-edit-task");
+      await page.locator("#doc-cancel").click();
     }
     assert.deepEqual(errors, []);
     console.log("Browser checks passed.");

@@ -1022,44 +1022,6 @@ func (h Home) DeleteDoc(target, space, reason string) (string, error) {
 	return rel, h.commit("문서 삭제: "+rel, paths...)
 }
 
-func (h Home) Edit(rel, content, base string) error {
-	if !documentPath(rel) {
-		return ErrInvalidPath
-	}
-	unlock, err := h.Lock()
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	current, err := os.ReadFile(h.path(rel))
-	if os.IsNotExist(err) {
-		return ErrNotFound
-	}
-	if err != nil {
-		return err
-	}
-	if string(current) != base {
-		return errf("%w. 문서를 다시 열어 주세요", ErrConflict)
-	}
-	if err := writeFile(h.path(rel), content); err != nil {
-		return err
-	}
-	paths := []string{rel}
-	if _, layer, _, _ := locate(rel); layer == LayerKnowledge {
-		synced, err := h.syncIndexesUnlocked()
-		if err != nil {
-			return err
-		}
-		logPath, err := h.appendLog("Edited `" + rel + "` (human)")
-		if err != nil {
-			return err
-		}
-		paths = append(paths, logPath)
-		paths = append(paths, synced...)
-	}
-	return h.commit("직접 수정: "+rel, paths...)
-}
-
 type Neighbor struct {
 	Path        string `json:"path"`
 	Title       string `json:"title"`

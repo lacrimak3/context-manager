@@ -197,12 +197,6 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 			result["task_sections"] = detail.TaskSections
 		}
 		return result, nil
-	case operation == "doc" && post:
-		var request struct{ Path, Content, Base string }
-		if err := decode(&request); err != nil {
-			return nil, err
-		}
-		return object{"path": request.Path}, h.Edit(request.Path, request.Content, request.Base)
 	case operation == "concept-update" && post:
 		var request struct {
 			Path string `json:"path"`

@@ -73,6 +73,9 @@
           <div id="doc-more-wrap" class="actions-menu">
             <button id="doc-more" class="icon-button" type="button" aria-label="더보기" aria-haspopup="menu" aria-expanded="false" aria-controls="doc-menu"><span data-icon="more"></span></button>
             <div id="doc-menu" class="dropdown-menu" role="menu" aria-labelledby="doc-more" hidden>
+              <button id="doc-edit" type="button" role="menuitem">편집</button>
+              <p id="doc-edit-reason" class="menu-hint" hidden></p>
+              <hr id="doc-menu-sep">
               <button id="doc-delete" class="danger-text" type="button" role="menuitem">문서 삭제</button>
             </div>
           </div>
@@ -85,16 +88,12 @@
           <div id="doc-verify-actions" class="editor-actions" hidden>
             <button id="doc-verify" class="quiet-button" type="button">확인 표시</button>
           </div>
-          <div id="doc-actions" class="editor-actions" hidden>
-            <button id="doc-edit" class="quiet-button" type="button"><span data-icon="edit"></span>편집</button>
-            <button id="doc-cancel" class="quiet-button" type="button" hidden>취소</button>
-            <button id="doc-save" class="primary-button" type="button" hidden>저장</button>
-          </div>
         </div>
         <p id="doc-error" class="inline-error" role="alert"></p>
+        <div id="doc-conflict" class="conflict-box" role="alert" hidden></div>
         <article id="doc-content" class="file-content" role="tabpanel" aria-labelledby="doc-tab-content"></article>
         <article id="doc-source" class="file-content raw-file" role="tabpanel" aria-labelledby="doc-tab-source" hidden>
-          <pre id="doc-raw"></pre><textarea id="doc-editor" class="source-editor" aria-label="원문 편집" spellcheck="false" hidden></textarea>
+          <pre id="doc-raw"></pre>
         </article>
       </div>
     </section>
