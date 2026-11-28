@@ -561,7 +561,13 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 		}
 		return object{"source": request.Source}, h.SkillResolve(request.Source, request.Action)
 	case operation == "help" && !post:
-		return object{"pages": web.Help, "setup": core.Setup(), "start_guide": core.Guide("start", "")}, nil
+		return object{
+			"pages":       web.Help,
+			"setup":       core.Setup(),
+			"start_guide": core.Guide("start", ""),
+			"spec_guide":  core.Guide("spec-guide", ""),
+			"task_guide":  core.Guide("task-guide", ""),
+		}, nil
 	case operation == "start-preview" && !post:
 		ws := strings.TrimSpace(get("scope"))
 		if ws == "" {

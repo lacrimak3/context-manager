@@ -1498,12 +1498,19 @@ async function openHelp(p, current) {
     const result = await api("help");
     if (current !== epoch) return;
     const pages = result.pages || [];
-    if (p.command === "setup" || p.command === "start-guide") {
+    if (p.command === "setup" || p.command === "start-guide" || p.command === "spec-guide" || p.command === "task-guide") {
+      const guides = {
+        setup: {title: "진입 방법", command: "ctm setup", text: result.setup},
+        "start-guide": {title: "시작 사용법", command: "ctm start", text: result.start_guide},
+        "spec-guide": {title: "스펙 작성 기준", command: "ctm spec guide", text: result.spec_guide},
+        "task-guide": {title: "작업 작성 기준", command: "ctm task guide", text: result.task_guide}
+      };
+      const item = guides[p.command];
       $("help-list").hidden = true;
       $("help-content").hidden = false;
-      $("help-title").textContent = p.command === "setup" ? "진입 방법" : "시작 사용법";
-      $("help-command").textContent = p.command === "setup" ? "ctm setup" : "ctm start";
-      $("help-text").textContent = p.command === "setup" ? result.setup : result.start_guide;
+      $("help-title").textContent = item.title;
+      $("help-command").textContent = item.command;
+      $("help-text").textContent = item.text || "";
       return;
     }
     const page = pages.find(item => item.command === p.command);
@@ -1543,6 +1550,10 @@ async function openHelp(p, current) {
     addSection("진입", [
       row("진입 방법", {sub: "AGENTS.md · CLAUDE.md에 CTM 연결", iconName: "book", onClick: () => go({view: "help", command: "setup"})}),
       row("시작 사용법", {sub: "ctm start 출력에 포함되는 에이전트 안내", iconName: "book", onClick: () => go({view: "help", command: "start-guide"})})
+    ]);
+    addSection("작성 기준", [
+      row("스펙 작성 기준", {sub: "요구사항·설계 결정·검증 기준 작성 밀도와 예시", iconName: "book", onClick: () => go({view: "help", command: "spec-guide"})}),
+      row("작업 작성 기준", {sub: "수직 슬라이스 분할 점검, 목표·완료 조건·다음 행동 기준", iconName: "book", onClick: () => go({view: "help", command: "task-guide"})})
     ]);
     const topPages = pages.filter(item => !item.parent);
     const childCount = cmd => pages.filter(item => item.parent === cmd).length;

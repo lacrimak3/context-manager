@@ -500,6 +500,14 @@ function seed() {
     await page.locator("#help-list").getByRole("button", {name: /진입 방법/}).click();
     await page.locator("#help-text").getByText("AGENTS.md", {exact: false}).waitFor();
     await page.locator("#help-back").click();
+    await page.locator("#help-list").getByRole("button", {name: /스펙 작성 기준/}).click();
+    await page.locator("#help-command").getByText("ctm spec guide", {exact: true}).waitFor();
+    await page.locator("#help-text").getByText("저장 전 체크리스트", {exact: false}).waitFor();
+    await page.locator("#help-back").click();
+    await page.locator("#help-list").getByRole("button", {name: /작업 작성 기준/}).click();
+    await page.locator("#help-command").getByText("ctm task guide", {exact: true}).waitFor();
+    await page.locator("#help-text").getByText("분할 전 점검", {exact: false}).waitFor();
+    await page.locator("#help-back").click();
     await page.locator("#help-list").getByRole("button", {name: /ctm spec/}).click();
     await page.locator("#help-subcommands").getByRole("button", {name: /ctm spec add/}).click();
     await page.locator("#help-text").getByText("R1", {exact: false}).waitFor();
@@ -528,7 +536,7 @@ function seed() {
     assert.equal(await page.locator("html").getAttribute("data-theme"), "dark");
     for (const width of [390, 320]) {
       await page.setViewportSize({width, height: 780});
-      for (const query of [{}, {view: "space", id: "demo", tab: "concepts"}, {view: "space", id: "demo", tab: "concepts", status: "draft"}, {view: "space", id: "demo", tab: "concepts", status: "deprecated"}, {view: "space", id: "demo", tab: "specs"}, {view: "space", id: "demo", tab: "specs", status: "all"}, {view: "space", id: "demo", tab: "tasks"}, {view: "space", id: "demo", tab: "tasks", status: "all"}, {view: "doc", path: "knowledge/workspaces/demo/deploy.md"}, {view: "doc", path: "knowledge/workspaces/demo/draft-guide.md"}, {view: "doc", path: "knowledge/workspaces/demo/legacy.md"}, {view: "doc", path: "specs/demo/search-sort/spec.md"}, {view: "doc", path: "tasks/demo/sort-verify.md"}, {view: "doc", path: "tasks/demo/long-standalone.md"}, {view: "attention"}, {view: "skills"}, {view: "help"}, {view: "help", command: "start-preview", scope: "demo"}]) {
+      for (const query of [{}, {view: "space", id: "demo", tab: "concepts"}, {view: "space", id: "demo", tab: "concepts", status: "draft"}, {view: "space", id: "demo", tab: "concepts", status: "deprecated"}, {view: "space", id: "demo", tab: "specs"}, {view: "space", id: "demo", tab: "specs", status: "all"}, {view: "space", id: "demo", tab: "tasks"}, {view: "space", id: "demo", tab: "tasks", status: "all"}, {view: "doc", path: "knowledge/workspaces/demo/deploy.md"}, {view: "doc", path: "knowledge/workspaces/demo/draft-guide.md"}, {view: "doc", path: "knowledge/workspaces/demo/legacy.md"}, {view: "doc", path: "specs/demo/search-sort/spec.md"}, {view: "doc", path: "tasks/demo/sort-verify.md"}, {view: "doc", path: "tasks/demo/long-standalone.md"}, {view: "attention"}, {view: "skills"}, {view: "help"}, {view: "help", command: "spec-guide"}, {view: "help", command: "task-guide"}, {view: "help", command: "start-preview", scope: "demo"}]) {
         await page.goto(base + "/?" + new URLSearchParams(query));
         await page.waitForLoadState("networkidle");
         await fits(width + "px " + (query.view || "overview"));

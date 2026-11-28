@@ -156,40 +156,40 @@ func mcpTools() []mcpTool {
 		},
 		{
 			Name:        "spec_add",
-			Description: "Create an OKF v0.3 spec document under specs/<workspace>/<slug>/spec.md.",
+			Description: "Create an OKF v0.3 spec document under specs/<workspace>/<slug>/spec.md. Read ctm:///guides/spec.md first; avoid one-line summaries—include out-of-scope boundaries, normal/edge/error conditions, decision rationale, and verification commands with prior-art test paths.",
 			InputSchema: schema(map[string]any{
 				"scope":        prop("string", "Workspace name"),
 				"id":           prop("string", "Spec slug ID"),
 				"title":        prop("string", "Spec title"),
 				"description":  prop("string", "Short summary"),
 				"status":       prop("string", "draft or active"),
-				"intent":       prop("string", "Why this change is needed"),
-				"requirements": strArr("Requirements or stories (auto-assigned R1, R2... unless prefixed)"),
-				"decisions":    strArr("Design decisions (auto-assigned D1, D2... unless prefixed)"),
-				"questions":    strArr("Open questions (auto-assigned Q1, Q2... unless prefixed)"),
-				"verification": prop("string", "Verification strategy"),
+				"intent":       prop("string", "Why this change is needed and explicit out-of-scope boundary"),
+				"requirements": strArr("Requirements or stories with observable normal, edge, and error conditions (auto-assigned R1, R2... unless prefixed; see ctm:///guides/spec.md)"),
+				"decisions":    strArr("Design decisions with rationale and trade-offs (auto-assigned D1, D2... unless prefixed; see ctm:///guides/spec.md)"),
+				"questions":    strArr("Open questions for unresolved decisions rather than guessing (auto-assigned Q1, Q2... unless prefixed)"),
+				"verification": prop("string", "Executable verification commands, external behavior criteria, and prior-art test paths (see ctm:///guides/spec.md)"),
 				"sources":      strArr("Reference knowledge or source paths"),
-				"body":         prop("string", "Optional full Markdown body"),
+				"body":         prop("string", "Optional full Markdown body following ctm:///guides/spec.md"),
 				"by":           prop("string", "Actor identifier (default: agent:mcp)"),
 				"verify":       prop("boolean", "Record verification entry together with creation"),
 			}, "scope", "id", "title"),
 		},
 		{
 			Name:        "spec_update",
-			Description: "Update an existing workspace spec. Editing a verified spec demotes it for re-verification.",
+			Description: "Update an existing workspace spec. Editing a verified spec demotes it for re-verification. Follow ctm:///guides/spec.md to keep normal/edge/error conditions, decision rationale, and verification criteria concrete.",
 			InputSchema: schema(map[string]any{
 				"scope":        prop("string", "Workspace name"),
 				"id":           prop("string", "Spec slug ID"),
 				"title":        prop("string", "Spec title"),
 				"description":  prop("string", "Short summary"),
 				"status":       prop("string", "draft, active, or deprecated"),
-				"intent":       prop("string", "Why this change is needed"),
-				"requirements": strArr("Requirements or stories"),
-				"decisions":    strArr("Design decisions"),
-				"questions":    strArr("Open questions"),
-				"verification": prop("string", "Verification strategy"),
+				"intent":       prop("string", "Why this change is needed and explicit out-of-scope boundary"),
+				"requirements": strArr("Requirements or stories with observable normal, edge, and error conditions (see ctm:///guides/spec.md)"),
+				"decisions":    strArr("Design decisions with rationale and trade-offs (see ctm:///guides/spec.md)"),
+				"questions":    strArr("Open questions for unresolved decisions"),
+				"verification": prop("string", "Executable verification commands, external behavior criteria, and prior-art test paths (see ctm:///guides/spec.md)"),
 				"sources":      strArr("Reference knowledge or source paths"),
-				"body":         prop("string", "Optional full Markdown body"),
+				"body":         prop("string", "Optional full Markdown body following ctm:///guides/spec.md"),
 				"by":           prop("string", "Actor identifier (default: agent:mcp)"),
 				"verify":       prop("boolean", "Record verification entry together with update"),
 				"base":         prop("string", "Optional base commit hash from spec_show or read for 3-way merge conflict protection"),
@@ -241,7 +241,7 @@ func mcpTools() []mcpTool {
 		},
 		{
 			Name:        "task_add",
-			Description: "Add a new OKF v0.3 task (type: task) to a workspace.",
+			Description: "Add a new OKF v0.3 task (type: task) to a workspace. Read ctm:///guides/task.md first; split into independently verifiable vertical slices with concrete goal/decisions/out-of-scope, normal/edge/error done_when criteria, and entry files/prior-art tests/commands in next.",
 			InputSchema: schema(map[string]any{
 				"scope":       prop("string", "Workspace name"),
 				"title":       prop("string", "Task title"),
@@ -250,10 +250,10 @@ func mcpTools() []mcpTool {
 				"spec":        prop("string", "Optional spec ID"),
 				"covers":      strArr("Spec item IDs covered by this task (e.g. R1, R3)"),
 				"depends_on":  strArr("Blocking predecessor task IDs"),
-				"goal":        prop("string", "Goal and out-of-scope boundary"),
-				"done_when":   strArr("Verifiable checklist criteria"),
+				"goal":        prop("string", "Observable goal, applied spec decisions (D), and out-of-scope boundary (avoid file path lists; see ctm:///guides/task.md)"),
+				"done_when":   strArr("Verifiable checklist covering normal, edge, and error cases plus verification commands (see ctm:///guides/task.md)"),
 				"current":     prop("string", "Current factual state"),
-				"next":        prop("string", "Immediate next action with concrete paths or commands"),
+				"next":        prop("string", "Immediate next action with concrete entry file paths, prior-art test patterns, and verification commands (see ctm:///guides/task.md)"),
 				"owner":       prop("string", "Owner name"),
 				"priority":    prop("string", "high, normal, or low"),
 				"status":      prop("string", "todo, doing, waiting, or review"),
@@ -262,7 +262,7 @@ func mcpTools() []mcpTool {
 		},
 		{
 			Name:        "task_update",
-			Description: "Update an existing workspace task.",
+			Description: "Update an existing workspace task. Follow ctm:///guides/task.md so a fresh session can resume directly from goal, done_when, current, and next.",
 			InputSchema: schema(map[string]any{
 				"scope":       prop("string", "Workspace name"),
 				"id":          prop("string", "Task ID"),
@@ -271,10 +271,10 @@ func mcpTools() []mcpTool {
 				"spec":        prop("string", "Optional spec ID"),
 				"covers":      strArr("Spec item IDs covered by this task"),
 				"depends_on":  strArr("Blocking predecessor task IDs"),
-				"goal":        prop("string", "Goal and out-of-scope boundary"),
-				"done_when":   strArr("Verifiable checklist criteria"),
+				"goal":        prop("string", "Observable goal, applied spec decisions (D), and out-of-scope boundary (see ctm:///guides/task.md)"),
+				"done_when":   strArr("Verifiable checklist covering normal, edge, and error cases plus verification commands (see ctm:///guides/task.md)"),
 				"current":     prop("string", "Current factual state"),
-				"next":        prop("string", "Immediate next action"),
+				"next":        prop("string", "Immediate next action with concrete entry file paths, prior-art test patterns, and verification commands (see ctm:///guides/task.md)"),
 				"owner":       prop("string", "Owner name"),
 				"priority":    prop("string", "high, normal, or low"),
 				"status":      prop("string", "todo, doing, waiting, or review"),
@@ -402,6 +402,14 @@ func handleMCPRequest(h core.Home, req rpcRequest) rpcResponse {
 		})
 	case "resources/list":
 		resources := []map[string]any{}
+		for _, g := range core.BuiltinGuides() {
+			resources = append(resources, map[string]any{
+				"uri":         g.URI,
+				"name":        g.Title,
+				"description": g.Description,
+				"mimeType":    "text/markdown",
+			})
+		}
 		items, _ := h.Resources()
 		for _, item := range items {
 			entry := map[string]any{
@@ -421,6 +429,19 @@ func handleMCPRequest(h core.Home, req rpcRequest) rpcResponse {
 		}
 		if err := json.Unmarshal(req.Params, &params); err != nil {
 			return fail(-32602, "invalid params")
+		}
+		if strings.HasPrefix(params.URI, "ctm:///guides/") {
+			text, found := core.GuideByURI(params.URI)
+			if !found {
+				return fail(-32002, "가이드를 찾을 수 없습니다: "+params.URI)
+			}
+			return ok(map[string]any{
+				"contents": []map[string]any{{
+					"uri":      params.URI,
+					"mimeType": "text/markdown",
+					"text":     text,
+				}},
+			})
 		}
 		rel := strings.TrimPrefix(params.URI, "ctm:///")
 		doc, err := h.Read(rel, "")

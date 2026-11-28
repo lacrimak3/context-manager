@@ -93,6 +93,7 @@ func (h Home) Validate(scope Scope, checkDrift bool) ([]ValidationIssue, error) 
 		return nil, err
 	}
 	specItemsBySpace := map[string]map[string]map[string]bool{}
+	activeSpecsBySpace := map[string][]Spec{}
 	tasksBySpace := map[string][]Task{}
 	for _, rel := range paths {
 		space, layer, _, ok := locate(rel)
@@ -115,6 +116,17 @@ func (h Home) Validate(scope Scope, checkDrift bool) ([]ValidationIssue, error) 
 					add(rel, "invalid_timestamp", "error", "generated.at이 ISO 8601 형식이 아닙니다: "+doc.Generated.At)
 				}
 			}
+			if checkDrift && !strings.EqualFold(task.Status, "done") {
+				missing := []string{}
+				for _, heading := range []string{sectionGoal, sectionDone, sectionNext} {
+					if section(doc.Body, heading) == "" {
+						missing = append(missing, heading)
+					}
+				}
+				if len(missing) > 0 {
+					add(rel, "empty_task_section", "warning", "비어 있는 작업 섹션: "+strings.Join(missing, ", "))
+				}
+			}
 			continue
 		}
 		if layer == LayerSpecs {
@@ -135,6 +147,18 @@ func (h Home) Validate(scope Scope, checkDrift bool) ([]ValidationIssue, error) 
 					idSet[item.ID] = true
 				}
 				specItemsBySpace[space][spec.ID] = idSet
+				if checkDrift && strings.EqualFold(spec.Status, "active") {
+					activeSpecsBySpace[space] = append(activeSpecsBySpace[space], spec)
+					missing := []string{}
+					for _, heading := range []string{sectionIntent, sectionRequirements, sectionVerification} {
+						if section(doc.Body, heading) == "" {
+							missing = append(missing, heading)
+						}
+					}
+					if len(missing) > 0 {
+						add(rel, "empty_spec_section", "warning", "비어 있는 스펙 섹션: "+strings.Join(missing, ", "))
+					}
+				}
 			}
 			if doc.Generated != nil && doc.Generated.At != "" {
 				if _, ok := parseTimestamp(doc.Generated.At); !ok {
@@ -260,6 +284,32 @@ func (h Home) Validate(scope Scope, checkDrift bool) ([]ValidationIssue, error) 
 	}
 
 	if checkDrift {
+		for space, specs := range activeSpecsBySpace {
+			coveredBySpec := map[string]map[string]bool{}
+			for _, task := range tasksBySpace[space] {
+				if task.Spec == "" {
+					continue
+				}
+				if coveredBySpec[task.Spec] == nil {
+					coveredBySpec[task.Spec] = map[string]bool{}
+				}
+				for _, cov := range task.Covers {
+					coveredBySpec[task.Spec][cov] = true
+				}
+			}
+			for _, spec := range specs {
+				covered := coveredBySpec[spec.ID]
+				uncovered := []string{}
+				for _, item := range spec.Items {
+					if (item.Kind == "R" || item.Kind == "US") && !covered[item.ID] {
+						uncovered = append(uncovered, item.ID)
+					}
+				}
+				if len(uncovered) > 0 {
+					add(spec.Path, "uncovered_requirement", "warning", "작업에 배정되지 않은 요구사항: "+strings.Join(uncovered, ", "))
+				}
+			}
+		}
 		desired, err := h.buildIndexes()
 		if err != nil {
 			return nil, err

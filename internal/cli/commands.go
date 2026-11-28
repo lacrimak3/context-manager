@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -14,12 +15,13 @@ import (
 func (a *app) specCommand() *cobra.Command {
 	root := &cobra.Command{Use: "spec", Short: "진행 중인 변화의 스펙 문서 관리", Args: cobra.NoArgs,
 		Long: "스펙 문서는 진행 중인 변화의 의도, 요구사항, 설계 결정, 미정 사항, 검증 기준을 OKF v0.3 형식(type: spec)으로 담습니다. 장기 지식(knowledge/)과 별개로 specs/<워크스페이스>/<슬러그>/spec.md에 둡니다.\n\n" +
-			"- 쓰기: 의도, 요구사항(선택 US·R 및 범위 밖), 설계 결정(D), 미정 사항(Q), 검증 기준을 작성합니다. 문서별 ID(R1, D1, Q1)는 재번호하지 않으며, 파일 경로 대신 외부 행동과 계약 중심으로 적습니다.\n" +
+			"- 작성 전 기준: 스펙을 만들기 전에 ctm spec guide로 전체 작성 기준·체크리스트·완성 예시를 확인합니다.\n" +
+			"- 쓰기 밀도: 요구사항(R/US)은 한 줄 요약이 아니라 정상·경계·오류 조건을 하위 불릿으로 적고, 설계 결정(D)에는 이유를, 의도에는 범위 밖을, 검증 기준에는 실행 명령과 참고 테스트 패턴을 적습니다. 긴 본문은 --file -로 표준 입력에서 넘깁니다.\n" +
 			"- 승인: 미정 사항을 spec resolve로 해소한 뒤 ctm verify <슬러그> --by human으로 확인합니다. 승인된 스펙을 수정하면 확인 상태가 풀립니다.\n" +
 			"- 나누기: task add --spec <슬러그> --covers R1로 단독 검증 가능한 수직 슬라이스 작업을 만듭니다. 작업 목록과 커버리지는 tasks/에서 자동 집계됩니다.\n" +
 			"- 끝내기: 미해결 Q와 미완료 작업이 없어야 spec done으로 완료할 수 있습니다. 출력되는 설계 결정(D) 중 남길 내용은 ctm write로 지식에 기록합니다.",
 		RunE: func(*cobra.Command, []string) error {
-			return fmt.Errorf("spec add, update, resolve, list, show, done, rm 중 하나를 지정하세요")
+			return fmt.Errorf("spec add, update, resolve, list, show, done, rm, guide 중 하나를 지정하세요")
 		}}
 	const scopeUsage = "워크스페이스 이름 (기본: CTM_SCOPE)"
 	specFields := func(cmd *cobra.Command, update bool) func() (core.SpecInput, error) {
@@ -28,20 +30,21 @@ func (a *app) specCommand() *cobra.Command {
 		flags.String("status", "", "draft, active, deprecated")
 		flags.String("by", "", "작성자 식별자 (기본: agent:ctm)")
 		flags.Bool("verify", false, "작성과 동시에 확인 기록 남기기")
-		flags.String("intent", "", "변화의 의도와 배경")
-		flags.StringArray("req", nil, "요구사항·유저 스토리·범위 밖 (ID 생략 시 R1.. 자동, '범위 밖: ...' 허용, 여러 번 지정)")
-		flags.StringArray("decision", nil, "설계 결정 (ID 생략 시 D1.. 자동, 여러 번 지정)")
+		flags.String("intent", "", "변화의 의도와 배경 (범위 밖 포함)")
+		flags.StringArray("req", nil, "요구사항·유저 스토리·범위 밖 (정상·경계·오류 포함, ID 생략 시 R1.. 자동, 여러 번 지정)")
+		flags.StringArray("decision", nil, "설계 결정과 이유 (ID 생략 시 D1.. 자동, 여러 번 지정)")
 		flags.StringArray("question", nil, "미정 사항 (ID 생략 시 Q1.. 자동, 여러 번 지정)")
-		flags.String("verification", "", "검증 기준")
+		flags.String("verification", "", "검증 기준 (실행 명령·외부 행동·기존 테스트 패턴)")
 		flags.StringArray("source", nil, "참고 지식·근거 경로 (여러 번 지정)")
 		flags.String("body", "", "마크다운 본문 전체")
-		flags.String("file", "", "본문을 읽어 올 파일 경로")
+		flags.String("file", "", "본문을 읽어 올 파일 경로 ('-'이면 표준 입력)")
 		if update {
 			flags.String("title", "", "스펙 제목")
 			flags.String("base", "", "동시 수정 보호용 기준 커밋 (spec show·read 출력의 base)")
 		}
 		return func() (core.SpecInput, error) {
 			in := core.SpecInput{}
+			bodySet := false
 			fileSet := false
 			flags.Visit(func(f *pflag.Flag) {
 				switch f.Name {
@@ -89,15 +92,25 @@ func (a *app) specCommand() *cobra.Command {
 					}
 					in.Sources = core.Some(refs)
 				case "body":
+					bodySet = true
 					v, _ := flags.GetString("body")
 					in.Body = core.Some(v)
 				case "file":
 					fileSet = true
 				}
 			})
+			if bodySet && fileSet {
+				return in, fmt.Errorf("--body와 --file은 함께 지정할 수 없습니다")
+			}
 			if fileSet {
 				filePath, _ := flags.GetString("file")
-				raw, err := os.ReadFile(filePath)
+				var raw []byte
+				var err error
+				if filePath == "-" {
+					raw, err = io.ReadAll(cmd.InOrStdin())
+				} else {
+					raw, err = os.ReadFile(filePath)
+				}
 				if err != nil {
 					return in, run(err)
 				}
@@ -107,7 +120,26 @@ func (a *app) specCommand() *cobra.Command {
 		}
 	}
 	add := &cobra.Command{Use: "add SLUG TITLE", Short: "스펙 만들기", Args: cobra.ExactArgs(2),
-		Example: `  ctm spec add --scope my-workspace raw-ingest "raw 원본 보관" --description "외부 원문 보관 및 정리" --req "원본 보관·조회·삭제" --decision "raw/는 .gitignore 제외" --question "업로드 크기 제한"`}
+		Long: "새 세션이 스펙만 보고 구현·검증할 수 있는 밀도로 작성합니다. 작성 전에 ctm spec guide를 확인하세요.\n\n" +
+			"- 의도에 범위 밖을 명시하고, 요구사항(R)에는 정상·경계·오류 조건을 함께 적습니다.\n" +
+			"- 설계 결정(D)에는 선택 이유를, 검증 기준에는 실행 명령과 참고할 기존 테스트 패턴을 적습니다.\n" +
+			"- 본문이 길면 heredoc과 --file -로 표준 입력에서 마크다운 전체를 넘기면 이스케이프 부담을 줄일 수 있습니다.",
+		Example: "  cat <<'EOF' | ctm spec add --scope my-workspace webhook-auth \"웹훅 서명 검증\" --description \"HMAC-SHA256 서명과 타임스탬프 검증 도입\" --file -\n" +
+			"  # 웹훅 서명 검증\n\n" +
+			"  ## 의도\n" +
+			"  외부 웹훅 위조 요청을 차단한다.\n" +
+			"  - **범위 밖**: 관리자 UI, 결제사 추가\n\n" +
+			"  ## 요구사항\n" +
+			"  - **R1**: 요청 본문 원문과 시크릿의 HMAC-SHA256 서명과 ±5분 타임스탬프를 검증한다\n" +
+			"    - 정상: 유효한 서명과 시간 범위 내 요청만 핸들러로 전달한다\n" +
+			"    - 오류: 서명 불일치·헤더 누락·만료 요청은 401을 반환한다\n\n" +
+			"  ## 설계 결정\n" +
+			"  - **D1**: 서명 검증을 HTTP 미들웨어로 분리한다 (이유: 핸들러별 중복 방지)\n\n" +
+			"  ## 미정 사항\n" +
+			"  (없음)\n\n" +
+			"  ## 검증 기준\n" +
+			"  - 단위·통합 테스트 통과 (기존 패턴 참고: tests/webhook/signature.test.ts)\n" +
+			"  EOF"}
 	addInput := specFields(add, false)
 	add.RunE = func(cmd *cobra.Command, args []string) error {
 		id, err := workspace(cmd)
@@ -130,7 +162,7 @@ func (a *app) specCommand() *cobra.Command {
 		return nil
 	}
 	update := &cobra.Command{Use: "update SLUG", Short: "스펙 상태와 내용 바꾸기", Args: cobra.ExactArgs(1),
-		Long: "지정한 항목만 바뀌고 나머지는 유지됩니다. 승인된 스펙을 수정하면 확인 상태가 풀립니다."}
+		Long: "지정한 항목만 바뀌고 나머지는 유지됩니다. 승인된 스펙을 수정하면 확인 상태가 풀립니다. 작성 밀도 기준은 ctm spec guide에서 확인하고, 긴 본문은 --file -로 넘깁니다."}
 	updateInput := specFields(update, true)
 	update.RunE = func(cmd *cobra.Command, args []string) error {
 		id, err := workspace(cmd)
@@ -297,23 +329,34 @@ func (a *app) specCommand() *cobra.Command {
 		a.line("삭제: %s (%s)", spec.Title, spec.ID)
 		return nil
 	}
+	guide := &cobra.Command{Use: "guide", Short: "스펙 작성 기준과 예시 보기", Args: cobra.NoArgs,
+		RunE: func(*cobra.Command, []string) error {
+			text := core.Guide("spec-guide", "")
+			fmt.Fprint(a.out, text)
+			if !strings.HasSuffix(text, "\n") {
+				a.line("")
+			}
+			return nil
+		}}
 	for _, cmd := range []*cobra.Command{add, update, resolve, list, show, done, rm} {
 		cmd.Flags().String("scope", "", scopeUsage)
 		root.AddCommand(cmd)
 	}
+	root.AddCommand(guide)
 	return root
 }
 
 func (a *app) taskCommand() *cobra.Command {
 	root := &cobra.Command{Use: "task", Short: "여러 세션에 걸친 작업을 기록하고 이어가기", Args: cobra.NoArgs,
 		Long: "작업 문서는 OKF v0.3 형식(type: task)으로 진행 중인 실행 단위의 계약과 세션 핸드오프를 담습니다. 이어받는 세션이 이 문서만 읽고 시작할 수 있어야 합니다.\n\n" +
+			"- 작성 전 기준: 작업을 만들거나 나눌 때 먼저 ctm task guide로 분할 점검·작성 밀도·완성 예시를 확인합니다.\n" +
 			"- 나누기: 신선한 세션 1~2회 안에서 단독 검증 가능한 수직 슬라이스마다 add로 만듭니다. 선행 작업이 필요하면 --depends-on으로, 스펙에 속하면 --spec과 --covers(예: R1)로 연결합니다.\n" +
-			"- 쓰기: 목표(범위 밖 포함)와 완료 조건(체크리스트)은 외부에서 검증 가능한 행동으로 적고 파일 경로를 피합니다. 현재 상황과 다음 행동에만 방금 확인한 사실과 바로 열 파일 경로·명령을 적습니다.\n" +
+			"- 쓰기 밀도: 목표에는 달성 결과·적용 결정(D)·범위 밖을 적고, 완료 조건은 정상·경계·오류 3축의 검증 가능한 항목으로 적습니다. 현재 상황과 다음 행동에만 바로 열 진입 파일 경로, 참고 테스트 패턴, 구체 검증 명령을 적습니다.\n" +
 			"- 이어가기: 사용자의 지시가 우선입니다. 지시가 없거나 이어가라고 했을 때 next로 내 진행 중 작업이나 프론티어(선행 완료·미선점) 작업을 읽고, 맡은 작업은 update --status doing --owner <내 이름>으로 표시합니다. owner가 다른 작업은 건드리지 않습니다.\n" +
 			"- 넘기기: 실제 검증을 통과한 완료 조건만 check로 표시합니다. 멈추기 전에 --current와 --next를 갱신하고, 사용자 입력을 기다리면 --status waiting, 확인을 기다리면 --status review로 둡니다.\n" +
 			"- 끝내기: 모든 완료 조건이 체크돼야 done으로 완료할 수 있습니다(미체크 항목이 있으면 차단). 완료된 작업은 status: done으로 유지되며 기본 목록에서는 숨겨집니다.",
 		RunE: func(*cobra.Command, []string) error {
-			return fmt.Errorf("task add, update, check, uncheck, list, show, next, done 중 하나를 지정하세요")
+			return fmt.Errorf("task add, update, check, uncheck, list, show, next, done, guide 중 하나를 지정하세요")
 		}}
 	const scopeUsage = "워크스페이스 이름 (기본: CTM_SCOPE)"
 	fields := func(cmd *cobra.Command, update bool) func() core.TaskInput {
@@ -395,7 +438,18 @@ func (a *app) taskCommand() *cobra.Command {
 		}
 	}
 	add := &cobra.Command{Use: "add TITLE", Short: "작업 만들기", Args: cobra.ExactArgs(1),
-		Example: `  ctm task add --scope my-workspace "검색 결과 정렬 수정" --id search-sort-tie --spec search-fix --covers R1 --goal "동점일 때 순서가 일정하다. 범위 밖: UI 변경" --done-when "동점 순서 테스트 통과" --next "internal/ctm/search.go 정렬 조건 확인"`}
+		Long: "새 세션이 작업 문서만 읽고 바로 구현·검증할 수 있는 밀도로 작성합니다. 작성 전에 ctm task guide를 확인하세요.\n\n" +
+			"- 목표에는 달성 결과, 적용 결정(D), 범위 밖을 적고 파일 경로 나열은 피합니다.\n" +
+			"- 완료 조건(--done-when)은 정상·경계·오류 3축과 실행할 검증 명령으로 적습니다.\n" +
+			"- 다음 행동(--next)에는 바로 열 진입 파일 경로, 참고 테스트 패턴, 구체 검증 명령을 적습니다.\n" +
+			"- --goal, --current, --next에는 여러 줄 마크다운(불릿·표·코드 블록)을 그대로 넣을 수 있습니다.",
+		Example: "  ctm task add --scope my-workspace \"웹훅 서명 검증 미들웨어 구현\" --id webhook-signature --spec webhook-auth --covers R1 \\\n" +
+			"    --goal \"HMAC-SHA256 서명과 ±5분 타임스탬프를 검증해 위조 요청을 차단한다. 적용 결정: D1. 범위 밖: 멱등 키 저장소\" \\\n" +
+			"    --done-when \"유효한 서명과 ±5분 이내 요청은 원본 바이트를 다음 핸들러로 전달함\" \\\n" +
+			"    --done-when \"키 로테이션 시 구·신 시크릿 모두 정상 통과함\" \\\n" +
+			"    --done-when \"서명 불일치·헤더 누락·만료 요청은 401을 반환함\" \\\n" +
+			"    --done-when \"npm test -- tests/webhook/signature.test.ts 통과\" \\\n" +
+			"    --next \"src/http/middleware/auth.ts와 tests/webhook/signature.test.ts 패턴 확인 후 미들웨어 구현\""}
 	addInput := fields(add, false)
 	add.RunE = func(cmd *cobra.Command, args []string) error {
 		id, err := workspace(cmd)
@@ -414,8 +468,8 @@ func (a *app) taskCommand() *cobra.Command {
 		return nil
 	}
 	update := &cobra.Command{Use: "update ID", Short: "작업의 상태와 내용 바꾸기", Args: cobra.ExactArgs(1),
-		Long:    "지정한 항목만 바뀌고 나머지는 유지됩니다. 본문 항목은 그 절 전체를 대체합니다. 완료 조건 체크는 check/uncheck를 사용합니다.",
-		Example: `  ctm task update --scope my-workspace search-sort-tie --status doing --current "정렬 조건 반영, 경계 조건 미확인" --next "internal/ctm/ctm_test.go 동점 테스트 추가"`}
+		Long:    "지정한 항목만 바뀌고 나머지는 유지됩니다. 본문 항목은 그 절 전체를 대체하며, --goal·--current·--next에는 여러 줄 마크다운(불릿·표·코드 블록)을 넣을 수 있습니다. 완료 조건 체크는 check/uncheck를 사용하고, 작성 기준은 ctm task guide에서 확인하세요.",
+		Example: `  ctm task update --scope my-workspace webhook-signature --status doing --current "서명 검증 미들웨어 구현 완료, 키 로테이션 테스트 남음" --next "tests/webhook/signature.test.ts에 키 로테이션 케이스 추가 후 npm test 실행"`}
 	updateInput := fields(update, true)
 	update.RunE = func(cmd *cobra.Command, args []string) error {
 		id, err := workspace(cmd)
@@ -589,6 +643,15 @@ func (a *app) taskCommand() *cobra.Command {
 		}
 		return nil
 	}
+	guide := &cobra.Command{Use: "guide", Short: "작업 분할 및 작성 기준과 예시 보기", Args: cobra.NoArgs,
+		RunE: func(*cobra.Command, []string) error {
+			text := core.Guide("task-guide", "")
+			fmt.Fprint(a.out, text)
+			if !strings.HasSuffix(text, "\n") {
+				a.line("")
+			}
+			return nil
+		}}
 	for _, cmd := range []*cobra.Command{
 		add, update,
 		checkCmd("check", "완료 조건 체크", true),
@@ -598,6 +661,7 @@ func (a *app) taskCommand() *cobra.Command {
 		cmd.Flags().String("scope", "", scopeUsage)
 		root.AddCommand(cmd)
 	}
+	root.AddCommand(guide)
 	return root
 }
 

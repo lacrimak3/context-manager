@@ -56,21 +56,42 @@ ctm mcp
 ctm web
 ```
 
-- Claude Code, Codex, Cursor 등의 MCP 설정에 `ctm mcp`를 등록하면 `start`, `search`, `read`, `neighbors`, `write`, `verify`, `deprecate`, `validate`, `spec_*`, `task_*` 도구와 `ctm:///` 리소스를 바로 쓸 수 있습니다.
-- `ctm web`은 CLI·MCP와 같은 검색(필터 팝업 포함), 구조화 편집(원문 탭은 읽기 전용), 확인, 완료/재오픈, 작업 체크리스트 규칙을 공유합니다.
+- Claude Code, Codex, Cursor 등의 MCP 설정에 `ctm mcp`를 등록하면 `start`, `search`, `read`, `neighbors`, `write`, `verify`, `deprecate`, `validate`, `spec_*`, `task_*` 도구와 `ctm:///` 문서·작성 가이드(`ctm:///guides/spec.md`, `ctm:///guides/task.md`) 리소스를 바로 쓸 수 있습니다.
+- `ctm web`은 CLI·MCP와 같은 검색(필터 팝업 포함), 구조화 편집(원문 탭은 읽기 전용), 확인, 완료/재오픈, 작업 체크리스트 규칙, 도움말 작성 가이드를 공유합니다.
 
 ## 스펙 (진행 중인 변화의 명세)
 
 ```sh
-ctm spec add --scope my-workspace raw-ingest "raw 원본 보관" \
-  --description "외부 원문을 보관하고 근거 대조 후 지식으로 정리" \
-  --req "원본 보관·조회·삭제" --decision "raw/는 .gitignore 제외" --question "업로드 크기 제한"
-ctm spec resolve --scope my-workspace raw-ingest Q1 "8MB 유지"
-ctm verify --scope my-workspace raw-ingest --by human
-ctm spec show --scope my-workspace raw-ingest
-ctm spec done --scope my-workspace raw-ingest
+ctm spec guide
+cat <<'EOF' | ctm spec add --scope my-workspace webhook-auth "웹훅 서명 검증" \
+  --description "HMAC-SHA256 서명과 타임스탬프 검증 도입" --file -
+# 웹훅 서명 검증
+
+## 의도
+외부 웹훅 위조 요청을 차단한다.
+- **범위 밖**: 관리자 UI, 결제사 추가
+
+## 요구사항
+- **R1**: 요청 본문 원문과 시크릿의 HMAC-SHA256 서명과 ±5분 타임스탬프를 검증한다
+  - 정상: 유효한 서명과 시간 범위 내 요청만 핸들러로 전달한다
+  - 오류: 서명 불일치·헤더 누락·만료 요청은 401을 반환한다
+
+## 설계 결정
+- **D1**: 서명 검증을 HTTP 미들웨어로 분리한다 (이유: 핸들러별 중복 방지)
+
+## 미정 사항
+- **Q1**: 키 로테이션 유예 기간 길이
+
+## 검증 기준
+- 단위·통합 테스트 통과 (기존 패턴 참고: tests/webhook/signature.test.ts)
+EOF
+ctm spec resolve --scope my-workspace webhook-auth Q1 "24시간"
+ctm verify --scope my-workspace webhook-auth --by human
+ctm spec show --scope my-workspace webhook-auth
+ctm spec done --scope my-workspace webhook-auth
 ```
 
+- 스펙 작성 전에 `ctm spec guide`로 작성 기준과 체크리스트를 확인할 수 있습니다. 긴 마크다운 본문은 `ctm spec add`/`ctm spec update`(및 `ctm write`)에서 `--file -`로 표준 입력(heredoc 파이프)에서 넘길 수 있습니다.
 - 스펙 문서는 OKF v0.3 형식(`type: spec`)으로 `specs/<워크스페이스>/<슬러그>/spec.md`에 저장합니다. 필요하면 같은 폴더에 보조 문서를 추가합니다.
 - 요구사항(`US`/`R`), 설계 결정(`D`), 미정 사항(`Q`)에는 문서별 불변 ID를 붙이며 재번호하지 않습니다.
 - `done` 전환은 규칙 검증을 거치는 `ctm spec done`(또는 웹 완료 실행)으로만 허용되며, 미해결 `Q`나 미완료 하위 작업이 있으면 차단됩니다. 완료 시 설계 결정(`D`) 목록이 출력되므로 남길 결정만 `ctm write`로 지식에 승격합니다. 완료된 스펙을 `spec update --status active`(또는 `draft`)로 재오픈할 수 있으며, `done` 스펙에 새 열린 작업을 추가·연결하려면 먼저 재오픈해야 합니다.
@@ -78,15 +99,21 @@ ctm spec done --scope my-workspace raw-ingest
 ## 작업 (실행 단위 및 세션 핸드오프)
 
 ```sh
-ctm task add --scope my-workspace "원본 보관 CLI 동작" --id raw-storage-cli --spec raw-ingest --covers R1 \
-  --goal "CLI로 원본 보관·조회·삭제. 범위 밖: 웹 UI" \
-  --done-when "ctm raw add|ls|read|rm 동작 테스트 통과" \
-  --next "internal/core/raw.go 구현 시작"
+ctm task guide
+ctm task add --scope my-workspace "웹훅 서명 검증 미들웨어 구현" --id webhook-signature \
+  --spec webhook-auth --covers R1 \
+  --goal "HMAC-SHA256 서명과 ±5분 타임스탬프를 검증해 위조 요청을 차단한다. 적용 결정: D1. 범위 밖: 멱등 키 저장소" \
+  --done-when "유효한 서명과 ±5분 이내 요청은 원본 바이트를 다음 핸들러로 전달함" \
+  --done-when "서명 불일치·헤더 누락·만료 요청은 401을 반환함" \
+  --done-when "npm test -- tests/webhook/signature.test.ts 통과" \
+  --next "src/http/middleware/auth.ts와 tests/webhook/signature.test.ts 패턴 확인 후 미들웨어 구현"
 ctm task next --scope my-workspace
-ctm task update --scope my-workspace raw-storage-cli --status doing --owner claude --current "..." --next "..."
-ctm task check --scope my-workspace raw-storage-cli 1
-ctm task done --scope my-workspace raw-storage-cli
+ctm task update --scope my-workspace webhook-signature --status doing --owner claude --current "..." --next "..."
+ctm task check --scope my-workspace webhook-signature 1 2 3
+ctm task done --scope my-workspace webhook-signature
 ```
+
+- 작업을 만들거나 나누기 전에 `ctm task guide`로 분할 점검과 작성 기준을 확인할 수 있습니다. `--goal`, `--current`, `--next`에는 여러 줄 마크다운(불릿·표·코드 블록)을 넣을 수 있습니다.
 
 - 작업 문서는 OKF v0.3 형식(`type: task`)과 `x-id`, `x-spec`, `x-covers`, `x-depends-on`, `x-priority`, `x-owner` 확장 필드를 사용합니다. `--id`를 생략하면 제목에서 읽기 쉬운 슬러그 ID가 자동 생성됩니다.
 - `ctm task next`는 내 진행 중 작업이 없으면 `x-depends-on`이 모두 완료되고 미선점인(프론티어) 작업 중 우선순위가 가장 높은 작업을 선택합니다.

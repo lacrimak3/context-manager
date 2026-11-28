@@ -3,6 +3,7 @@ package mcp
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -139,5 +140,91 @@ func TestMCPStructuredEditVerifyAndCheckText(t *testing.T) {
 	}
 	if strings.Contains(lines2[5], `"isError":true`) || !strings.Contains(lines2[5], `\"check_done\": 2`) {
 		t.Fatalf("task_check matching texts: %s", lines2[5])
+	}
+}
+
+func TestMCPAuthoringGuides(t *testing.T) {
+	h := testHome(t)
+	requests := []string{
+		`{"jsonrpc":"2.0","id":1,"method":"resources/list"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"resources/read","params":{"uri":"ctm:///guides/spec.md"}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"ctm:///guides/task.md"}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"ctm:///guides/unknown.md"}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/list"}`,
+	}
+	var out bytes.Buffer
+	if err := Serve(context.Background(), h, strings.NewReader(strings.Join(requests, "\n")+"\n"), &out); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != len(requests) {
+		t.Fatalf("got %d responses, want %d", len(lines), len(requests))
+	}
+	if !strings.Contains(lines[0], `ctm:///guides/spec.md`) || !strings.Contains(lines[0], `ctm:///guides/task.md`) {
+		t.Fatalf("resources/list missing guides: %s", lines[0])
+	}
+
+	var specRead, taskRead struct {
+		Result struct {
+			Contents []struct {
+				URI      string `json:"uri"`
+				MimeType string `json:"mimeType"`
+				Text     string `json:"text"`
+			} `json:"contents"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(lines[1]), &specRead); err != nil {
+		t.Fatal(err)
+	}
+	if len(specRead.Result.Contents) != 1 || specRead.Result.Contents[0].MimeType != "text/markdown" || specRead.Result.Contents[0].Text != core.Guide("spec-guide", "") {
+		t.Fatalf("spec guide read mismatch: %+v", specRead.Result.Contents)
+	}
+	if err := json.Unmarshal([]byte(lines[2]), &taskRead); err != nil {
+		t.Fatal(err)
+	}
+	if len(taskRead.Result.Contents) != 1 || taskRead.Result.Contents[0].MimeType != "text/markdown" || taskRead.Result.Contents[0].Text != core.Guide("task-guide", "") {
+		t.Fatalf("task guide read mismatch: %+v", taskRead.Result.Contents)
+	}
+	if !strings.Contains(lines[3], `"code":-32002`) {
+		t.Fatalf("unknown guide should return -32002: %s", lines[3])
+	}
+
+	var toolsResp struct {
+		Result struct {
+			Tools []mcpTool `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(lines[4]), &toolsResp); err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]mcpTool{}
+	for _, tool := range toolsResp.Result.Tools {
+		byName[tool.Name] = tool
+	}
+	for _, name := range []string{"spec_add", "spec_update"} {
+		tool := byName[name]
+		if !strings.Contains(tool.Description, "ctm:///guides/spec.md") {
+			t.Fatalf("%s description missing spec guide URI: %s", name, tool.Description)
+		}
+		props := tool.InputSchema["properties"].(map[string]any)
+		for _, field := range []string{"requirements", "decisions", "verification"} {
+			desc := props[field].(map[string]any)["description"].(string)
+			if !strings.Contains(desc, "ctm:///guides/spec.md") {
+				t.Fatalf("%s.%s missing spec guide URI: %s", name, field, desc)
+			}
+		}
+	}
+	for _, name := range []string{"task_add", "task_update"} {
+		tool := byName[name]
+		if !strings.Contains(tool.Description, "ctm:///guides/task.md") {
+			t.Fatalf("%s description missing task guide URI: %s", name, tool.Description)
+		}
+		props := tool.InputSchema["properties"].(map[string]any)
+		for _, field := range []string{"goal", "done_when", "next"} {
+			desc := props[field].(map[string]any)["description"].(string)
+			if !strings.Contains(desc, "ctm:///guides/task.md") {
+				t.Fatalf("%s.%s missing task guide URI: %s", name, field, desc)
+			}
+		}
 	}
 }

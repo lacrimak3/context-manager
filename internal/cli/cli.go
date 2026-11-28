@@ -314,13 +314,14 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 	wVerify := writeCmd.Flags().Bool("verify", false, "작성과 동시에 확인 기록 남기기")
 	wBase := writeCmd.Flags().String("base", "", "동시 수정 보호용 기준 커밋 (read 출력의 base)")
 	wBody := writeCmd.Flags().String("body", "", "마크다운 본문")
-	wFile := writeCmd.Flags().String("file", "", "본문을 읽어 올 파일 경로")
+	wFile := writeCmd.Flags().String("file", "", "본문을 읽어 올 파일 경로 ('-'이면 표준 입력)")
 	writeCmd.RunE = func(cmd *cobra.Command, args []string) error {
 		id, err := space(cmd)
 		if err != nil {
 			return err
 		}
 		in := core.ConceptInput{}
+		bodySet := false
 		fileSet := false
 		cmd.Flags().Visit(func(f *pflag.Flag) {
 			switch f.Name {
@@ -353,13 +354,23 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 			case "base":
 				in.Base = *wBase
 			case "body":
+				bodySet = true
 				in.Body = core.Some(*wBody)
 			case "file":
 				fileSet = true
 			}
 		})
+		if bodySet && fileSet {
+			return fmt.Errorf("--body와 --file은 함께 지정할 수 없습니다")
+		}
 		if fileSet {
-			raw, err := os.ReadFile(*wFile)
+			var raw []byte
+			var err error
+			if *wFile == "-" {
+				raw, err = io.ReadAll(cmd.InOrStdin())
+			} else {
+				raw, err = os.ReadFile(*wFile)
+			}
 			if err != nil {
 				return run(err)
 			}

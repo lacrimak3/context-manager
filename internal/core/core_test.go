@@ -1422,3 +1422,121 @@ func TestStructuredSpecTaskCheckAndDocDetailContract(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateDriftEmptySpecTaskWarnings(t *testing.T) {
+	h := testHome(t)
+	_, err := h.SpecAdd("demo", "active-empty", "빈 활성 스펙", SpecInput{
+		Status: Some("active"),
+	})
+	check(t, err)
+	_, err = h.SpecAdd("demo", "active-uncovered", "미배정 활성 스펙", SpecInput{
+		Status:       Some("active"),
+		Intent:       Some("의도 설명"),
+		Requirements: Some([]string{"R1: 첫 요구", "US1: 사용자 스토리"}),
+		Verification: Some("go test ./..."),
+	})
+	check(t, err)
+	_, err = h.SpecAdd("demo", "active-complete", "완전한 활성 스펙", SpecInput{
+		Status:       Some("active"),
+		Intent:       Some("의도 설명"),
+		Requirements: Some([]string{"R1: 완료 요구"}),
+		Verification: Some("go test ./..."),
+	})
+	check(t, err)
+	_, err = h.SpecAdd("demo", "draft-empty", "초안 스펙", SpecInput{
+		Status:       Some("draft"),
+		Requirements: Some([]string{"R1: 초안 요구"}),
+	})
+	check(t, err)
+	_, err = h.SpecAdd("demo", "dep-empty", "폐기 스펙", SpecInput{
+		Status:       Some("deprecated"),
+		Requirements: Some([]string{"R1: 폐기 요구"}),
+	})
+	check(t, err)
+	_, err = h.SpecAdd("demo", "done-empty", "완료 스펙", SpecInput{
+		Requirements: Some([]string{"R1: 완료된 요구"}),
+	})
+	check(t, err)
+	_, err = h.SpecDone("demo", "done-empty")
+	check(t, err)
+	write(t, h, "specs/demo/active-complete/aux.md", "---\ntype: design\ntitle: 보조 문서\nstatus: active\n---\n\n# 보조 문서\n")
+
+	_, err = h.TaskAdd("demo", "빈 열린 작업", TaskInput{
+		ID: Some("open-empty"),
+	})
+	check(t, err)
+	_, err = h.TaskAdd("demo", "완전한 작업", TaskInput{
+		ID:       Some("open-complete"),
+		Spec:     Some("active-complete"),
+		Covers:   Some([]string{"R1"}),
+		Goal:     Some("목표 달성"),
+		DoneWhen: Some([]string{"테스트 통과"}),
+		Next:     Some("src/app.go 확인"),
+	})
+	check(t, err)
+	_, err = h.TaskAdd("demo", "부분 커버 작업", TaskInput{
+		ID:       Some("partial-cover"),
+		Spec:     Some("active-uncovered"),
+		Covers:   Some([]string{"R1"}),
+		Goal:     Some("R1 구현"),
+		DoneWhen: Some([]string{"R1 통과"}),
+		Next:     Some("src/r1.go 확인"),
+	})
+	check(t, err)
+	_, err = h.TaskAdd("demo", "완료된 빈 작업", TaskInput{
+		ID: Some("done-empty-task"),
+	})
+	check(t, err)
+	_, err = h.TaskDone("demo", "done-empty-task", "", "")
+	check(t, err)
+
+	driftIssues, err := h.Validate(Scope{All: true}, true)
+	check(t, err)
+	findIssue := func(issues []ValidationIssue, path, code string) *ValidationIssue {
+		for i := range issues {
+			if issues[i].Path == path && issues[i].Code == code {
+				return &issues[i]
+			}
+		}
+		return nil
+	}
+	for _, issue := range driftIssues {
+		if issue.Code == "empty_spec_section" || issue.Code == "uncovered_requirement" || issue.Code == "empty_task_section" {
+			equal(t, issue.Severity, "warning")
+		}
+	}
+	if iss := findIssue(driftIssues, "specs/demo/active-empty/spec.md", "empty_spec_section"); iss == nil || !strings.Contains(iss.Message, "의도") || !strings.Contains(iss.Message, "요구사항") || !strings.Contains(iss.Message, "검증 기준") {
+		t.Fatalf("expected empty_spec_section for active-empty, got %+v", driftIssues)
+	}
+	if iss := findIssue(driftIssues, "specs/demo/active-uncovered/spec.md", "uncovered_requirement"); iss == nil || !strings.Contains(iss.Message, "US1") || strings.Contains(iss.Message, "R1") {
+		t.Fatalf("expected uncovered_requirement for US1 only, got %+v", iss)
+	}
+	if iss := findIssue(driftIssues, "tasks/demo/open-empty.md", "empty_task_section"); iss == nil || !strings.Contains(iss.Message, "목표") || !strings.Contains(iss.Message, "완료 조건") || !strings.Contains(iss.Message, "다음 행동") {
+		t.Fatalf("expected empty_task_section for open-empty, got %+v", driftIssues)
+	}
+	for _, unexpected := range []struct{ path, code string }{
+		{"specs/demo/active-complete/spec.md", "empty_spec_section"},
+		{"specs/demo/active-complete/spec.md", "uncovered_requirement"},
+		{"specs/demo/active-complete/aux.md", "empty_spec_section"},
+		{"specs/demo/draft-empty/spec.md", "empty_spec_section"},
+		{"specs/demo/draft-empty/spec.md", "uncovered_requirement"},
+		{"specs/demo/dep-empty/spec.md", "empty_spec_section"},
+		{"specs/demo/dep-empty/spec.md", "uncovered_requirement"},
+		{"specs/demo/done-empty/spec.md", "empty_spec_section"},
+		{"specs/demo/done-empty/spec.md", "uncovered_requirement"},
+		{"tasks/demo/open-complete.md", "empty_task_section"},
+		{"tasks/demo/done-empty-task.md", "empty_task_section"},
+	} {
+		if iss := findIssue(driftIssues, unexpected.path, unexpected.code); iss != nil {
+			t.Fatalf("unexpected issue %+v", iss)
+		}
+	}
+
+	noDriftIssues, err := h.Validate(Scope{All: true}, false)
+	check(t, err)
+	for _, iss := range noDriftIssues {
+		if iss.Code == "empty_spec_section" || iss.Code == "uncovered_requirement" || iss.Code == "empty_task_section" {
+			t.Fatalf("checkDrift=false must not emit quality warnings: %+v", iss)
+		}
+	}
+}

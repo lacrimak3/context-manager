@@ -178,6 +178,11 @@ func TestWeb(t *testing.T) {
 	}
 	status, _ = call("GET", "/", "", false)
 	equal(t, status, 200)
+
+	status, helpRes := call("GET", "/api/help", "", false)
+	equal(t, status, 200)
+	equal(t, helpRes["spec_guide"].(string), core.Guide("spec-guide", ""))
+	equal(t, helpRes["task_guide"].(string), core.Guide("task-guide", ""))
 }
 
 func TestWebStatusControlsAndSpaceAPI(t *testing.T) {

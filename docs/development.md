@@ -29,15 +29,15 @@ NODE_PATH="$HOME/.local/lib/node_modules" CTM_BIN=./ctm node scripts/check-web.c
   - `optional.go`: `Opt[T]` tri-state optional field type distinguishing omitted vs. explicitly cleared fields in structured updates.
   - `merge.go`: `base` commit 3-way merge across attributes, task sections, and body blocks with `ConflictError` reporting.
   - `search.go`: zero-dependency in-memory Okapi BM25 search, unified inline query parser (`scope:`, `type:`, `trust:`, `status:`, `tag:`/`#tag`, `include:specs`, `include:tasks`, `include:deprecated`, `match:all` with quote escaping), Korean stem matching, default limit (`DefaultSearchLimit = 20`), total match count, and parsed filter state.
-  - `validate.go`: OKF v0.3 conformance and drift validation (`okf_version`, subdir `index.md`, `log.md`, timestamps, broken links, `stale_after`, demotion, source drift, index drift, spec item IDs, task dependency graph and spec coverage refs).
+  - `validate.go`: OKF v0.3 conformance and drift validation (`okf_version`, subdir `index.md`, `log.md`, timestamps, broken links, `stale_after`, demotion, source drift, index drift, spec item IDs, task dependency graph and spec coverage refs, plus `--drift` quality warnings: `empty_spec_section`, `uncovered_requirement`, `empty_task_section`).
   - `history.go`: Git commit history, diff, revert, and OKF attention report (knowledge `draft` is included in `start`/search but excluded from attention).
   - `migrate.go`: legacy CTM home migration into OKF v0.3 layout (knowledge and tasks).
   - `spec.go`: OKF v0.3 spec documents under `specs/<ws>/<slug>/spec.md`, per-document IDs (`US`/`R`/`D`/`Q`), structured update (`SpecUpdate` with `Verify`/`Base`), coverage derivation, status transitions (blocking direct `done` bypass; allowing reopen from `done`), and `SpecDone` (`DoneBlockedError`). Auxiliary files under a spec folder (`specs/<ws>/<slug>/<other>.md`) may still be verified or unverified directly via `VerifyDoc`/`UnverifyDoc`, but do not have an independent status lifecycle and are excluded from `NeedsAttention`, `Stats`, and web spec status/verification controls.
   - `task.go`: OKF v0.3 task documents under `tasks/<ws>/`, structured update (`TaskUpdate` with `Base`), checklist toggling (`TaskCheck` with optional item text matching; blocked on `done` tasks), `x-depends-on` frontier scheduling, `TaskDone` (`DoneBlockedError`), and automatic parent spec reopen to `active` (preserving verification) when reopening a task under a `done` spec.
   - `skill.go`, `skillfiles.go`: standalone skill library and symlink exposure under `skills/` (`ErrSkillConflict`).
   - `git.go`: Git wrapper.
-  - `guide.go`, `builtin/`: embedded `setup.md` and `start.md` guides.
-- `internal/mcp`: thin pure-Go stdio MCP adapter (JSON-RPC 2.0 tools and `ctm:///` resources) calling `internal/core`.
+  - `guide.go`, `builtin/`: embedded `setup.md`, `start.md`, `spec-guide.md`, and `task-guide.md` guides (`Guide`, `BuiltinGuides`, `GuideByURI`).
+- `internal/mcp`: thin pure-Go stdio MCP adapter (JSON-RPC 2.0 tools and `ctm:///` document + `ctm:///guides/*.md` authoring guide resources) calling `internal/core`.
 - `internal/web`: thin HTTP API and embedded viewer adapter (`web.go`, `web/`) calling `internal/core`.
 - `internal/contract`: cross-interface contract tests verifying CLI, MCP, and web equivalence (search, structured editing, base-commit merge/conflicts, checklist text matching, done/reopen/draft).
 - `internal/lint`: static lint tests enforcing no code comments (`comments_test.go`) and package import boundaries (`imports_test.go`).
@@ -56,7 +56,7 @@ All `POST /api/*` requests require the `X-CTM: 1` header (8 MiB body limit) and 
 - `/api/attention`: attention items, pending skill updates, recent 20 commits, and validation issues.
 - `/api/history-diff`: commit diff (`?id=<commit>`) or skill update diff (`?skill=<source>`).
 - `/api/skill-browse?path=<rel>`, `/api/skill-file?path=<rel>`, `/api/skill-folders`: skill library browsing.
-- `/api/help`, `/api/start-preview?scope=<ws>`: embedded help and `ctm start` preview.
+- `/api/help`, `/api/start-preview?scope=<ws>`: embedded help (including `spec_guide`, `task_guide`) and `ctm start` preview.
 
 ### Write endpoints (`POST`, `X-CTM: 1`)
 

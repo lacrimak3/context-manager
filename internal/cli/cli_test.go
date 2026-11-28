@@ -195,3 +195,80 @@ func TestStructuredEditVerifyAndCheckText(t *testing.T) {
 		t.Fatalf("start output must not mention --base:\n%s", out)
 	}
 }
+
+func TestAuthoringGuidesAndSpecStdin(t *testing.T) {
+	setup(t)
+	specGuide := ok(t, "spec", "guide")
+	for _, want := range []string{"스펙 작성 기준", "범위 밖", "저장 전 체크리스트", "작성 예시"} {
+		if !strings.Contains(specGuide, want) {
+			t.Fatalf("spec guide missing %q:\n%s", want, specGuide)
+		}
+	}
+	if strings.Contains(specGuide, "internal/") {
+		t.Fatalf("spec guide must not expose internal paths:\n%s", specGuide)
+	}
+	taskGuide := ok(t, "task", "guide")
+	for _, want := range []string{"작업 분할 및 작성 기준", "분할 전 점검", "저장 전 체크리스트", "작성 예시"} {
+		if !strings.Contains(taskGuide, want) {
+			t.Fatalf("task guide missing %q:\n%s", want, taskGuide)
+		}
+	}
+	if strings.Contains(taskGuide, "internal/") {
+		t.Fatalf("task guide must not expose internal paths:\n%s", taskGuide)
+	}
+	startOut := ok(t, "start")
+	if !strings.Contains(startOut, "ctm spec guide") || !strings.Contains(startOut, "ctm task guide") || strings.Contains(startOut, "--base") {
+		t.Fatalf("start guide pointers:\n%s", startOut)
+	}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"spec", "-h"}, "ctm spec guide"},
+		{[]string{"spec", "add", "-h"}, "--file -"},
+		{[]string{"task", "-h"}, "ctm task guide"},
+		{[]string{"task", "add", "-h"}, "ctm task guide"},
+	} {
+		if out := ok(t, tc.args...); !strings.Contains(out, tc.want) {
+			t.Fatalf("%v missing %q:\n%s", tc.args, tc.want, out)
+		}
+	}
+
+	runWithStdin := func(input string, args ...string) (string, string, error) {
+		var out, stderr bytes.Buffer
+		cmd := NewCommand(&out, &stderr)
+		cmd.SetIn(strings.NewReader(input))
+		cmd.SetArgs(args)
+		err := cmd.ExecuteContext(context.Background())
+		return out.String(), stderr.String(), err
+	}
+	specBody := "# 스펙 본문\n\n## 의도\n표준 입력으로 작성한다.\n\n## 요구사항\n- **R1**: stdin 본문 반영\n"
+	if out, _, err := runWithStdin(specBody, "spec", "add", "stdin-spec", "스펙 본문", "--file", "-"); err != nil || !strings.Contains(out, "stdin-spec") {
+		t.Fatalf("spec add --file -: err=%v out=%s", err, out)
+	}
+	if out := ok(t, "spec", "show", "stdin-spec"); !strings.Contains(out, "표준 입력으로 작성한다.") || !strings.Contains(out, "stdin 본문 반영") {
+		t.Fatalf("spec show after stdin add:\n%s", out)
+	}
+	updatedBody := "# 스펙 본문\n\n## 의도\n표준 입력으로 갱신한다.\n\n## 요구사항\n- **R1**: stdin 갱신 반영\n"
+	if out, _, err := runWithStdin(updatedBody, "spec", "update", "stdin-spec", "--file", "-"); err != nil || !strings.Contains(out, "stdin-spec") {
+		t.Fatalf("spec update --file -: err=%v out=%s", err, out)
+	}
+	if out := ok(t, "spec", "show", "stdin-spec"); !strings.Contains(out, "표준 입력으로 갱신한다.") {
+		t.Fatalf("spec show after stdin update:\n%s", out)
+	}
+	if code, _, stderr := ctmRun(t, "spec", "add", "bad-combo", "중복", "--body", "본문", "--file", "-"); code != 2 || !strings.Contains(stderr, "--body") {
+		t.Fatalf("spec add --body --file - should be usage error: code=%d stderr=%s", code, stderr)
+	}
+	if code, _, _ := ctmRun(t, "spec", "add", "missing-file", "없는파일", "--file", "/no/such/spec.md"); code != 1 {
+		t.Fatalf("spec add missing file: code=%d, want 1", code)
+	}
+	if out, _, err := runWithStdin("# 지식 본문\n\n표준 입력 지식 내용\n", "write", "stdin-note.md", "--type", "concept", "--title", "표준 입력 지식", "--file", "-"); err != nil || !strings.Contains(out, "stdin-note.md") {
+		t.Fatalf("write --file -: err=%v out=%s", err, out)
+	}
+	if out := ok(t, "read", "stdin-note.md"); !strings.Contains(out, "표준 입력 지식 내용") {
+		t.Fatalf("read after write --file -:\n%s", out)
+	}
+	if code, _, stderr := ctmRun(t, "write", "bad-combo.md", "--body", "본문", "--file", "-"); code != 2 || !strings.Contains(stderr, "--body") {
+		t.Fatalf("write --body --file - should be usage error: code=%d stderr=%s", code, stderr)
+	}
+}
