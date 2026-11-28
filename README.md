@@ -29,7 +29,7 @@ ctm은 코딩 에이전트(Claude Code, Codex, Cursor 등)를 위해 **OKF(Open 
 Go와 Git이 필요합니다.
 
 ```sh
-git clone <이 저장소>
+git clone https://github.com/lacrimak3/context-manager.git
 cd context-manager
 go install ./cmd/ctm
 ```
