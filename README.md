@@ -50,8 +50,6 @@ ctm mcp                                                                 # stdio 
 ctm web                                                                 # 웹 화면 (http://127.0.0.1:7420)
 ```
 
-기존 CTM 홈(구버전 `notes`/`memos`)이 있다면 `ctm migrate`로 OKF v0.3 구조로 변환합니다.
-
 ## 문서
 
 - [사용법](docs/usage.md): OKF 지식 번들, 신뢰 등급, MCP, 작업, 스킬 관리
