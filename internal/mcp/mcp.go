@@ -182,7 +182,7 @@ func mcpTools() []mcpTool {
 				"id":           prop("string", "Spec slug ID"),
 				"title":        prop("string", "Spec title"),
 				"description":  prop("string", "Short summary"),
-				"status":       prop("string", "draft, active, done, or deprecated"),
+				"status":       prop("string", "draft, active, or deprecated"),
 				"intent":       prop("string", "Why this change is needed"),
 				"requirements": strArr("Requirements or stories"),
 				"decisions":    strArr("Design decisions"),

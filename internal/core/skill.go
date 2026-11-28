@@ -373,7 +373,7 @@ func (h Home) SkillSet(patterns []string, on, replace bool) ([]Skill, error) {
 	}
 	conflicts, err := h.SkillSync(replace)
 	if err == nil && len(conflicts) > 0 {
-		err = errf("%w. 그 항목을 옮기고 켜려면 --replace를 붙이세요:\n  %s", ErrSkillConflict, strings.Join(conflicts, "\n  "))
+		err = errf("%w. 기존 항목을 옮기고 켜려면 replace 옵션을 지정하세요:\n  %s", ErrSkillConflict, strings.Join(conflicts, "\n  "))
 	}
 	if err != nil {
 		_ = h.saveSkillConfig(&before)
@@ -415,7 +415,7 @@ func (h Home) SkillAdd(url, name string) (*SkillSource, error) {
 	}
 	destination := h.path("skills/vendor/" + name)
 	if _, err := os.Stat(destination); err == nil {
-		return nil, errf("같은 이름의 묶음이 이미 있습니다: %s. --name으로 다른 이름을 지정하세요", name)
+		return nil, errf("같은 이름의 묶음이 이미 있습니다: %s. 다른 묶음 이름을 지정하세요", name)
 	}
 	if _, _, err := runGit(h.path("skills/vendor"), nil, "clone", "-q", "--", url, name); err != nil {
 		_ = os.RemoveAll(destination)
@@ -632,7 +632,7 @@ func (h Home) SkillResolve(source, action string) error {
 		_, _, err = runGit(dir, nil, "clean", "-qfd")
 	case "apply":
 		if gitText(dir, "status", "--porcelain") != "" {
-			return errf("받아 온 스킬이 직접 수정돼 있습니다. 먼저 되돌리거나, 고쳐 쓸 스킬은 ctm skill fork로 복사하세요")
+			return errf("받아 온 스킬이 직접 수정돼 있습니다. 먼저 되돌리거나 내 스킬로 복사(fork)해 수정하세요")
 		}
 		_, _, err = runGit(dir, nil, "merge", "-q", "--ff-only", "@{u}")
 		if err != nil {
@@ -670,7 +670,7 @@ func (h Home) SkillNew(name, description string) (string, error) {
 		return "", errf("스킬 이름에는 영문 소문자, 숫자, '-'를 사용하세요: %s", name)
 	}
 	if description == "" {
-		return "", errf("--description에 무엇을 하는 스킬이고 언제 쓰는지 적으세요")
+		return "", errf("스킬 설명(description)에 무엇을 하는 스킬이고 언제 쓰는지 적으세요")
 	}
 	unlock, err := h.Lock()
 	if err != nil {

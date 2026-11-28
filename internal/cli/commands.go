@@ -25,7 +25,7 @@ func (a *app) specCommand() *cobra.Command {
 	specFields := func(cmd *cobra.Command, update bool) func() (core.SpecInput, error) {
 		flags := cmd.Flags()
 		flags.String("description", "", "한 줄 요약")
-		flags.String("status", "", "draft, active, done, deprecated")
+		flags.String("status", "", "draft, active, deprecated")
 		flags.String("by", "", "작성자 식별자 (기본: agent:ctm)")
 		flags.Bool("verify", false, "작성과 동시에 확인 기록 남기기")
 		flags.String("intent", "", "변화의 의도와 배경")

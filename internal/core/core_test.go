@@ -136,9 +136,9 @@ func TestOKFLifecycleTrustDemotionAndLinks(t *testing.T) {
 	}
 
 	_, err = h.VerifyDoc(doc.Path, "", "", "", "확인자 누락")
-	fails(t, err, "--by")
+	fails(t, err, "확인자(by)")
 	_, err = h.VerifyDoc(doc.Path, "", "invalid", "", "잘못된 확인자")
-	fails(t, err, "--by")
+	fails(t, err, "확인자(by)")
 	verified, err := h.VerifyDoc(doc.Path, "", "process:ci-check", "", "자동 확인")
 	check(t, err)
 	equal(t, verified.Trust, TrustMachineConfirmed)
@@ -912,7 +912,7 @@ func TestStatusControlsAndAttention(t *testing.T) {
 	check(t, err)
 	doneSpec, err := h.SpecAdd("demo", "finished", "완료 스펙", SpecInput{})
 	check(t, err)
-	_, err = h.SpecUpdate("demo", doneSpec.ID, SpecInput{Status: Some("done")})
+	_, err = h.SpecDone("demo", doneSpec.ID)
 	check(t, err)
 	depSpec, err := h.SpecAdd("demo", "old-spec", "폐기 스펙", SpecInput{})
 	check(t, err)

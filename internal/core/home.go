@@ -24,6 +24,7 @@ var (
 	ErrNotFound    = errors.New("대상을 찾을 수 없습니다")
 	ErrInvalidPath = errors.New("경로를 확인하세요")
 	ErrConflict    = errors.New("다른 곳에서 내용이 바뀌었습니다")
+	ErrDoneBlocked = errors.New("미완료 항목이 남아 있어 완료할 수 없습니다")
 )
 
 type ConflictError struct {
@@ -44,6 +45,45 @@ func (e *ConflictError) Error() string {
 
 func (e *ConflictError) Unwrap() error {
 	return ErrConflict
+}
+
+type BlockingItem struct {
+	Kind   string `json:"kind"`
+	ID     string `json:"id,omitempty"`
+	Status string `json:"status,omitempty"`
+	Text   string `json:"text"`
+}
+
+type DoneBlockedError struct {
+	Target  string         `json:"target"`
+	Message string         `json:"message"`
+	Items   []BlockingItem `json:"items"`
+}
+
+func (e *DoneBlockedError) Error() string {
+	msg := strings.TrimSpace(e.Message)
+	if msg == "" {
+		msg = ErrDoneBlocked.Error()
+	}
+	if len(e.Items) == 0 {
+		return msg
+	}
+	lines := make([]string, 0, len(e.Items))
+	for _, item := range e.Items {
+		switch item.Kind {
+		case "open_question":
+			lines = append(lines, "- [ ] "+item.ID+": "+item.Text)
+		case "open_task":
+			lines = append(lines, fmt.Sprintf("- %s [%s] %s", item.ID, item.Status, item.Text))
+		default:
+			lines = append(lines, "- [ ] "+item.Text)
+		}
+	}
+	return msg + ":\n" + strings.Join(lines, "\n")
+}
+
+func (e *DoneBlockedError) Unwrap() error {
+	return ErrDoneBlocked
 }
 
 const (
@@ -288,7 +328,7 @@ func ParseScope(text string) (Scope, error) {
 		case "shared":
 			scope.Spaces = appendUnique(scope.Spaces, "")
 		case "":
-			return scope, errf("--scope에 워크스페이스 이름, shared 또는 all을 지정하세요")
+			return scope, errf("범위(scope)에 워크스페이스 이름, shared 또는 all을 지정하세요")
 		default:
 			if err := ValidateWorkspace(value); err != nil {
 				return scope, err
@@ -308,7 +348,7 @@ func ParseSpace(text string) (string, error) {
 		return "", nil
 	}
 	if text == "" || text == "all" || strings.Contains(text, ",") {
-		return "", errf("--scope에 워크스페이스 하나 또는 shared를 지정하세요")
+		return "", errf("범위(scope)에 워크스페이스 하나 또는 shared를 지정하세요")
 	}
 	return text, ValidateWorkspace(text)
 }

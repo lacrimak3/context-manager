@@ -104,8 +104,11 @@ func (in *SpecInput) validate() error {
 	}
 	if in.Status.Set {
 		in.Status.Value = strings.TrimSpace(in.Status.Value)
+		if in.Status.Value == "done" {
+			return errf("스펙 완료는 완료 경로를 통해 처리하세요")
+		}
 		if !contains(specStatuses, in.Status.Value) {
-			return errf("status는 %s 중 하나여야 합니다", strings.Join(specStatuses, ", "))
+			return errf("status는 draft, active, deprecated 중 하나여야 합니다")
 		}
 	}
 	if by := strings.TrimSpace(in.By); by != "" && !validActor(by) {
@@ -512,7 +515,7 @@ func applySpec(source string, in SpecInput, now time.Time) (string, error) {
 
 func (h Home) SpecAdd(space, slug, title string, in SpecInput) (Spec, error) {
 	if space == "" {
-		return Spec{}, errf("스펙은 워크스페이스에 만듭니다. --scope에 워크스페이스를 지정하세요")
+		return Spec{}, errf("스펙은 워크스페이스에 만듭니다. 워크스페이스를 지정하세요")
 	}
 	if err := ValidateWorkspace(space); err != nil {
 		return Spec{}, err
@@ -562,7 +565,7 @@ func (h Home) SpecAdd(space, slug, title string, in SpecInput) (Spec, error) {
 	return specOf(doc), nil
 }
 
-func (h Home) specUpdateUnlocked(space, target string, in SpecInput, rejectDone bool) (Spec, error) {
+func (h Home) specUpdateUnlocked(space, target string, in SpecInput) (Spec, error) {
 	var (
 		spec      *Spec
 		view      *View
@@ -626,9 +629,6 @@ func (h Home) specUpdateUnlocked(space, target string, in SpecInput, rejectDone 
 		}
 		sourceRaw = string(raw)
 	}
-	if rejectDone && spec.Status == "done" {
-		return Spec{}, errf("완료된 스펙의 상태는 변경할 수 없습니다: %s", spec.ID)
-	}
 	merged, noop, err := h.mergeSpecInput(spec.Path, sourceRaw, in)
 	if err != nil {
 		return Spec{}, err
@@ -670,7 +670,7 @@ func (h Home) specUpdateUnlocked(space, target string, in SpecInput, rejectDone 
 
 func (h Home) SpecUpdate(space, target string, in SpecInput) (Spec, error) {
 	if in.empty() {
-		return Spec{}, errf("바꿀 항목을 하나 이상 지정하세요. 사용법은 ctm spec update -h에서 확인합니다")
+		return Spec{}, errf("바꿀 항목을 하나 이상 지정하세요")
 	}
 	if err := in.validate(); err != nil {
 		return Spec{}, err
@@ -680,7 +680,7 @@ func (h Home) SpecUpdate(space, target string, in SpecInput) (Spec, error) {
 		return Spec{}, err
 	}
 	defer unlock()
-	return h.specUpdateUnlocked(space, target, in, false)
+	return h.specUpdateUnlocked(space, target, in)
 }
 
 func (h Home) SpecSetStatus(target, status string) (Spec, error) {
@@ -692,16 +692,16 @@ func (h Home) SpecSetStatus(target, status string) (Spec, error) {
 	if !ok || layer != LayerSpecs || !isCanonicalSpec(rel) {
 		return Spec{}, errf("스펙 문서만 상태를 변경할 수 있습니다: %s", rel)
 	}
-	status = strings.TrimSpace(status)
-	if status != "draft" && status != "active" && status != "deprecated" {
-		return Spec{}, errf("스펙 상태는 draft, active, deprecated 중 하나여야 합니다")
+	in := SpecInput{Status: Some(status)}
+	if err := in.validate(); err != nil {
+		return Spec{}, err
 	}
 	unlock, err := h.Lock()
 	if err != nil {
 		return Spec{}, err
 	}
 	defer unlock()
-	return h.specUpdateUnlocked(docSpace, specSlugOf(rel), SpecInput{Status: Some(status)}, true)
+	return h.specUpdateUnlocked(docSpace, specSlugOf(rel), in)
 }
 
 func (h Home) SpecResolveQuestion(space, target, qid, answer, by string) (Spec, error) {
@@ -710,7 +710,7 @@ func (h Home) SpecResolveQuestion(space, target, qid, answer, by string) (Spec, 
 		return Spec{}, errf("해결할 미정 사항 ID를 지정하세요 (예: Q1): %s", qid)
 	}
 	if strings.TrimSpace(by) != "" && !validActor(by) {
-		return Spec{}, errf("--by는 human, agent:<이름>, process:<이름> 형식이어야 합니다")
+		return Spec{}, errf("작성자(by)는 human, agent:<이름>, process:<이름> 형식이어야 합니다")
 	}
 	unlock, err := h.Lock()
 	if err != nil {
@@ -826,6 +826,17 @@ func (h Home) removeSpecUnlocked(space, slug string) (commitPaths []string, err 
 }
 
 func (h Home) SpecDone(space, target string) (SpecDoneResult, error) {
+	if space == "" {
+		rel := strings.TrimSpace(filepath.ToSlash(target))
+		docSpace, layer, _, ok := locate(rel)
+		if !ok || layer != LayerSpecs || !documentPath(rel) || !isCanonicalSpec(rel) {
+			return SpecDoneResult{}, errf("완료할 수 있는 스펙 문서가 아닙니다: %s", target)
+		}
+		space = docSpace
+		target = rel
+	} else if err := ValidateWorkspace(space); err != nil {
+		return SpecDoneResult{}, err
+	}
 	unlock, err := h.Lock()
 	if err != nil {
 		return SpecDoneResult{}, err
@@ -849,22 +860,33 @@ func (h Home) SpecDone(space, target string) (SpecDoneResult, error) {
 	if spec.Status == "done" {
 		return SpecDoneResult{}, errf("이미 완료된 스펙입니다: %s", spec.ID)
 	}
-	if len(spec.OpenQuestions) > 0 {
-		lines := make([]string, 0, len(spec.OpenQuestions))
-		for _, q := range spec.OpenQuestions {
-			lines = append(lines, "- [ ] "+q.ID+": "+q.Text)
-		}
-		return SpecDoneResult{}, errf("미해결 미정 사항이 남아 있어 스펙을 완료할 수 없습니다:\n%s", strings.Join(lines, "\n"))
+	blocking := []BlockingItem{}
+	hasOpenQ := false
+	for _, q := range spec.OpenQuestions {
+		hasOpenQ = true
+		blocking = append(blocking, BlockingItem{Kind: "open_question", ID: q.ID, Text: q.Text})
 	}
 	linked := tasksIn(view, space, spec.ID, true)
-	openTasks := []string{}
+	hasOpenTasks := false
 	for _, task := range linked {
 		if task.Status != "done" {
-			openTasks = append(openTasks, fmt.Sprintf("- %s [%s] %s", task.ID, task.Status, task.Title))
+			hasOpenTasks = true
+			blocking = append(blocking, BlockingItem{Kind: "open_task", ID: task.ID, Status: task.Status, Text: task.Title})
 		}
 	}
-	if len(openTasks) > 0 {
-		return SpecDoneResult{}, errf("완료되지 않은 작업이 남아 있어 스펙을 완료할 수 없습니다:\n%s", strings.Join(openTasks, "\n"))
+	if len(blocking) > 0 {
+		msg := "미해결 미정 사항이 남아 있어 스펙을 완료할 수 없습니다"
+		switch {
+		case hasOpenQ && hasOpenTasks:
+			msg = "미해결 미정 사항과 완료되지 않은 작업이 남아 있어 스펙을 완료할 수 없습니다"
+		case hasOpenTasks:
+			msg = "완료되지 않은 작업이 남아 있어 스펙을 완료할 수 없습니다"
+		}
+		return SpecDoneResult{}, &DoneBlockedError{
+			Target:  "spec",
+			Message: msg,
+			Items:   blocking,
+		}
 	}
 	raw, err := os.ReadFile(h.path(spec.Path))
 	if err != nil {

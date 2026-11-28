@@ -60,6 +60,9 @@ func scopeText(cmd *cobra.Command) string {
 func space(cmd *cobra.Command) (string, error) { return core.ParseSpace(scopeText(cmd)) }
 
 func workspace(cmd *cobra.Command) (string, error) {
+	if strings.TrimSpace(scopeText(cmd)) == "" {
+		return "", fmt.Errorf("--scope에 워크스페이스를 지정하세요")
+	}
 	id, err := space(cmd)
 	if err == nil && id == "" {
 		err = fmt.Errorf("--scope에 워크스페이스를 지정하세요")

@@ -201,7 +201,7 @@ func TestWebStatusControlsAndSpaceAPI(t *testing.T) {
 	check(t, err)
 	doneSpec, err := h.SpecAdd("demo", "finished", "완료 스펙", core.SpecInput{})
 	check(t, err)
-	_, err = h.SpecUpdate("demo", doneSpec.ID, core.SpecInput{Status: core.Some("done")})
+	_, err = h.SpecDone("demo", doneSpec.ID)
 	check(t, err)
 	depSpec, err := h.SpecAdd("demo", "old-spec", "폐기 스펙", core.SpecInput{})
 	check(t, err)
@@ -241,8 +241,12 @@ func TestWebStatusControlsAndSpaceAPI(t *testing.T) {
 
 	status, _ := call("POST", "/api/spec-status", fmt.Sprintf(`{"path":%q,"status":"done"}`, spec.Path), true)
 	equal(t, status, 400)
-	status, _ = call("POST", "/api/spec-status", fmt.Sprintf(`{"path":%q,"status":"active"}`, doneSpec.Path), true)
-	equal(t, status, 400)
+	status, reopenedSpec := call("POST", "/api/spec-status", fmt.Sprintf(`{"path":%q,"status":"active"}`, doneSpec.Path), true)
+	equal(t, status, 200)
+	equal(t, reopenedSpec["status"].(string), "active")
+	status, redoneSpec := call("POST", "/api/spec-done", fmt.Sprintf(`{"path":%q}`, doneSpec.Path), true)
+	equal(t, status, 200)
+	equal(t, redoneSpec["status"].(string), "done")
 	status, _ = call("POST", "/api/spec-status", fmt.Sprintf(`{"path":%q,"status":"invalid"}`, spec.Path), true)
 	equal(t, status, 400)
 	status, _ = call("POST", "/api/spec-status", fmt.Sprintf(`{"path":%q,"status":"active"}`, doc.Path), true)
@@ -452,4 +456,91 @@ func TestWebStructuredEditAPIs(t *testing.T) {
 	equal(t, status, 404)
 	status, _ = call("POST", "/api/task-update", `{"path":"tasks/demo/noid.md","status":"doing"}`, true)
 	equal(t, status, 400)
+}
+
+func TestWebDoneReopenAndDraftAPIs(t *testing.T) {
+	h := testHome(t)
+	draftDoc, err := h.WriteConcept("demo", "draft-note.md", core.ConceptInput{
+		Type:        core.Some("concept"),
+		Title:       core.Some("초안 지식"),
+		Description: core.Some("초안 검색 대상"),
+		Status:      core.Some("draft"),
+		Body:        core.Some("초안 본문 키워드"),
+	})
+	check(t, err)
+	spec, err := h.SpecAdd("demo", "release", "릴리스 스펙", core.SpecInput{
+		Status:       core.Some("active"),
+		Requirements: core.Some([]string{"배포 절차 확정"}),
+		Decisions:    core.Some([]string{"단일 바이너리 배포"}),
+		Questions:    core.Some([]string{"롤백 기준"}),
+		By:           "human",
+		Verify:       true,
+	})
+	check(t, err)
+	task, err := h.TaskAdd("demo", "릴리스 작업", core.TaskInput{
+		Spec:     core.Some(spec.ID),
+		Covers:   core.Some([]string{"R1"}),
+		DoneWhen: core.Some([]string{"테스트 통과", "문서 확인"}),
+	})
+	check(t, err)
+
+	server := httptest.NewServer(&Web{Home: h})
+	defer server.Close()
+	call := apiCaller(t, server)
+
+	status, attnCount := call("GET", "/api/attention-count", "", false)
+	equal(t, status, 200)
+	equal(t, int(attnCount["count"].(float64)), 0)
+	status, overview := call("GET", "/api/overview", "", false)
+	equal(t, status, 200)
+	equal(t, int(overview["attention"].(float64)), 0)
+	status, search := call("GET", "/api/search?q=초안", "", false)
+	equal(t, status, 200)
+	equal(t, len(search["items"].([]any)), 1)
+	equal(t, search["items"].([]any)[0].(map[string]any)["path"].(string), draftDoc.Path)
+	status, preview := call("GET", "/api/start-preview?scope=demo", "", false)
+	equal(t, status, 200)
+	if !strings.Contains(preview["content"].(string), draftDoc.Path) {
+		t.Fatalf("start preview should include draft knowledge doc:\n%s", preview["content"])
+	}
+
+	status, specBlocked := call("POST", "/api/spec-done", fmt.Sprintf(`{"path":%q}`, spec.Path), true)
+	equal(t, status, 409)
+	equal(t, specBlocked["code"].(string), "done_blocked")
+	equal(t, specBlocked["target"].(string), "spec")
+	equal(t, len(specBlocked["items"].([]any)), 2)
+
+	status, taskBlocked := call("POST", "/api/task-done", fmt.Sprintf(`{"path":%q}`, task.Path), true)
+	equal(t, status, 409)
+	equal(t, taskBlocked["code"].(string), "done_blocked")
+	equal(t, taskBlocked["target"].(string), "task")
+	equal(t, len(taskBlocked["items"].([]any)), 2)
+
+	status, _ = call("POST", "/api/task-check", fmt.Sprintf(`{"path":%q,"items":[{"index":1,"text":"테스트 통과"},{"index":2,"text":"문서 확인"}]}`, task.Path), true)
+	equal(t, status, 200)
+	status, taskDone := call("POST", "/api/task-done", fmt.Sprintf(`{"path":%q,"summary":"검증 완료"}`, task.Path), true)
+	equal(t, status, 200)
+	equal(t, taskDone["status"].(string), "done")
+	equal(t, taskDone["spec_ready"].(bool), true)
+
+	status, _ = call("POST", "/api/task-check", fmt.Sprintf(`{"path":%q,"items":[{"index":1}],"checked":false}`, task.Path), true)
+	equal(t, status, 400)
+
+	_, err = h.SpecResolveQuestion("demo", spec.ID, "Q1", "자동 롤백", "human")
+	check(t, err)
+	_, err = h.VerifyDoc(spec.Path, "", "human", "", "승인")
+	check(t, err)
+	status, specDone := call("POST", "/api/spec-done", fmt.Sprintf(`{"path":%q}`, spec.Path), true)
+	equal(t, status, 200)
+	equal(t, specDone["status"].(string), "done")
+	equal(t, len(specDone["decisions"].([]any)), 1)
+
+	status, reopenedTask := call("POST", "/api/task-update", fmt.Sprintf(`{"path":%q,"status":"doing"}`, task.Path), true)
+	equal(t, status, 200)
+	equal(t, reopenedTask["status"].(string), "doing")
+	specDoc, err := h.Read(spec.Path, "")
+	check(t, err)
+	equal(t, specDoc.Status, "active")
+	equal(t, specDoc.Trust, core.TrustHumanReviewed)
+	equal(t, specDoc.Demoted, false)
 }

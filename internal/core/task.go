@@ -168,10 +168,10 @@ func (in *TaskInput) validate() error {
 	if in.Status.Set {
 		in.Status.Value = strings.TrimSpace(in.Status.Value)
 		if in.Status.Value == "done" {
-			return errf("끝난 작업은 ctm task done으로 완료하세요")
+			return errf("작업 완료는 완료 경로를 통해 처리하세요")
 		}
 		if !contains(taskStatuses, in.Status.Value) {
-			return errf("status는 todo, doing, waiting, review 중 하나여야 합니다. 끝난 작업은 ctm task done으로 완료합니다")
+			return errf("status는 todo, doing, waiting, review 중 하나여야 합니다")
 		}
 	}
 	if in.Priority.Set {
@@ -710,16 +710,16 @@ func hasDependencyCycle(deps map[string][]string, start string) bool {
 	return false
 }
 
-func (h Home) validateTaskRelations(space, selfID, specID string, covers, dependsOn []string) error {
+func (h Home) validateTaskRelations(space, selfID, specID string, covers, dependsOn []string, rejectDoneSpec bool) (*Spec, error) {
 	view, err := h.Load(Scope{Spaces: []string{space}})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(covers) > 0 && specID == "" {
-		return errf("--covers는 --spec과 함께 지정하세요")
+		return nil, errf("covers는 spec과 함께 지정하세요")
 	}
+	var matched *Spec
 	if specID != "" {
-		var matched *Spec
 		for _, spec := range specsIn(view, space, true) {
 			if spec.ID == specID {
 				copySpec := spec
@@ -728,7 +728,10 @@ func (h Home) validateTaskRelations(space, selfID, specID string, covers, depend
 			}
 		}
 		if matched == nil {
-			return errf("스펙을 찾을 수 없습니다: %s", specID)
+			return nil, errf("스펙을 찾을 수 없습니다: %s", specID)
+		}
+		if rejectDoneSpec && matched.Status == "done" {
+			return nil, errf("완료된 스펙 '%s'에는 새 작업을 연결할 수 없습니다. 먼저 스펙을 다시 열어주세요", specID)
 		}
 		known := map[string]bool{}
 		for _, item := range matched.Items {
@@ -736,7 +739,7 @@ func (h Home) validateTaskRelations(space, selfID, specID string, covers, depend
 		}
 		for _, cov := range covers {
 			if !known[cov] {
-				return errf("스펙 '%s'에 없는 항목 ID입니다: %s", specID, cov)
+				return nil, errf("스펙 '%s'에 없는 항목 ID입니다: %s", specID, cov)
 			}
 		}
 	}
@@ -750,18 +753,18 @@ func (h Home) validateTaskRelations(space, selfID, specID string, covers, depend
 		}
 		for _, dep := range dependsOn {
 			if dep == selfID {
-				return errf("작업이 자기 자신을 선행 작업으로 지정할 수 없습니다: %s", dep)
+				return nil, errf("작업이 자기 자신을 선행 작업으로 지정할 수 없습니다: %s", dep)
 			}
 			if !existing[dep] {
-				return errf("선행 작업을 찾을 수 없습니다: %s", dep)
+				return nil, errf("선행 작업을 찾을 수 없습니다: %s", dep)
 			}
 		}
 		graph[selfID] = dependsOn
 		if hasDependencyCycle(graph, selfID) {
-			return errf("선행 작업에 순환 의존이 발생합니다")
+			return nil, errf("선행 작업에 순환 의존이 발생합니다")
 		}
 	}
-	return nil
+	return matched, nil
 }
 
 func (h Home) TaskAdd(space, title string, in TaskInput) (Task, error) {
@@ -776,7 +779,7 @@ func (h Home) TaskAdd(space, title string, in TaskInput) (Task, error) {
 		return Task{}, err
 	}
 	if space == "" {
-		return Task{}, errf("작업은 워크스페이스에 만듭니다. --scope에 워크스페이스를 지정하세요")
+		return Task{}, errf("작업은 워크스페이스에 만듭니다. 워크스페이스를 지정하세요")
 	}
 	if err := h.ensureSpace(space); err != nil {
 		return Task{}, err
@@ -816,7 +819,7 @@ func (h Home) TaskAdd(space, title string, in TaskInput) (Task, error) {
 	if in.DependsOn.Set {
 		deps = cleanIDs(in.DependsOn.Value)
 	}
-	if err := h.validateTaskRelations(space, id, specID, covers, deps); err != nil {
+	if _, err := h.validateTaskRelations(space, id, specID, covers, deps, true); err != nil {
 		return Task{}, err
 	}
 	rel := taskSpaceRoot(space) + "/" + id + ".md"
@@ -837,7 +840,7 @@ func (h Home) TaskAdd(space, title string, in TaskInput) (Task, error) {
 
 func (h Home) TaskUpdate(space, target string, in TaskInput) (Task, error) {
 	if in.empty() {
-		return Task{}, errf("바꿀 항목을 하나 이상 지정하세요. 사용법은 ctm task update -h에서 확인합니다")
+		return Task{}, errf("바꿀 항목을 하나 이상 지정하세요")
 	}
 	if err := in.validate(); err != nil {
 		return Task{}, err
@@ -859,6 +862,15 @@ func (h Home) TaskUpdate(space, target string, in TaskInput) (Task, error) {
 		return h.findTask(docSpace, task.ID)
 	}
 	in = merged
+	reopening := task.Status == "done" && in.Status.Set && in.Status.Value != "done"
+	if task.Status == "done" && !reopening && in.DoneWhen.Set {
+		_, curBody := splitFrontmatter(raw)
+		inRendered := normalizeChecklistSection(checklistText(in.DoneWhen.Value, parseChecklist(curBody)))
+		curRendered := normalizeChecklistSection(section(curBody, sectionDone))
+		if inRendered != curRendered {
+			return Task{}, errf("완료된 작업의 완료 조건은 변경할 수 없습니다. 먼저 작업을 다시 열어주세요: %s", task.ID)
+		}
+	}
 	specID := task.Spec
 	if in.Spec.Set {
 		specID = in.Spec.Value
@@ -871,17 +883,39 @@ func (h Home) TaskUpdate(space, target string, in TaskInput) (Task, error) {
 	if in.DependsOn.Set {
 		deps = cleanIDs(in.DependsOn.Value)
 	}
-	if err := h.validateTaskRelations(docSpace, task.ID, specID, covers, deps); err != nil {
+	isNewSpecLink := specID != "" && specID != task.Spec
+	matchedSpec, err := h.validateTaskRelations(docSpace, task.ID, specID, covers, deps, isNewSpecLink)
+	if err != nil {
 		return Task{}, err
 	}
-	source, err := applyTask(raw, in, time.Now().UTC())
+	now := time.Now().UTC()
+	source, err := applyTask(raw, in, now)
 	if err != nil {
 		return task, err
+	}
+	commitPaths := []string{task.Path}
+	var specSource string
+	reopenParentSpec := reopening && matchedSpec != nil && specID == task.Spec && matchedSpec.Status == "done"
+	if reopenParentSpec {
+		specRaw, readErr := os.ReadFile(h.path(matchedSpec.Path))
+		if readErr != nil {
+			return Task{}, readErr
+		}
+		specSource, err = applySpec(string(specRaw), SpecInput{Status: Some("active")}, now)
+		if err != nil {
+			return Task{}, err
+		}
+		commitPaths = append(commitPaths, matchedSpec.Path)
 	}
 	if err := writeFile(h.path(task.Path), source); err != nil {
 		return task, err
 	}
-	if err := h.commit("작업 갱신: "+task.Title, task.Path); err != nil {
+	if reopenParentSpec {
+		if err := writeFile(h.path(matchedSpec.Path), specSource); err != nil {
+			return task, err
+		}
+	}
+	if err := h.commit("작업 갱신: "+task.Title, commitPaths...); err != nil {
 		return task, err
 	}
 	return h.findTask(docSpace, task.ID)
@@ -902,6 +936,9 @@ func (h Home) TaskCheck(space, target string, items []CheckItem, checked bool, b
 	docSpace, task, raw, err := h.resolveTaskForEdit(space, target)
 	if err != nil {
 		return task, err
+	}
+	if task.Status == "done" {
+		return Task{}, errf("완료된 작업의 완료 조건은 변경할 수 없습니다. 먼저 작업을 다시 열어주세요: %s", task.ID)
 	}
 	head, body := splitFrontmatter(raw)
 	nextBody, err := toggleChecklist(body, items, checked)
@@ -935,38 +972,42 @@ func (h Home) TaskCheck(space, target string, items []CheckItem, checked bool, b
 
 func (h Home) TaskDone(space, target, summary, by string) (TaskDoneResult, error) {
 	if strings.TrimSpace(by) != "" && !validActor(by) {
-		return TaskDoneResult{}, errf("--by는 human, agent:<이름>, process:<이름> 형식이어야 합니다")
+		return TaskDoneResult{}, errf("작성자(by)는 human, agent:<이름>, process:<이름> 형식이어야 합니다")
 	}
 	unlock, err := h.Lock()
 	if err != nil {
 		return TaskDoneResult{}, err
 	}
 	defer unlock()
-	task, err := h.findTask(space, target)
+	docSpace, task, raw, err := h.resolveTaskForEdit(space, target)
 	if err != nil {
 		return TaskDoneResult{}, err
 	}
 	if task.Status == "done" {
 		return TaskDoneResult{}, errf("이미 완료된 작업입니다: %s", task.ID)
 	}
-	unchecked := []string{}
+	blocking := []BlockingItem{}
 	for _, item := range task.Checks {
 		if !item.Checked {
-			unchecked = append(unchecked, "- [ ] "+item.Text)
+			blocking = append(blocking, BlockingItem{
+				Kind: "checklist",
+				ID:   fmt.Sprintf("%d", item.Index),
+				Text: item.Text,
+			})
 		}
 	}
-	if len(unchecked) > 0 {
-		return TaskDoneResult{}, errf("완료 조건에 미완료 항목이 남아 있어 완료할 수 없습니다. 확인 후 ctm task check로 체크하세요:\n%s", strings.Join(unchecked, "\n"))
-	}
-	raw, err := os.ReadFile(h.path(task.Path))
-	if err != nil {
-		return TaskDoneResult{}, err
+	if len(blocking) > 0 {
+		return TaskDoneResult{}, &DoneBlockedError{
+			Target:  "task",
+			Message: "완료 조건에 미완료 항목이 남아 있어 완료할 수 없습니다",
+			Items:   blocking,
+		}
 	}
 	actor := strings.TrimSpace(by)
 	if actor == "" {
 		actor = "agent:ctm"
 	}
-	source, err := updateFrontmatter(string(raw), func(mapping *yaml.Node) error {
+	source, err := updateFrontmatter(raw, func(mapping *yaml.Node) error {
 		setMappingNode(mapping, "type", stringNode("task"))
 		setMappingNode(mapping, "status", stringNode("done"))
 		setMappingNode(mapping, "generated", actorTimeNode(ActorTime{By: actor, At: time.Now().UTC().Format(time.RFC3339)}))
@@ -992,8 +1033,8 @@ func (h Home) TaskDone(space, target, summary, by string) (TaskDoneResult, error
 	}
 	specReady := false
 	if task.Spec != "" {
-		if view, err := h.Load(Scope{Spaces: []string{space}}); err == nil {
-			specTasks := tasksIn(view, space, task.Spec, true)
+		if view, err := h.Load(Scope{Spaces: []string{docSpace}}); err == nil {
+			specTasks := tasksIn(view, docSpace, task.Spec, true)
 			if len(specTasks) > 0 {
 				allDone := true
 				for _, t := range specTasks {

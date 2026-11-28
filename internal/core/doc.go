@@ -317,7 +317,7 @@ func (d *Doc) NeedsAttention() bool {
 		}
 		return d.Trust == TrustUnverified || d.Demoted || d.Stale
 	}
-	if d.Layer != LayerKnowledge || strings.EqualFold(d.Status, "deprecated") {
+	if d.Layer != LayerKnowledge || strings.EqualFold(d.Status, "deprecated") || strings.EqualFold(d.Status, "draft") {
 		return false
 	}
 	return d.Trust == TrustUnverified || d.Demoted || d.Stale
@@ -615,7 +615,9 @@ func (h Home) Stats() (map[string]SpaceStats, error) {
 		case LayerKnowledge:
 			if !strings.EqualFold(doc.Status, "deprecated") {
 				stats.Concepts++
-				countTrust(&stats, doc)
+				if !strings.EqualFold(doc.Status, "draft") {
+					countTrust(&stats, doc)
+				}
 			}
 			if doc.NeedsAttention() {
 				stats.Attention++

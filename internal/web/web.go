@@ -106,6 +106,20 @@ func (web *Web) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if errors.As(err, &ce) && len(ce.Conflicts) > 0 {
 				payload["conflicts"] = ce.Conflicts
 			}
+		case errors.Is(err, core.ErrDoneBlocked):
+			status, code = http.StatusConflict, "done_blocked"
+			var de *core.DoneBlockedError
+			if errors.As(err, &de) {
+				if de.Target != "" {
+					payload["target"] = de.Target
+				}
+				if de.Message != "" {
+					payload["message"] = de.Message
+				}
+				if len(de.Items) > 0 {
+					payload["items"] = de.Items
+				}
+			}
 		case errors.Is(err, core.ErrSkillConflict):
 			status, code = http.StatusConflict, "skill_conflict"
 		}
@@ -272,6 +286,52 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 			checks = []core.CheckItem{}
 		}
 		return object{"path": task.Path, "id": task.ID, "check_done": task.CheckDone, "check_total": task.CheckTotal, "checks": checks}, nil
+	case operation == "spec-done" && post:
+		var request struct {
+			Path string `json:"path"`
+		}
+		if err := decode(&request); err != nil {
+			return nil, err
+		}
+		res, err := h.SpecDone("", request.Path)
+		if err != nil {
+			return nil, err
+		}
+		decisions := res.Decisions
+		if decisions == nil {
+			decisions = []core.SpecItem{}
+		}
+		return object{
+			"path":      res.Spec.Path,
+			"id":        res.Spec.ID,
+			"status":    res.Spec.Status,
+			"trust":     res.Spec.Trust,
+			"demoted":   res.Spec.Demoted,
+			"decisions": decisions,
+		}, nil
+	case operation == "task-done" && post:
+		var request struct {
+			Path    string `json:"path"`
+			Summary string `json:"summary"`
+			By      string `json:"by"`
+		}
+		if err := decode(&request); err != nil {
+			return nil, err
+		}
+		by := strings.TrimSpace(request.By)
+		if by == "" {
+			by = "human"
+		}
+		res, err := h.TaskDone("", request.Path, request.Summary, by)
+		if err != nil {
+			return nil, err
+		}
+		return object{
+			"path":       res.Task.Path,
+			"id":         res.Task.ID,
+			"status":     res.Task.Status,
+			"spec_ready": res.SpecReady,
+		}, nil
 	case operation == "doc-verify" && post:
 		var request struct {
 			Path       string `json:"path"`

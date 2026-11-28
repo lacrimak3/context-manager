@@ -698,7 +698,7 @@ func (h Home) VerifyDoc(target, space, by, staleAfter, reason string) (*Doc, err
 	}
 	by = strings.TrimSpace(by)
 	if !validActor(by) {
-		return nil, errf("--by에 확인자를 지정하세요 (예: human, agent:이름, process:이름)")
+		return nil, errf("확인자(by)를 지정하세요 (예: human, agent:이름, process:이름)")
 	}
 	if staleAfter = strings.TrimSpace(staleAfter); staleAfter != "" {
 		if _, ok := parseTimestamp(staleAfter); !ok {
@@ -1120,7 +1120,7 @@ func conceptLines(docs []*Doc) ([]ConceptLine, int) {
 
 func (h Home) Start(space string) (*Summary, error) {
 	if space == "" {
-		return nil, errf("--scope에 워크스페이스를 지정하세요")
+		return nil, errf("워크스페이스를 지정하세요")
 	}
 	if err := h.ensureSpace(space); err != nil {
 		return nil, err
