@@ -4,7 +4,7 @@ This workspace develops the Go `ctm` CLI. Use `workspace` for the unit of workin
 
 ## User-facing documentation
 
-사용자용 문서는 CTM 안에서 보는 명령 도움말(`-h`), `ctm setup` 출력, 명령이 출력하는 안내(`internal/ctm/builtin`), 웹 도움말과 그 안의 템플릿·예시다.
+사용자용 문서는 CTM 안에서 보는 명령 도움말(`-h`), `ctm setup` 출력, 명령이 출력하는 안내(`internal/core/builtin`), 웹 도움말과 그 안의 템플릿·예시다.
 
 - 사용자용 문서는 현재 사용자가 해야 할 행동과 결과만 설명한다. 불필요한 배경, 구현 상세, 변경 이력, 반복 설명을 넣지 않는다. 내부 시스템 경로는 노출하지 않는다.
 - `ctm setup`이 출력하는 에이전트 템플릿은 처음 읽는 에이전트에게 필요한 최소 맥락과 진입 명령만 담는다. 기능을 추가할 때마다 상세 설명을 덧붙여 길게 늘리지 않는다.
@@ -15,7 +15,7 @@ This workspace develops the Go `ctm` CLI. Use `workspace` for the unit of workin
 
 - 설정 안내는 실행하는 에이전트에게 직접 지시한다. 기존 문서의 관련 절과 스타일에 맞추고 HTML 표시 블록을 추가하지 않는다.
 - 기존 `AGENTS.md`, 다음으로 `CLAUDE.md`를 사용한다. 둘 다 없으면 어느 파일을 만들지 사용자에게 묻는다.
-- 기억 사용법, 정리 방법, 검토 방법은 진입 문서나 스킬이 아니라 그 일을 시작하는 명령(`ctm start`, `ctm tidy start`, `ctm review start`)의 출력에 둔다. 원문은 `internal/ctm/builtin`에 있다.
+- 기억 사용법은 진입 문서나 스킬이 아니라 세션 시작 명령(`ctm start`)의 출력에 둔다. 원문은 `internal/core/builtin`에 있다.
 
 ## UI design
 
@@ -27,11 +27,11 @@ Before creating or changing web layouts, navigation, controls, or UI copy, follo
 - Implement the CLI in pure Go. Use Git for history and approval; do not add a database, index, or model unless plain files stop being enough.
 - Ship one ctm executable with embedded instructions and web assets. ctm installs no skills of its own.
 - Keep Markdown files and explicit settings as the source of truth. Anything derived must be rebuildable, and losing ctm's bookkeeping under `.ctm/` must lose no memory.
-- Every command works directly on the home folder. `ctm web` is only the viewer, where a person looks over memory and recent review decisions; no command depends on it running. Missing a subcommand is a usage error, and there is no stdin command loop.
-- Memory has three layers decided by folder: tasks (free), memos (added by command only), notes (changed only through review). What agents read through ctm is the approved, committed content.
-- Agents write memos and tasks through commands. During a tidy pass they edit note files directly, and the result waits for review by another agent session.
-- Review decisions are commits with a reason. Keep every decision readable and undoable; do not add a way to change approved notes that leaves no record.
-- Do not distinguish people from agents by how a command is run. A person's control is seeing what was decided and undoing it.
+- Keep all domain rules, validation, search query parsing, 3-way base-commit merge, and lifecycle transitions in `internal/core`. `internal/cli`, `internal/mcp`, and `internal/web` are thin adapters (import boundaries are enforced by `internal/lint`).
+- Every command works directly on the home folder. `ctm web` is a thin HTTP/UI adapter over `internal/core`; no command depends on it running. Missing a subcommand is a usage error, and there is no stdin command loop.
+- Home content has three OKF v0.3 layers decided by folder: `knowledge/` (knowledge bundle), `specs/` (in-progress change specs), and `tasks/` (execution tasks). All changes commit immediately to Git; trust tiers (`unverified`, `machine-confirmed`, `human-reviewed`) are computed from `verified[].at >= generated.at`.
+- Use structured write contracts across CLI, MCP, and web (web has no raw source overwrite; the raw tab is read-only). Concurrent edit protection uses optional `base` commit 3-way merge. `done` transitions go only through rule-validated completion paths, while reopening from `done` is allowed across all interfaces.
+- Do not distinguish people from agents by how a command is run. A person's control is seeing what was decided, verifying, and undoing it via Git history.
 - The skill library keeps received sources unmodified and exposes only enabled skills. Only touch links that ctm created in an agent's skill folder.
 - Record workspace selection in agent instructions and command arguments. Do not add per-workspace configuration files.
 - Do not write comments in code (Go, JS, CSS, HTML). Only Go directives such as `//go:embed` are allowed. `go test ./...` fails on any other comment.
