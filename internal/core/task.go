@@ -122,6 +122,7 @@ type TaskInput struct {
 	Next        Optional[string]   `json:"next"`
 	DoneWhen    Optional[[]string] `json:"done_when"`
 	By          string             `json:"by"`
+	Base        string             `json:"base"`
 }
 
 type TaskDoneResult struct {
@@ -850,6 +851,14 @@ func (h Home) TaskUpdate(space, target string, in TaskInput) (Task, error) {
 	if err != nil {
 		return task, err
 	}
+	merged, noop, err := h.mergeTaskInput(task.Path, raw, in)
+	if err != nil {
+		return Task{}, err
+	}
+	if noop {
+		return h.findTask(docSpace, task.ID)
+	}
+	in = merged
 	specID := task.Spec
 	if in.Spec.Set {
 		specID = in.Spec.Value

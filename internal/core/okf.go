@@ -393,6 +393,7 @@ type ConceptInput struct {
 	Sources     Optional[[]SourceRef] `json:"sources"`
 	By          string                `json:"by"`
 	Verify      bool                  `json:"verify"`
+	Base        string                `json:"base"`
 }
 
 func (in ConceptInput) hasContent() bool {
@@ -607,6 +608,16 @@ func (h Home) WriteConcept(space, relPath string, in ConceptInput) (*Doc, error)
 			return nil, errf("바꿀 항목을 하나 이상 지정하세요")
 		}
 		baseSource = string(existingRaw)
+		merged, noop, err := h.mergeConceptInput(target, baseSource, in)
+		if err != nil {
+			return nil, err
+		}
+		if noop {
+			return h.parseDoc(target, baseSource), nil
+		}
+		in = merged
+	} else if strings.TrimSpace(in.Base) != "" {
+		return nil, missingBaseConflict()
 	}
 	return h.writeConceptUnlocked(target, baseSource, existed, in)
 }
@@ -649,7 +660,14 @@ func (h Home) UpdateConcept(relPath string, in ConceptInput) (*Doc, error) {
 	if cur.Type == "" {
 		return nil, errf("type 속성이 없는 지식 문서는 편집할 수 없습니다: %s", rel)
 	}
-	return h.writeConceptUnlocked(rel, source, true, in)
+	merged, noop, err := h.mergeConceptInput(rel, source, in)
+	if err != nil {
+		return nil, err
+	}
+	if noop {
+		return cur, nil
+	}
+	return h.writeConceptUnlocked(rel, source, true, merged)
 }
 
 func validActor(by string) bool {

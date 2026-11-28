@@ -228,14 +228,28 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 			"links":         doc.Links,
 			"backlinks":     detail.BacklinkPaths(),
 			"meta":          doc.Meta,
+			"base":          doc.Base,
 			"content":       doc.Source,
 		}, func() {
 			fmt.Fprint(a.out, doc.Source)
 			if !strings.HasSuffix(doc.Source, "\n") {
 				a.line("")
 			}
-			if doc.Layer == core.LayerKnowledge || doc.Layer == core.LayerSpecs {
-				a.line("\n[%s · %s]", doc.Type, core.TrustBadge(doc.Trust, doc.Demoted, doc.Stale))
+			switch doc.Layer {
+			case core.LayerKnowledge, core.LayerSpecs:
+				if doc.Base != "" {
+					a.line("\n[%s · %s · base: %s]", doc.Type, core.TrustBadge(doc.Trust, doc.Demoted, doc.Stale), doc.Base)
+				} else {
+					a.line("\n[%s · %s]", doc.Type, core.TrustBadge(doc.Trust, doc.Demoted, doc.Stale))
+				}
+			case core.LayerTasks:
+				if doc.Base != "" {
+					a.line("\n[task · %s · base: %s]", doc.Status, doc.Base)
+				}
+			default:
+				if doc.Base != "" {
+					a.line("\n[base: %s]", doc.Base)
+				}
 			}
 		})
 	}
@@ -295,6 +309,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 	wSources := writeCmd.Flags().StringArray("source", nil, "근거 (파일 경로, 커밋, URL 등, 여러 번 지정)")
 	wBy := writeCmd.Flags().String("by", "", "작성자 식별자 (기본: agent:ctm)")
 	wVerify := writeCmd.Flags().Bool("verify", false, "작성과 동시에 확인 기록 남기기")
+	wBase := writeCmd.Flags().String("base", "", "동시 수정 보호용 기준 커밋 (read 출력의 base)")
 	wBody := writeCmd.Flags().String("body", "", "마크다운 본문")
 	wFile := writeCmd.Flags().String("file", "", "본문을 읽어 올 파일 경로")
 	writeCmd.RunE = func(cmd *cobra.Command, args []string) error {
@@ -332,6 +347,8 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 				in.By = *wBy
 			case "verify":
 				in.Verify = *wVerify
+			case "base":
+				in.Base = *wBase
 			case "body":
 				in.Body = core.Some(*wBody)
 			case "file":

@@ -76,6 +76,7 @@ type SpecInput struct {
 	Body         Optional[string]      `json:"body"`
 	By           string                `json:"by"`
 	Verify       bool                  `json:"verify"`
+	Base         string                `json:"base"`
 }
 
 type SpecDoneResult struct {
@@ -628,6 +629,14 @@ func (h Home) specUpdateUnlocked(space, target string, in SpecInput, rejectDone 
 	if rejectDone && spec.Status == "done" {
 		return Spec{}, errf("완료된 스펙의 상태는 변경할 수 없습니다: %s", spec.ID)
 	}
+	merged, noop, err := h.mergeSpecInput(spec.Path, sourceRaw, in)
+	if err != nil {
+		return Spec{}, err
+	}
+	if noop {
+		return *spec, nil
+	}
+	in = merged
 	source, err := applySpec(sourceRaw, in, time.Now().UTC())
 	if err != nil {
 		return Spec{}, err

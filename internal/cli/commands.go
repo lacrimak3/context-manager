@@ -38,6 +38,7 @@ func (a *app) specCommand() *cobra.Command {
 		flags.String("file", "", "본문을 읽어 올 파일 경로")
 		if update {
 			flags.String("title", "", "스펙 제목")
+			flags.String("base", "", "동시 수정 보호용 기준 커밋 (spec show·read 출력의 base)")
 		}
 		return func() (core.SpecInput, error) {
 			in := core.SpecInput{}
@@ -59,6 +60,10 @@ func (a *app) specCommand() *cobra.Command {
 					in.By, _ = flags.GetString("by")
 				case "verify":
 					in.Verify, _ = flags.GetBool("verify")
+				case "base":
+					if update {
+						in.Base, _ = flags.GetString("base")
+					}
 				case "intent":
 					v, _ := flags.GetString("intent")
 					in.Intent = core.Some(v)
@@ -210,12 +215,16 @@ func (a *app) specCommand() *cobra.Command {
 		if err != nil {
 			return run(err)
 		}
-		return a.print(*showJSON, map[string]any{"spec": spec, "content": doc.Source, "tasks": tasks}, func() {
+		return a.print(*showJSON, map[string]any{"spec": spec, "base": doc.Base, "content": doc.Source, "tasks": tasks}, func() {
 			fmt.Fprint(a.out, doc.Source)
 			if !strings.HasSuffix(doc.Source, "\n") {
 				a.line("")
 			}
-			a.line("\n[spec · %s · %s]", spec.Status, core.TrustBadge(spec.Trust, spec.Demoted, spec.Stale))
+			if doc.Base != "" {
+				a.line("\n[spec · %s · %s · base: %s]", spec.Status, core.TrustBadge(spec.Trust, spec.Demoted, spec.Stale), doc.Base)
+			} else {
+				a.line("\n[spec · %s · %s]", spec.Status, core.TrustBadge(spec.Trust, spec.Demoted, spec.Stale))
+			}
 			if len(spec.Items) > 0 {
 				a.line("\n요구사항 커버리지")
 				hasReq := false
@@ -323,6 +332,7 @@ func (a *app) taskCommand() *cobra.Command {
 		flags.String("by", "", "작성자 식별자 (기본: agent:ctm)")
 		if update {
 			flags.String("title", "", "작업 제목")
+			flags.String("base", "", "동시 수정 보호용 기준 커밋 (task show·task next·read 출력의 base)")
 		} else {
 			flags.String("id", "", "작업 슬러그 ID (생략 시 제목에서 자동 생성)")
 		}
@@ -348,6 +358,10 @@ func (a *app) taskCommand() *cobra.Command {
 					in.Spec = core.Some(v)
 				case "by":
 					in.By, _ = flags.GetString("by")
+				case "base":
+					if update {
+						in.Base, _ = flags.GetString("base")
+					}
 				case "goal":
 					v, _ := flags.GetString("goal")
 					in.Goal = core.Some(v)
@@ -502,7 +516,15 @@ func (a *app) taskCommand() *cobra.Command {
 		if err != nil {
 			return run(err)
 		}
-		return a.print(*showJSON, map[string]any{"task": task, "content": doc.Source}, func() { fmt.Fprint(a.out, doc.Source) })
+		return a.print(*showJSON, map[string]any{"task": task, "base": doc.Base, "content": doc.Source}, func() {
+			fmt.Fprint(a.out, doc.Source)
+			if !strings.HasSuffix(doc.Source, "\n") {
+				a.line("")
+			}
+			if doc.Base != "" {
+				a.line("\n[task · %s · base: %s]", task.Status, doc.Base)
+			}
+		})
 	}
 	next := &cobra.Command{Use: "next", Short: "이어갈 작업 읽기", Args: cobra.NoArgs,
 		Long: "진행 중인 작업이 하나면 그 작업을, 없으면 선행 작업이 모두 완료되고 미선점인(프론티어) 작업 중 우선순위가 가장 높은 작업을 읽습니다. --owner를 주면 다른 에이전트가 맡은 작업은 제외합니다."}
@@ -522,10 +544,12 @@ func (a *app) taskCommand() *cobra.Command {
 			return run(err)
 		}
 		content := ""
+		base := ""
 		if doc != nil {
 			content = doc.Source
+			base = doc.Base
 		}
-		return a.print(*nextJSON, map[string]any{"choice": choice, "content": content}, func() {
+		return a.print(*nextJSON, map[string]any{"choice": choice, "base": base, "content": content}, func() {
 			a.line("%s", choice.Reason)
 			for _, task := range choice.Candidates {
 				a.taskLine(task)
@@ -533,6 +557,12 @@ func (a *app) taskCommand() *cobra.Command {
 			if doc != nil {
 				a.line("%s\n", doc.Path)
 				fmt.Fprint(a.out, doc.Source)
+				if !strings.HasSuffix(doc.Source, "\n") {
+					a.line("")
+				}
+				if doc.Base != "" {
+					a.line("\n[task · %s · base: %s]", choice.Task.Status, doc.Base)
+				}
 			}
 		})
 	}

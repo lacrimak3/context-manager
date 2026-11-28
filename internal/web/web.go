@@ -176,6 +176,7 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 			"body":              strings.TrimSpace(strings.ReplaceAll(doc.Body, "\r\n", "\n")),
 			"html":              renderHTML(doc.Body),
 			"source":            doc.Source,
+			"base":              doc.Base,
 			"editable":          detail.Editable,
 			"edit_reason":       detail.EditReason,
 		}

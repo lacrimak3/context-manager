@@ -27,14 +27,19 @@ var (
 )
 
 type ConflictError struct {
+	Message   string
 	Conflicts []string
 }
 
 func (e *ConflictError) Error() string {
-	if len(e.Conflicts) == 0 {
-		return ErrConflict.Error()
+	msg := strings.TrimSpace(e.Message)
+	if msg == "" {
+		msg = ErrConflict.Error()
 	}
-	return fmt.Sprintf("%s (%s)", ErrConflict.Error(), strings.Join(e.Conflicts, ", "))
+	if len(e.Conflicts) == 0 {
+		return msg
+	}
+	return fmt.Sprintf("%s (%s)", msg, strings.Join(e.Conflicts, ", "))
 }
 
 func (e *ConflictError) Unwrap() error {

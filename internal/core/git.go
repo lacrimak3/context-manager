@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -137,6 +138,73 @@ func (h Home) approved(rel string) (string, bool, error) {
 		return "", false, nil
 	}
 	return out, err == nil, err
+}
+
+func (h Home) headCommit() (string, error) {
+	out, err := h.git(nil, "rev-parse", "HEAD")
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(out), nil
+}
+
+func (h Home) fileAt(rev, rel string) (string, bool, error) {
+	rev = strings.TrimSpace(rev)
+	if rev == "" || strings.HasPrefix(rev, "-") || strings.ContainsAny(rev, " \t\r\n:") {
+		return "", false, nil
+	}
+	commit, code, err := runGit(h.Dir, nil, "rev-parse", "--verify", "--quiet", rev+"^{commit}")
+	if err != nil {
+		if code == 1 || code == 128 {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	commit = strings.TrimSpace(commit)
+	out, code, err := runGit(h.Dir, nil, "show", commit+":"+rel)
+	if err != nil {
+		if code == 128 {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	return out, true, nil
+}
+
+func mergeFileText(s string) string {
+	s = strings.TrimSpace(strings.ReplaceAll(s, "\r\n", "\n"))
+	if s == "" {
+		return ""
+	}
+	return s + "\n"
+}
+
+func (h Home) mergeFile(current, base, incoming string) (string, bool, error) {
+	tmpDir, err := os.MkdirTemp("", "ctm-merge-*")
+	if err != nil {
+		return "", false, err
+	}
+	defer os.RemoveAll(tmpDir)
+	curPath := filepath.Join(tmpDir, "current")
+	basePath := filepath.Join(tmpDir, "base")
+	incPath := filepath.Join(tmpDir, "incoming")
+	if err := os.WriteFile(curPath, []byte(mergeFileText(current)), 0600); err != nil {
+		return "", false, err
+	}
+	if err := os.WriteFile(basePath, []byte(mergeFileText(base)), 0600); err != nil {
+		return "", false, err
+	}
+	if err := os.WriteFile(incPath, []byte(mergeFileText(incoming)), 0600); err != nil {
+		return "", false, err
+	}
+	out, code, err := runGit(h.Dir, nil, "merge-file", "-p", curPath, basePath, incPath)
+	if code == 0 {
+		return out, false, nil
+	}
+	if code >= 1 && code <= 127 {
+		return "", true, nil
+	}
+	return "", false, err
 }
 
 func (h Home) commit(message string, paths ...string) error {

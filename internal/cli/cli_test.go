@@ -186,4 +186,12 @@ func TestStructuredEditVerifyAndCheckText(t *testing.T) {
 	if out := ok(t, "task", "uncheck", id, "2", "--text", "항목 둘"); !strings.Contains(out, "1/2") {
 		t.Fatalf("matching --text uncheck should succeed:\n%s", out)
 	}
+	for _, helpArgs := range [][]string{{"write", "-h"}, {"spec", "update", "-h"}, {"task", "update", "-h"}} {
+		if out := ok(t, helpArgs...); !strings.Contains(out, "--base") {
+			t.Fatalf("%v should document --base:\n%s", helpArgs, out)
+		}
+	}
+	if out := ok(t, "start"); strings.Contains(out, "--base") {
+		t.Fatalf("start output must not mention --base:\n%s", out)
+	}
 }

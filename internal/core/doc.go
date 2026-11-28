@@ -54,6 +54,7 @@ type Doc struct {
 	Links        []string       `json:"links,omitempty"`
 	Meta         map[string]any `json:"meta"`
 	Lines        int            `json:"lines"`
+	Base         string         `json:"base,omitempty"`
 
 	Source  string `json:"-"`
 	Body    string `json:"-"`
@@ -562,6 +563,9 @@ func (h Home) Read(target, space string) (*Doc, error) {
 	doc := h.parseDoc(rel, source)
 	if isReservedOKF(rel) {
 		doc.Layer = "okf"
+	}
+	if base, err := h.headCommit(); err == nil {
+		doc.Base = base
 	}
 	return doc, nil
 }

@@ -106,6 +106,7 @@ func mcpTools() []mcpTool {
 				"stale_after": prop("string", "Optional ISO 8601 expiration date or timestamp"),
 				"by":          prop("string", "Actor identifier (default: agent:mcp)"),
 				"verify":      prop("boolean", "Record verification entry together with write"),
+				"base":        prop("string", "Optional base commit hash from read for 3-way merge conflict protection"),
 			}, "scope", "path"),
 		},
 		{
@@ -191,6 +192,7 @@ func mcpTools() []mcpTool {
 				"body":         prop("string", "Optional full Markdown body"),
 				"by":           prop("string", "Actor identifier (default: agent:mcp)"),
 				"verify":       prop("boolean", "Record verification entry together with update"),
+				"base":         prop("string", "Optional base commit hash from spec_show or read for 3-way merge conflict protection"),
 			}, "scope", "id"),
 		},
 		{
@@ -277,6 +279,7 @@ func mcpTools() []mcpTool {
 				"priority":    prop("string", "high, normal, or low"),
 				"status":      prop("string", "todo, doing, waiting, or review"),
 				"by":          prop("string", "Actor identifier (default: agent:mcp)"),
+				"base":        prop("string", "Optional base commit hash from task_show, task_next, or read for 3-way merge conflict protection"),
 			}, "scope", "id"),
 		},
 		{
@@ -602,6 +605,7 @@ func callMCPTool(h core.Home, name string, args map[string]any) (any, error) {
 			"verified":      doc.Verified,
 			"links":         doc.Links,
 			"backlinks":     detail.BacklinkPaths(),
+			"base":          doc.Base,
 			"content":       doc.Source,
 		}, nil
 	case "neighbors":
@@ -628,6 +632,7 @@ func callMCPTool(h core.Home, name string, args map[string]any) (any, error) {
 			Sources:     argOptSources(args, "sources"),
 			By:          by,
 			Verify:      argBool(args, "verify", false),
+			Base:        argString(args, "base"),
 		})
 	case "verify":
 		space, _ := core.ParseSpace(argString(args, "scope"))
@@ -648,7 +653,7 @@ func callMCPTool(h core.Home, name string, args map[string]any) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"spec": spec, "content": doc.Source, "tasks": tasks}, nil
+		return map[string]any{"spec": spec, "base": doc.Base, "content": doc.Source, "tasks": tasks}, nil
 	case "spec_add":
 		by := argString(args, "by")
 		if by == "" {
@@ -686,6 +691,7 @@ func callMCPTool(h core.Home, name string, args map[string]any) (any, error) {
 			Body:         argOptString(args, "body"),
 			By:           by,
 			Verify:       argBool(args, "verify", false),
+			Base:         argString(args, "base"),
 		}
 		return h.SpecUpdate(argString(args, "scope"), argString(args, "id"), in)
 	case "spec_resolve":
@@ -703,17 +709,19 @@ func callMCPTool(h core.Home, name string, args map[string]any) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"task": task, "content": doc.Source}, nil
+		return map[string]any{"task": task, "base": doc.Base, "content": doc.Source}, nil
 	case "task_next":
 		choice, doc, err := h.TaskNext(argString(args, "scope"), argString(args, "owner"))
 		if err != nil {
 			return nil, err
 		}
 		content := ""
+		base := ""
 		if doc != nil {
 			content = doc.Source
+			base = doc.Base
 		}
-		return map[string]any{"choice": choice, "content": content}, nil
+		return map[string]any{"choice": choice, "base": base, "content": content}, nil
 	case "task_add":
 		by := argString(args, "by")
 		if by == "" {
@@ -754,6 +762,7 @@ func callMCPTool(h core.Home, name string, args map[string]any) (any, error) {
 			Priority:    argOptString(args, "priority"),
 			Status:      argOptString(args, "status"),
 			By:          by,
+			Base:        argString(args, "base"),
 		}
 		return h.TaskUpdate(argString(args, "scope"), argString(args, "id"), in)
 	case "task_check":
