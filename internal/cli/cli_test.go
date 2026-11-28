@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func ctmRun(t *testing.T, args ...string) (int, string, string) {
@@ -143,5 +144,46 @@ func TestUsageErrors(t *testing.T) {
 		if !strings.Contains(rootHelp, group) {
 			t.Fatalf("root help missing group %q:\n%s", group, rootHelp)
 		}
+	}
+}
+
+func TestStructuredEditVerifyAndCheckText(t *testing.T) {
+	setup(t)
+	if out := ok(t, "write", "k.md", "--type", "concept", "--title", "초기", "--description", "초기 요약", "--resource", "docs/k.md", "--body", "초기 본문", "--by", "human:reviewer", "--verify"); !strings.Contains(out, "human-reviewed") {
+		t.Fatalf("write verify:\n%s", out)
+	}
+	ok(t, "write", "k.md", "--description", "", "--resource", "")
+	readOut := ok(t, "read", "k.md")
+	if strings.Contains(readOut, "description:") || strings.Contains(readOut, "resource:") {
+		t.Fatalf("clearing fields via CLI flags should remove keys:\n%s", readOut)
+	}
+
+	ok(t, "spec", "add", "s1", "검증 스펙", "--verification", "go test ./...", "--by", "human:reviewer", "--verify")
+	specOut := ok(t, "spec", "show", "s1")
+	if !strings.Contains(specOut, "human-reviewed") || !strings.Contains(specOut, "go test ./...") {
+		t.Fatalf("spec add --verification --verify:\n%s", specOut)
+	}
+	time.Sleep(1100 * time.Millisecond)
+	ok(t, "spec", "update", "s1", "--description", "갱신 설명")
+	if out := ok(t, "spec", "show", "s1"); !strings.Contains(out, "demoted") {
+		t.Fatalf("expected demoted after description update:\n%s", out)
+	}
+	ok(t, "spec", "update", "s1", "--by", "human:reviewer", "--verify")
+	if out := ok(t, "spec", "show", "s1"); !strings.Contains(out, "human-reviewed") || strings.Contains(out, "demoted") {
+		t.Fatalf("expected human-reviewed after verify-only spec update:\n%s", out)
+	}
+
+	id := strings.Fields(ok(t, "task", "add", "체크 대조", "--done-when", "항목 하나", "--done-when", "항목 둘"))[0]
+	if code, _, stderr := ctmRun(t, "task", "check", id, "1", "2", "--text", "항목 하나"); code != 2 || !strings.Contains(stderr, "--text") {
+		t.Fatalf("mismatched --text count should be usage error: code=%d stderr=%s", code, stderr)
+	}
+	if code, _, stderr := ctmRun(t, "task", "check", id, "1", "--text", "틀린 항목"); code != 1 || !strings.Contains(stderr, "완료 조건") {
+		t.Fatalf("mismatched --text content should fail with conflict: code=%d stderr=%s", code, stderr)
+	}
+	if out := ok(t, "task", "check", id, "1", "2", "--text", "항목 하나", "--text", "항목 둘"); !strings.Contains(out, "2/2") {
+		t.Fatalf("matching --text should check items:\n%s", out)
+	}
+	if out := ok(t, "task", "uncheck", id, "2", "--text", "항목 둘"); !strings.Contains(out, "1/2") {
+		t.Fatalf("matching --text uncheck should succeed:\n%s", out)
 	}
 }

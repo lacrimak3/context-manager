@@ -16,6 +16,7 @@ import (
 	"ctm/internal/mcp"
 	"ctm/internal/web"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
 type runtimeError struct{ error }
@@ -289,7 +290,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 	wDesc := writeCmd.Flags().String("description", "", "한 줄 요약")
 	wTags := writeCmd.Flags().StringSlice("tag", nil, "태그 (여러 번 또는 쉼표)")
 	wResource := writeCmd.Flags().String("resource", "", "대상 리소스 URI 또는 경로")
-	wStatus := writeCmd.Flags().String("status", "", "상태: active, draft")
+	wStatus := writeCmd.Flags().String("status", "", "상태: active, draft, deprecated")
 	wStale := writeCmd.Flags().String("stale-after", "", "만료 일시 (ISO 8601, 예: 2027-01-01)")
 	wSources := writeCmd.Flags().StringArray("source", nil, "근거 (파일 경로, 커밋, URL 등, 여러 번 지정)")
 	wBy := writeCmd.Flags().String("by", "", "작성자 식별자 (기본: agent:ctm)")
@@ -301,37 +302,54 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 		if err != nil {
 			return err
 		}
-		body := *wBody
-		if *wFile != "" {
+		in := core.ConceptInput{}
+		fileSet := false
+		cmd.Flags().Visit(func(f *pflag.Flag) {
+			switch f.Name {
+			case "type":
+				in.Type = core.Some(*wType)
+			case "title":
+				in.Title = core.Some(*wTitle)
+			case "description":
+				in.Description = core.Some(*wDesc)
+			case "tag":
+				in.Tags = core.Some(*wTags)
+			case "resource":
+				in.Resource = core.Some(*wResource)
+			case "status":
+				in.Status = core.Some(*wStatus)
+			case "stale-after":
+				in.StaleAfter = core.Some(*wStale)
+			case "source":
+				sources := make([]core.SourceRef, 0, len(*wSources))
+				for _, src := range *wSources {
+					if trimmed := strings.TrimSpace(src); trimmed != "" {
+						sources = append(sources, core.SourceRef{Resource: trimmed})
+					}
+				}
+				in.Sources = core.Some(sources)
+			case "by":
+				in.By = *wBy
+			case "verify":
+				in.Verify = *wVerify
+			case "body":
+				in.Body = core.Some(*wBody)
+			case "file":
+				fileSet = true
+			}
+		})
+		if fileSet {
 			raw, err := os.ReadFile(*wFile)
 			if err != nil {
 				return run(err)
 			}
-			body = string(raw)
-		}
-		sources := make([]core.SourceRef, 0, len(*wSources))
-		for _, src := range *wSources {
-			if strings.TrimSpace(src) != "" {
-				sources = append(sources, core.SourceRef{Resource: strings.TrimSpace(src)})
-			}
+			in.Body = core.Some(string(raw))
 		}
 		h, err := a.open()
 		if err != nil {
 			return err
 		}
-		doc, err := h.WriteConcept(id, args[0], core.ConceptInput{
-			Type:        *wType,
-			Title:       *wTitle,
-			Description: *wDesc,
-			Body:        body,
-			Tags:        *wTags,
-			Resource:    *wResource,
-			Status:      *wStatus,
-			StaleAfter:  *wStale,
-			Sources:     sources,
-			By:          *wBy,
-			Verify:      *wVerify,
-		})
+		doc, err := h.WriteConcept(id, args[0], in)
 		if err != nil {
 			return run(err)
 		}

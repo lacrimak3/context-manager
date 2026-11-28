@@ -26,6 +26,21 @@ var (
 	ErrConflict    = errors.New("다른 곳에서 내용이 바뀌었습니다")
 )
 
+type ConflictError struct {
+	Conflicts []string
+}
+
+func (e *ConflictError) Error() string {
+	if len(e.Conflicts) == 0 {
+		return ErrConflict.Error()
+	}
+	return fmt.Sprintf("%s (%s)", ErrConflict.Error(), strings.Join(e.Conflicts, ", "))
+}
+
+func (e *ConflictError) Unwrap() error {
+	return ErrConflict
+}
+
 const (
 	LayerKnowledge = "knowledge"
 	LayerSpecs     = "specs"

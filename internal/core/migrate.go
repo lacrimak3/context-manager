@@ -107,7 +107,7 @@ func upgradeTaskSource(source string, now time.Time) (string, error) {
 				items = append(items, "[ ] "+item.Text)
 			}
 		}
-		body = setSection(body, sectionDone, checklistText(items))
+		body = setSection(body, sectionDone, checklistText(items, nil))
 	}
 	return "---\n" + newHead + "---\n" + body, nil
 }

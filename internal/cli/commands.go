@@ -8,6 +8,7 @@ import (
 
 	"ctm/internal/core"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
 func (a *app) specCommand() *cobra.Command {
@@ -26,11 +27,12 @@ func (a *app) specCommand() *cobra.Command {
 		flags.String("description", "", "한 줄 요약")
 		flags.String("status", "", "draft, active, done, deprecated")
 		flags.String("by", "", "작성자 식별자 (기본: agent:ctm)")
+		flags.Bool("verify", false, "작성과 동시에 확인 기록 남기기")
 		flags.String("intent", "", "변화의 의도와 배경")
 		flags.StringArray("req", nil, "요구사항·유저 스토리·범위 밖 (ID 생략 시 R1.. 자동, '범위 밖: ...' 허용, 여러 번 지정)")
 		flags.StringArray("decision", nil, "설계 결정 (ID 생략 시 D1.. 자동, 여러 번 지정)")
 		flags.StringArray("question", nil, "미정 사항 (ID 생략 시 Q1.. 자동, 여러 번 지정)")
-		flags.String("verify", "", "검증 기준")
+		flags.String("verification", "", "검증 기준")
 		flags.StringArray("source", nil, "참고 지식·근거 경로 (여러 번 지정)")
 		flags.String("body", "", "마크다운 본문 전체")
 		flags.String("file", "", "본문을 읽어 올 파일 경로")
@@ -39,35 +41,62 @@ func (a *app) specCommand() *cobra.Command {
 		}
 		return func() (core.SpecInput, error) {
 			in := core.SpecInput{}
-			text := func(name string) *string {
-				if !flags.Changed(name) {
-					return nil
+			fileSet := false
+			flags.Visit(func(f *pflag.Flag) {
+				switch f.Name {
+				case "title":
+					if update {
+						v, _ := flags.GetString("title")
+						in.Title = core.Some(v)
+					}
+				case "description":
+					v, _ := flags.GetString("description")
+					in.Description = core.Some(v)
+				case "status":
+					v, _ := flags.GetString("status")
+					in.Status = core.Some(v)
+				case "by":
+					in.By, _ = flags.GetString("by")
+				case "verify":
+					in.Verify, _ = flags.GetBool("verify")
+				case "intent":
+					v, _ := flags.GetString("intent")
+					in.Intent = core.Some(v)
+				case "verification":
+					v, _ := flags.GetString("verification")
+					in.Verification = core.Some(v)
+				case "req":
+					v, _ := flags.GetStringArray("req")
+					in.Requirements = core.Some(v)
+				case "decision":
+					v, _ := flags.GetStringArray("decision")
+					in.Decisions = core.Some(v)
+				case "question":
+					v, _ := flags.GetStringArray("question")
+					in.Questions = core.Some(v)
+				case "source":
+					raw, _ := flags.GetStringArray("source")
+					refs := make([]core.SourceRef, 0, len(raw))
+					for _, s := range raw {
+						if trimmed := strings.TrimSpace(s); trimmed != "" {
+							refs = append(refs, core.SourceRef{Resource: trimmed})
+						}
+					}
+					in.Sources = core.Some(refs)
+				case "body":
+					v, _ := flags.GetString("body")
+					in.Body = core.Some(v)
+				case "file":
+					fileSet = true
 				}
-				v, _ := flags.GetString(name)
-				return &v
-			}
-			arr := func(name string) *[]string {
-				if !flags.Changed(name) {
-					return nil
-				}
-				v, _ := flags.GetStringArray(name)
-				return &v
-			}
-			in.Description, in.Status, in.By = text("description"), text("status"), text("by")
-			in.Intent, in.Verification = text("intent"), text("verify")
-			in.Requirements, in.Decisions, in.Questions, in.Sources = arr("req"), arr("decision"), arr("question"), arr("source")
-			in.Body = text("body")
-			if update {
-				in.Title = text("title")
-			}
-			if flags.Changed("file") {
+			})
+			if fileSet {
 				filePath, _ := flags.GetString("file")
 				raw, err := os.ReadFile(filePath)
 				if err != nil {
 					return in, run(err)
 				}
-				content := string(raw)
-				in.Body = &content
+				in.Body = core.Some(string(raw))
 			}
 			return in, nil
 		}
@@ -299,33 +328,55 @@ func (a *app) taskCommand() *cobra.Command {
 		}
 		return func() core.TaskInput {
 			in := core.TaskInput{}
-			text := func(name string) *string {
-				if !flags.Changed(name) {
-					return nil
+			flags.Visit(func(f *pflag.Flag) {
+				switch f.Name {
+				case "id":
+					if !update {
+						v, _ := flags.GetString("id")
+						in.ID = core.Some(v)
+					}
+				case "title":
+					if update {
+						v, _ := flags.GetString("title")
+						in.Title = core.Some(v)
+					}
+				case "description":
+					v, _ := flags.GetString("description")
+					in.Description = core.Some(v)
+				case "spec":
+					v, _ := flags.GetString("spec")
+					in.Spec = core.Some(v)
+				case "by":
+					in.By, _ = flags.GetString("by")
+				case "goal":
+					v, _ := flags.GetString("goal")
+					in.Goal = core.Some(v)
+				case "current":
+					v, _ := flags.GetString("current")
+					in.Current = core.Some(v)
+				case "next":
+					v, _ := flags.GetString("next")
+					in.Next = core.Some(v)
+				case "owner":
+					v, _ := flags.GetString("owner")
+					in.Owner = core.Some(v)
+				case "priority":
+					v, _ := flags.GetString("priority")
+					in.Priority = core.Some(v)
+				case "status":
+					v, _ := flags.GetString("status")
+					in.Status = core.Some(v)
+				case "covers":
+					v, _ := flags.GetStringSlice("covers")
+					in.Covers = core.Some(v)
+				case "depends-on":
+					v, _ := flags.GetStringSlice("depends-on")
+					in.DependsOn = core.Some(v)
+				case "done-when":
+					v, _ := flags.GetStringArray("done-when")
+					in.DoneWhen = core.Some(v)
 				}
-				value, _ := flags.GetString(name)
-				return &value
-			}
-			in.Description, in.Spec, in.By = text("description"), text("spec"), text("by")
-			in.Goal, in.Current, in.Next = text("goal"), text("current"), text("next")
-			in.Owner, in.Priority, in.Status = text("owner"), text("priority"), text("status")
-			if update {
-				in.Title = text("title")
-			} else {
-				in.ID = text("id")
-			}
-			if flags.Changed("covers") {
-				items, _ := flags.GetStringSlice("covers")
-				in.Covers = &items
-			}
-			if flags.Changed("depends-on") {
-				items, _ := flags.GetStringSlice("depends-on")
-				in.DependsOn = &items
-			}
-			if flags.Changed("done-when") {
-				items, _ := flags.GetStringArray("done-when")
-				in.DoneWhen = &items
-			}
+			})
 			return in
 		}
 	}
@@ -372,6 +423,7 @@ func (a *app) taskCommand() *cobra.Command {
 		cmd := &cobra.Command{Use: use + " ID INDEX...", Short: short, Args: cobra.MinimumNArgs(2),
 			Example: fmt.Sprintf("  ctm task %s --scope my-workspace search-sort-tie 1 2", use)}
 		by := cmd.Flags().String("by", "", "작성자 식별자 (기본: agent:ctm)")
+		texts := cmd.Flags().StringArray("text", nil, "대조할 완료 조건 항목 텍스트 (번호 순서대로 여러 번 지정)")
 		cmd.RunE = func(cmd *cobra.Command, args []string) error {
 			id, err := workspace(cmd)
 			if err != nil {
@@ -385,11 +437,22 @@ func (a *app) taskCommand() *cobra.Command {
 				}
 				indices = append(indices, n)
 			}
+			if len(*texts) != 0 && len(*texts) != len(indices) {
+				return fmt.Errorf("--text 개수는 항목 번호 개수와 같아야 합니다")
+			}
+			items := make([]core.CheckItem, len(indices))
+			for i, idx := range indices {
+				text := ""
+				if i < len(*texts) {
+					text = (*texts)[i]
+				}
+				items[i] = core.CheckItem{Index: idx, Text: text}
+			}
 			h, err := a.open()
 			if err != nil {
 				return err
 			}
-			task, err := h.TaskCheck(id, args[0], indices, checked, *by)
+			task, err := h.TaskCheck(id, args[0], items, checked, *by)
 			if err != nil {
 				return run(err)
 			}

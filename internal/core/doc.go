@@ -745,6 +745,12 @@ type TaskDepRef struct {
 	Path   string `json:"path,omitempty"`
 }
 
+type TaskSections struct {
+	Goal    string `json:"goal"`
+	Current string `json:"current"`
+	Next    string `json:"next"`
+}
+
 type DocDetail struct {
 	Doc              *Doc
 	Space            string
@@ -754,8 +760,11 @@ type DocDetail struct {
 	Spec             *Spec
 	SpecTasks        []Task
 	Task             *Task
+	TaskSections     *TaskSections
 	SpecPath         string
 	DepTasks         []TaskDepRef
+	Editable         bool
+	EditReason       string
 }
 
 func (d *DocDetail) BacklinkPaths() []string {
@@ -809,40 +818,88 @@ func (h Home) ReadDetail(target, space string) (*DocDetail, error) {
 		}
 	}
 	if doc.Layer == LayerTasks {
+		detail.TaskSections = &TaskSections{
+			Goal:    section(doc.Body, sectionGoal),
+			Current: section(doc.Body, sectionCurrent),
+			Next:    section(doc.Body, sectionNext),
+		}
 		if view, err := h.Load(Scope{Spaces: []string{doc.Space}}); err == nil {
 			allTasks := tasksIn(view, doc.Space, "", true)
 			byID := map[string]Task{}
 			var current Task
+			found := false
 			for _, t := range allTasks {
 				byID[t.ID] = t
 				if t.Path == doc.Path {
 					current = t
+					found = true
 				}
 			}
-			detail.Task = &current
-			if current.Spec != "" {
-				if sp := specDocPath(doc.Space, current.Spec); documentPath(sp) {
-					if _, err := os.Stat(h.path(sp)); err == nil {
-						detail.SpecPath = sp
+			if found {
+				detail.Task = &current
+				if current.Spec != "" {
+					if sp := specDocPath(doc.Space, current.Spec); documentPath(sp) {
+						if _, err := os.Stat(h.path(sp)); err == nil {
+							detail.SpecPath = sp
+						}
 					}
 				}
-			}
-			deps := []TaskDepRef{}
-			for _, depID := range current.DependsOn {
-				if depTask, ok := byID[depID]; ok {
-					depStatus := depTask.Status
-					if depTask.Blocked && depTask.Status == "todo" {
-						depStatus = "blocked"
+				deps := []TaskDepRef{}
+				for _, depID := range current.DependsOn {
+					if depTask, ok := byID[depID]; ok {
+						depStatus := depTask.Status
+						if depTask.Blocked && depTask.Status == "todo" {
+							depStatus = "blocked"
+						}
+						deps = append(deps, TaskDepRef{ID: depTask.ID, Title: depTask.Title, Status: depStatus, Path: depTask.Path})
+					} else {
+						deps = append(deps, TaskDepRef{ID: depID, Title: depID, Status: "missing"})
 					}
-					deps = append(deps, TaskDepRef{ID: depTask.ID, Title: depTask.Title, Status: depStatus, Path: depTask.Path})
-				} else {
-					deps = append(deps, TaskDepRef{ID: depID, Title: depID, Status: "missing"})
 				}
+				detail.DepTasks = deps
 			}
-			detail.DepTasks = deps
 		}
 	}
+	detail.Editable, detail.EditReason = docEditability(detail)
 	return detail, nil
+}
+
+func docEditability(detail *DocDetail) (bool, string) {
+	doc := detail.Doc
+	if doc.Layer == "okf" {
+		return false, "목차와 변경 로그는 자동으로 관리되므로 직접 편집할 수 없습니다"
+	}
+	if doc.MetaErr != "" {
+		return false, "문서 속성이 손상되어 편집할 수 없습니다: " + doc.MetaErr
+	}
+	switch doc.Layer {
+	case LayerKnowledge:
+		if doc.Type == "" {
+			return false, "type 속성이 없는 지식 문서는 편집할 수 없습니다"
+		}
+		return true, ""
+	case LayerSpecs:
+		if !isCanonicalSpec(doc.Path) {
+			return false, "스펙 보조 문서는 편집할 수 없습니다"
+		}
+		if detail.Spec == nil {
+			return false, "스펙 정보를 읽을 수 없어 편집할 수 없습니다"
+		}
+		if detail.Spec.Problem != "" {
+			return false, "스펙 문서에 문제가 있어 편집할 수 없습니다: " + detail.Spec.Problem
+		}
+		return true, ""
+	case LayerTasks:
+		if detail.Task == nil || detail.Task.ID == "" {
+			return false, "작업 ID(x-id)가 없어 편집할 수 없습니다"
+		}
+		if detail.Task.Problem != "" {
+			return false, "작업 문서에 문제가 있어 편집할 수 없습니다: " + detail.Task.Problem
+		}
+		return true, ""
+	default:
+		return false, "편집할 수 없는 문서입니다"
+	}
 }
 
 type Resource struct {

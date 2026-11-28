@@ -38,53 +38,51 @@ func seedContractHome(t *testing.T) core.Home {
 		}
 	}
 	_, err := h.WriteConcept("demo", "staging.md", core.ConceptInput{
-		Type:        "runbook",
-		Title:       "Staging DB 초기화",
-		Description: "매일 03:00에 초기화된다",
-		Tags:        []string{"ops", "db"},
-		Body:        "03:00 전후 통합 테스트는 초기화 때문에 실패할 수 있다.",
+		Type:        core.Some("runbook"),
+		Title:       core.Some("Staging DB 초기화"),
+		Description: core.Some("매일 03:00에 초기화된다"),
+		Tags:        core.Some([]string{"ops", "db"}),
+		Body:        core.Some("03:00 전후 통합 테스트는 초기화 때문에 실패할 수 있다."),
 		By:          "human:reviewer",
 		Verify:      true,
 	})
 	must(err)
 	_, err = h.WriteConcept("demo", "legacy.md", core.ConceptInput{
-		Type:        "concept",
-		Title:       "구버전 초기화",
-		Description: "폐기된 문서",
-		Tags:        []string{"ops"},
-		Status:      "deprecated",
-		Body:        "옛날 초기화 가이드",
+		Type:        core.Some("concept"),
+		Title:       core.Some("구버전 초기화"),
+		Description: core.Some("폐기된 문서"),
+		Tags:        core.Some([]string{"ops"}),
+		Status:      core.Some("deprecated"),
+		Body:        core.Some("옛날 초기화 가이드"),
 	})
 	must(err)
 	_, err = h.WriteConcept("", "rules.md", core.ConceptInput{
-		Type:        "policy",
-		Title:       "공용 배포 규칙",
-		Description: "main 배포 규칙",
-		Tags:        []string{"ops"},
-		Body:        "모든 저장소는 main에서 배포한다.",
+		Type:        core.Some("policy"),
+		Title:       core.Some("공용 배포 규칙"),
+		Description: core.Some("main 배포 규칙"),
+		Tags:        core.Some([]string{"ops"}),
+		Body:        core.Some("모든 저장소는 main에서 배포한다."),
 	})
 	must(err)
 	_, err = h.WriteConcept("other", "arch.md", core.ConceptInput{
-		Type:        "decision",
-		Title:       "다른 워크스페이스 결정",
-		Description: "other 아키텍처",
-		Tags:        []string{"arch"},
-		Body:        "초기화 정책은 다름",
+		Type:        core.Some("decision"),
+		Title:       core.Some("다른 워크스페이스 결정"),
+		Description: core.Some("other 아키텍처"),
+		Tags:        core.Some([]string{"arch"}),
+		Body:        core.Some("초기화 정책은 다름"),
 	})
 	must(err)
-	desc := "초기화 스펙 설명"
-	_, err = h.SpecAdd("demo", "init-spec", "초기화 개선 스펙", core.SpecInput{Description: &desc})
+	_, err = h.SpecAdd("demo", "init-spec", "초기화 개선 스펙", core.SpecInput{Description: core.Some("초기화 스펙 설명")})
 	must(err)
 	t1, err := h.TaskAdd("demo", "초기화 선행 작업", core.TaskInput{})
 	must(err)
-	deps := []string{t1.ID}
-	_, err = h.TaskAdd("demo", "초기화 후속 작업", core.TaskInput{DependsOn: &deps})
+	_, err = h.TaskAdd("demo", "초기화 후속 작업", core.TaskInput{DependsOn: core.Some([]string{t1.ID})})
 	must(err)
 	for i := 0; i < 23; i++ {
 		_, err = h.WriteConcept("bulk", fmt.Sprintf("b-%02d.md", i), core.ConceptInput{
-			Type:  "concept",
-			Title: fmt.Sprintf("대량문서 %02d", i),
-			Body:  "bulktoken 본문",
+			Type:  core.Some("concept"),
+			Title: core.Some(fmt.Sprintf("대량문서 %02d", i)),
+			Body:  core.Some("bulktoken 본문"),
 		})
 		must(err)
 	}

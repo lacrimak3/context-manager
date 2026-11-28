@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"ctm/internal/core"
 )
@@ -78,5 +79,65 @@ func TestMCPServer(t *testing.T) {
 	}
 	if !strings.Contains(lines[12], `knowledge/workspaces/demo/auth-ref.md`) {
 		t.Fatalf("mcp read on spec should include backlinks: %s", lines[12])
+	}
+}
+
+func TestMCPStructuredEditVerifyAndCheckText(t *testing.T) {
+	h := testHome(t)
+	firstBatch := []string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"write","arguments":{"scope":"demo","path":"res.md","type":"concept","title":"리소스 문서","resource":"https://example.com/r","description":"요약","body":"본문","by":"human:reviewer","verify":true}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"write","arguments":{"scope":"demo","path":"res.md","description":"","resource":""}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"spec_add","arguments":{"scope":"demo","id":"sp1","title":"검증 스펙","by":"human:reviewer","verify":true}}}`,
+	}
+	var out1 bytes.Buffer
+	if err := Serve(context.Background(), h, strings.NewReader(strings.Join(firstBatch, "\n")+"\n"), &out1); err != nil {
+		t.Fatal(err)
+	}
+	lines1 := strings.Split(strings.TrimSpace(out1.String()), "\n")
+	if len(lines1) != len(firstBatch) {
+		t.Fatalf("got %d responses, want %d", len(lines1), len(firstBatch))
+	}
+	if !strings.Contains(lines1[0], `human-reviewed`) || !strings.Contains(lines1[0], `https://example.com/r`) {
+		t.Fatalf("write with resource+verify: %s", lines1[0])
+	}
+	if strings.Contains(lines1[1], `https://example.com/r`) || strings.Contains(lines1[1], `"description"`) {
+		t.Fatalf("write clearing fields: %s", lines1[1])
+	}
+	if !strings.Contains(lines1[2], `human-reviewed`) {
+		t.Fatalf("spec_add with verify: %s", lines1[2])
+	}
+
+	time.Sleep(1100 * time.Millisecond)
+
+	secondBatch := []string{
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"spec_update","arguments":{"scope":"demo","id":"sp1","description":"바뀐 설명"}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"spec_update","arguments":{"scope":"demo","id":"sp1","by":"human:reviewer","verify":true}}}`,
+		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"task_add","arguments":{"scope":"demo","id":"tk1","title":"체크 작업","done_when":["첫 조건","둘째 조건"]}}}`,
+		`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"task_check","arguments":{"scope":"demo","id":"tk1","indices":[1,2],"texts":["첫 조건"]}}}`,
+		`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"task_check","arguments":{"scope":"demo","id":"tk1","indices":[1],"texts":["다른 조건"]}}}`,
+		`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"task_check","arguments":{"scope":"demo","id":"tk1","indices":[1,2],"texts":["첫 조건","둘째 조건"]}}}`,
+	}
+	var out2 bytes.Buffer
+	if err := Serve(context.Background(), h, strings.NewReader(strings.Join(secondBatch, "\n")+"\n"), &out2); err != nil {
+		t.Fatal(err)
+	}
+	lines2 := strings.Split(strings.TrimSpace(out2.String()), "\n")
+	if len(lines2) != len(secondBatch) {
+		t.Fatalf("got %d responses, want %d", len(lines2), len(secondBatch))
+	}
+	if !strings.Contains(lines2[0], `\"demoted\": true`) {
+		t.Fatalf("spec_update demote: %s", lines2[0])
+	}
+	if !strings.Contains(lines2[1], `human-reviewed`) || strings.Contains(lines2[1], `\"demoted\": true`) {
+		t.Fatalf("spec_update verify-only: %s", lines2[1])
+	}
+	if !strings.Contains(lines2[3], `"isError":true`) || !strings.Contains(lines2[3], `texts`) {
+		t.Fatalf("task_check mismatched texts length: %s", lines2[3])
+	}
+	if !strings.Contains(lines2[4], `"isError":true`) || !strings.Contains(lines2[4], `완료 조건`) {
+		t.Fatalf("task_check text mismatch conflict: %s", lines2[4])
+	}
+	if strings.Contains(lines2[5], `"isError":true`) || !strings.Contains(lines2[5], `\"check_done\": 2`) {
+		t.Fatalf("task_check matching texts: %s", lines2[5])
 	}
 }

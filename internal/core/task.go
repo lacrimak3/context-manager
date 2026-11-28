@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -107,20 +108,20 @@ type Task struct {
 }
 
 type TaskInput struct {
-	ID          *string
-	Title       *string
-	Description *string
-	Status      *string
-	Priority    *string
-	Owner       *string
-	Spec        *string
-	By          *string
-	Covers      *[]string
-	DependsOn   *[]string
-	Goal        *string
-	Current     *string
-	Next        *string
-	DoneWhen    *[]string
+	ID          Optional[string]   `json:"id"`
+	Title       Optional[string]   `json:"title"`
+	Description Optional[string]   `json:"description"`
+	Status      Optional[string]   `json:"status"`
+	Priority    Optional[string]   `json:"priority"`
+	Owner       Optional[string]   `json:"owner"`
+	Spec        Optional[string]   `json:"spec"`
+	Covers      Optional[[]string] `json:"covers"`
+	DependsOn   Optional[[]string] `json:"depends_on"`
+	Goal        Optional[string]   `json:"goal"`
+	Current     Optional[string]   `json:"current"`
+	Next        Optional[string]   `json:"next"`
+	DoneWhen    Optional[[]string] `json:"done_when"`
+	By          string             `json:"by"`
 }
 
 type TaskDoneResult struct {
@@ -131,9 +132,9 @@ type TaskDoneResult struct {
 }
 
 func (in TaskInput) empty() bool {
-	return in.Title == nil && in.Description == nil && in.Status == nil && in.Priority == nil &&
-		in.Owner == nil && in.Spec == nil && in.Covers == nil && in.DependsOn == nil &&
-		in.Goal == nil && in.Current == nil && in.Next == nil && in.DoneWhen == nil
+	return !in.Title.Set && !in.Description.Set && !in.Status.Set && !in.Priority.Set &&
+		!in.Owner.Set && !in.Spec.Set && !in.Covers.Set && !in.DependsOn.Set &&
+		!in.Goal.Set && !in.Current.Set && !in.Next.Set && !in.DoneWhen.Set
 }
 
 func validateTitle(title string) error {
@@ -143,44 +144,62 @@ func validateTitle(title string) error {
 	return nil
 }
 
-func (in TaskInput) validate() error {
-	if in.Title != nil {
-		*in.Title = strings.TrimSpace(*in.Title)
-		if err := validateTitle(*in.Title); err != nil {
+func parseDoneWhenItem(raw string) (text string, checked bool, explicit bool) {
+	item := strings.TrimSpace(raw)
+	item = strings.TrimPrefix(item, "- ")
+	item = strings.TrimSpace(item)
+	switch {
+	case strings.HasPrefix(item, "[x] ") || strings.HasPrefix(item, "[X] "):
+		return strings.TrimSpace(item[4:]), true, true
+	case strings.HasPrefix(item, "[ ] "):
+		return strings.TrimSpace(item[4:]), false, true
+	}
+	return item, false, false
+}
+
+func (in *TaskInput) validate() error {
+	if in.Title.Set {
+		in.Title.Value = strings.TrimSpace(in.Title.Value)
+		if err := validateTitle(in.Title.Value); err != nil {
 			return err
 		}
 	}
-	if in.Status != nil {
-		if *in.Status == "done" {
+	if in.Status.Set {
+		in.Status.Value = strings.TrimSpace(in.Status.Value)
+		if in.Status.Value == "done" {
 			return errf("끝난 작업은 ctm task done으로 완료하세요")
 		}
-		if !contains(taskStatuses, *in.Status) {
+		if !contains(taskStatuses, in.Status.Value) {
 			return errf("status는 todo, doing, waiting, review 중 하나여야 합니다. 끝난 작업은 ctm task done으로 완료합니다")
 		}
 	}
-	if in.Priority != nil && !contains(taskPriorities, *in.Priority) {
-		return errf("priority는 %s 중 하나여야 합니다", strings.Join(taskPriorities, ", "))
+	if in.Priority.Set {
+		in.Priority.Value = strings.TrimSpace(in.Priority.Value)
+		if !contains(taskPriorities, in.Priority.Value) {
+			return errf("priority는 %s 중 하나여야 합니다", strings.Join(taskPriorities, ", "))
+		}
 	}
-	if in.Owner != nil {
-		*in.Owner = strings.TrimSpace(*in.Owner)
-		if utf8.RuneCountInString(*in.Owner) > 60 || strings.IndexFunc(*in.Owner, unicode.IsControl) >= 0 {
+	if in.Owner.Set {
+		in.Owner.Value = strings.TrimSpace(in.Owner.Value)
+		if utf8.RuneCountInString(in.Owner.Value) > 60 || strings.IndexFunc(in.Owner.Value, unicode.IsControl) >= 0 {
 			return errf("owner는 줄바꿈 없이 60자 이내로 작성하세요")
 		}
 	}
-	if in.Spec != nil {
-		*in.Spec = strings.TrimSpace(*in.Spec)
-		if *in.Spec != "" {
-			if err := ValidateSpecID(*in.Spec); err != nil {
+	if in.Spec.Set {
+		in.Spec.Value = strings.TrimSpace(in.Spec.Value)
+		if in.Spec.Value != "" {
+			if err := ValidateSpecID(in.Spec.Value); err != nil {
 				return err
 			}
 		}
 	}
-	if in.By != nil && strings.TrimSpace(*in.By) != "" && !validActor(*in.By) {
-		return errf("--by는 human, agent:<이름>, process:<이름> 형식이어야 합니다")
+	if by := strings.TrimSpace(in.By); by != "" && !validActor(by) {
+		return errf("작성자(by)는 human, agent:<이름>, process:<이름> 형식이어야 합니다")
 	}
-	if in.DoneWhen != nil {
-		for _, item := range *in.DoneWhen {
-			if strings.TrimSpace(item) == "" {
+	if in.DoneWhen.Set {
+		for _, item := range in.DoneWhen.Value {
+			text, _, _ := parseDoneWhenItem(item)
+			if text == "" {
 				return errf("완료 조건에 빈 항목을 넣을 수 없습니다")
 			}
 		}
@@ -235,21 +254,25 @@ func setSection(body, heading, text string) string {
 	return body + "\n## " + heading + "\n" + strings.TrimSuffix(block, "\n")
 }
 
-func checklistText(items []string) string {
+func checklistText(items []string, existing []CheckItem) string {
+	existingChecked := map[string]int{}
+	for _, item := range existing {
+		if item.Checked {
+			existingChecked[item.Text]++
+		}
+	}
 	lines := make([]string, 0, len(items))
 	for _, raw := range items {
-		item := strings.TrimSpace(raw)
-		item = strings.TrimPrefix(item, "- ")
-		item = strings.TrimSpace(item)
-		prefix := "- [ ] "
-		switch {
-		case strings.HasPrefix(item, "[x] ") || strings.HasPrefix(item, "[X] "):
-			prefix = "- [x] "
-			item = strings.TrimSpace(item[4:])
-		case strings.HasPrefix(item, "[ ] "):
-			item = strings.TrimSpace(item[4:])
+		text, checked, explicit := parseDoneWhenItem(raw)
+		if !explicit && existingChecked[text] > 0 {
+			checked = true
+			existingChecked[text]--
 		}
-		lines = append(lines, prefix+strings.ReplaceAll(item, "\n", "\n  "))
+		prefix := "- [ ] "
+		if checked {
+			prefix = "- [x] "
+		}
+		lines = append(lines, prefix+strings.ReplaceAll(text, "\n", "\n  "))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -289,26 +312,33 @@ func parseChecklist(body string) []CheckItem {
 	return items
 }
 
-func toggleChecklist(body string, indices []int, checked bool) (string, error) {
+func toggleChecklist(body string, items []CheckItem, checked bool) (string, error) {
+	for _, item := range items {
+		if item.Index < 1 {
+			return "", errf("항목 번호는 1 이상이어야 합니다: %d", item.Index)
+		}
+	}
 	start, end, found := sectionRange(body, sectionDone)
 	if !found {
-		return "", errf("완료 조건 절이 없습니다")
-	}
-	want := map[int]bool{}
-	for _, idx := range indices {
-		if idx < 1 {
-			return "", errf("항목 번호는 1 이상이어야 합니다: %d", idx)
+		conflicts := []string{}
+		for _, item := range items {
+			if strings.TrimSpace(item.Text) != "" {
+				conflicts = appendUnique(conflicts, fmt.Sprintf("완료 조건 #%d", item.Index))
+			}
 		}
-		want[idx] = true
+		if len(conflicts) > 0 {
+			return "", &ConflictError{Conflicts: conflicts}
+		}
+		return "", errf("완료 조건 절이 없습니다")
 	}
 	sec := strings.ReplaceAll(body[start:end], "\r\n", "\n")
 	lines := strings.Split(sec, "\n")
-	count := 0
-	fenced := false
-	mark := "[ ]"
-	if checked {
-		mark = "[x]"
+	type entry struct {
+		lineIdx int
+		text    string
 	}
+	entries := []entry{}
+	fenced := false
 	for i, line := range lines {
 		trimmed := strings.TrimSpace(line)
 		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
@@ -319,23 +349,37 @@ func toggleChecklist(body string, indices []int, checked bool) (string, error) {
 			continue
 		}
 		if m := checkItemPattern.FindStringSubmatch(trimmed); m != nil {
-			count++
-			if want[count] {
-				lines[i] = "- " + mark + " " + strings.TrimSpace(m[2])
-			}
+			entries = append(entries, entry{lineIdx: i, text: strings.TrimSpace(m[2])})
 			continue
 		}
 		if m := plainBulletRegexp.FindStringSubmatch(trimmed); m != nil {
-			count++
-			if want[count] {
-				lines[i] = "- " + mark + " " + strings.TrimSpace(m[1])
-			}
+			entries = append(entries, entry{lineIdx: i, text: strings.TrimSpace(m[1])})
 		}
 	}
-	for idx := range want {
-		if idx > count {
-			return "", errf("완료 조건 %d번 항목이 없습니다 (전체 %d개)", idx, count)
+	conflicts := []string{}
+	for _, item := range items {
+		wantText := strings.TrimSpace(item.Text)
+		if item.Index > len(entries) {
+			if wantText != "" {
+				conflicts = appendUnique(conflicts, fmt.Sprintf("완료 조건 #%d", item.Index))
+				continue
+			}
+			return "", errf("완료 조건 %d번 항목이 없습니다 (전체 %d개)", item.Index, len(entries))
 		}
+		if wantText != "" && entries[item.Index-1].text != wantText {
+			conflicts = appendUnique(conflicts, fmt.Sprintf("완료 조건 #%d", item.Index))
+		}
+	}
+	if len(conflicts) > 0 {
+		return "", &ConflictError{Conflicts: conflicts}
+	}
+	mark := "[ ]"
+	if checked {
+		mark = "[x]"
+	}
+	for _, item := range items {
+		e := entries[item.Index-1]
+		lines[e.lineIdx] = "- " + mark + " " + e.text
 	}
 	return body[:start] + strings.Join(lines, "\n") + body[end:], nil
 }
@@ -351,55 +395,55 @@ func cleanIDs(items []string) []string {
 }
 
 func applyTask(source string, in TaskInput, now time.Time) (string, error) {
-	by := "agent:ctm"
-	if in.By != nil && strings.TrimSpace(*in.By) != "" {
-		by = strings.TrimSpace(*in.By)
+	by := strings.TrimSpace(in.By)
+	if by == "" {
+		by = "agent:ctm"
 	}
 	updated, err := updateFrontmatter(source, func(mapping *yaml.Node) error {
 		setMappingNode(mapping, "type", stringNode("task"))
-		if in.Title != nil {
-			setMappingNode(mapping, "title", stringNode(*in.Title))
+		if in.Title.Set {
+			setMappingNode(mapping, "title", stringNode(in.Title.Value))
 		}
-		if in.Description != nil {
-			if desc := strings.TrimSpace(*in.Description); desc != "" {
+		if in.Description.Set {
+			if desc := strings.TrimSpace(in.Description.Value); desc != "" {
 				setMappingNode(mapping, "description", stringNode(desc))
 			} else {
 				removeMappingKey(mapping, "description")
 			}
 		}
-		if in.Status != nil {
-			setMappingNode(mapping, "status", stringNode(*in.Status))
+		if in.Status.Set {
+			setMappingNode(mapping, "status", stringNode(in.Status.Value))
 		}
-		if in.Priority != nil {
-			setMappingNode(mapping, "x-priority", stringNode(*in.Priority))
+		if in.Priority.Set {
+			setMappingNode(mapping, "x-priority", stringNode(in.Priority.Value))
 			removeMappingKey(mapping, "priority")
 		}
-		if in.Owner != nil {
-			if *in.Owner != "" {
-				setMappingNode(mapping, "x-owner", stringNode(*in.Owner))
+		if in.Owner.Set {
+			if in.Owner.Value != "" {
+				setMappingNode(mapping, "x-owner", stringNode(in.Owner.Value))
 			} else {
 				removeMappingKey(mapping, "x-owner")
 			}
 			removeMappingKey(mapping, "owner")
 		}
-		if in.Spec != nil {
-			if *in.Spec != "" {
-				setMappingNode(mapping, "x-spec", stringNode(*in.Spec))
+		if in.Spec.Set {
+			if in.Spec.Value != "" {
+				setMappingNode(mapping, "x-spec", stringNode(in.Spec.Value))
 			} else {
 				removeMappingKey(mapping, "x-spec")
 			}
 			removeMappingKey(mapping, "spec")
 		}
-		if in.Covers != nil {
-			cleaned := cleanIDs(*in.Covers)
+		if in.Covers.Set {
+			cleaned := cleanIDs(in.Covers.Value)
 			if len(cleaned) > 0 {
 				setMappingNode(mapping, "x-covers", stringsNode(cleaned))
 			} else {
 				removeMappingKey(mapping, "x-covers")
 			}
 		}
-		if in.DependsOn != nil {
-			cleaned := cleanIDs(*in.DependsOn)
+		if in.DependsOn.Set {
+			cleaned := cleanIDs(in.DependsOn.Value)
 			if len(cleaned) > 0 {
 				setMappingNode(mapping, "x-depends-on", stringsNode(cleaned))
 			} else {
@@ -414,11 +458,11 @@ func applyTask(source string, in TaskInput, now time.Time) (string, error) {
 		return "", err
 	}
 	head, body := splitFrontmatter(updated)
-	if in.Title != nil {
+	if in.Title.Set {
 		lines := strings.SplitAfter(body, "\n")
 		for i, line := range lines {
 			if strings.HasPrefix(line, "# ") {
-				lines[i] = "# " + *in.Title + "\n"
+				lines[i] = "# " + in.Title.Value + "\n"
 				break
 			}
 		}
@@ -426,14 +470,14 @@ func applyTask(source string, in TaskInput, now time.Time) (string, error) {
 	}
 	for _, edit := range []struct {
 		heading string
-		text    *string
+		text    Optional[string]
 	}{{sectionGoal, in.Goal}, {sectionCurrent, in.Current}, {sectionNext, in.Next}} {
-		if edit.text != nil {
-			body = setSection(body, edit.heading, *edit.text)
+		if edit.text.Set {
+			body = setSection(body, edit.heading, edit.text.Value)
 		}
 	}
-	if in.DoneWhen != nil {
-		body = setSection(body, sectionDone, checklistText(*in.DoneWhen))
+	if in.DoneWhen.Set {
+		body = setSection(body, sectionDone, checklistText(in.DoneWhen.Value, parseChecklist(body)))
 	}
 	return "---\n" + head + "---\n" + body, nil
 }
@@ -587,7 +631,46 @@ func (h Home) findTask(space, target string) (Task, error) {
 			return task, nil
 		}
 	}
-	return Task{}, errf("작업을 찾을 수 없습니다: %s", target)
+	return Task{}, errf("%w: 작업 %s", ErrNotFound, target)
+}
+
+func (h Home) resolveTaskForEdit(space, target string) (string, Task, string, error) {
+	if space == "" {
+		rel := strings.TrimSpace(filepath.ToSlash(target))
+		docSpace, layer, _, ok := locate(rel)
+		if !ok || layer != LayerTasks || !documentPath(rel) {
+			return "", Task{}, "", errf("편집할 수 있는 작업 문서가 아닙니다: %s", target)
+		}
+		raw, err := os.ReadFile(h.path(rel))
+		if os.IsNotExist(err) {
+			return "", Task{}, "", errf("%w: 작업 %s", ErrNotFound, rel)
+		}
+		if err != nil {
+			return "", Task{}, "", err
+		}
+		source := string(raw)
+		if !utf8.ValidString(source) {
+			return "", Task{}, "", errf("UTF-8 문서가 아닙니다: %s", rel)
+		}
+		doc := h.parseDoc(rel, source)
+		if doc.MetaErr != "" {
+			return "", Task{}, "", errf("문서 속성이 손상되어 편집할 수 없습니다: %s", doc.MetaErr)
+		}
+		task := taskOf(doc)
+		if task.ID == "" || task.Problem != "" {
+			return "", Task{}, "", errf("작업 문서에 문제가 있어 편집할 수 없습니다: %s", task.Problem)
+		}
+		return docSpace, task, source, nil
+	}
+	task, err := h.findTask(space, target)
+	if err != nil {
+		return "", task, "", err
+	}
+	raw, err := os.ReadFile(h.path(task.Path))
+	if err != nil {
+		return "", task, "", err
+	}
+	return space, task, string(raw), nil
 }
 
 func (h Home) TaskShow(space, target string) (Task, *Doc, error) {
@@ -685,7 +768,7 @@ func (h Home) TaskAdd(space, title string, in TaskInput) (Task, error) {
 	if err := validateTitle(title); err != nil {
 		return Task{}, err
 	}
-	if in.Title != nil {
+	if in.Title.Set {
 		return Task{}, errf("새 작업의 제목은 TITLE 인자로 지정하세요")
 	}
 	if err := in.validate(); err != nil {
@@ -703,8 +786,8 @@ func (h Home) TaskAdd(space, title string, in TaskInput) (Task, error) {
 	}
 	defer unlock()
 	id := ""
-	if in.ID != nil && strings.TrimSpace(*in.ID) != "" {
-		id = strings.TrimSpace(*in.ID)
+	if in.ID.Set && strings.TrimSpace(in.ID.Value) != "" {
+		id = strings.TrimSpace(in.ID.Value)
 		if err := ValidateTaskID(id); err != nil {
 			return Task{}, err
 		}
@@ -722,15 +805,15 @@ func (h Home) TaskAdd(space, title string, in TaskInput) (Task, error) {
 		}
 	}
 	specID := ""
-	if in.Spec != nil {
-		specID = *in.Spec
+	if in.Spec.Set {
+		specID = in.Spec.Value
 	}
 	var covers, deps []string
-	if in.Covers != nil {
-		covers = cleanIDs(*in.Covers)
+	if in.Covers.Set {
+		covers = cleanIDs(in.Covers.Value)
 	}
-	if in.DependsOn != nil {
-		deps = cleanIDs(*in.DependsOn)
+	if in.DependsOn.Set {
+		deps = cleanIDs(in.DependsOn.Value)
 	}
 	if err := h.validateTaskRelations(space, id, specID, covers, deps); err != nil {
 		return Task{}, err
@@ -763,30 +846,26 @@ func (h Home) TaskUpdate(space, target string, in TaskInput) (Task, error) {
 		return Task{}, err
 	}
 	defer unlock()
-	task, err := h.findTask(space, target)
+	docSpace, task, raw, err := h.resolveTaskForEdit(space, target)
 	if err != nil {
 		return task, err
 	}
 	specID := task.Spec
-	if in.Spec != nil {
-		specID = *in.Spec
+	if in.Spec.Set {
+		specID = in.Spec.Value
 	}
 	covers := task.Covers
-	if in.Covers != nil {
-		covers = cleanIDs(*in.Covers)
+	if in.Covers.Set {
+		covers = cleanIDs(in.Covers.Value)
 	}
 	deps := task.DependsOn
-	if in.DependsOn != nil {
-		deps = cleanIDs(*in.DependsOn)
+	if in.DependsOn.Set {
+		deps = cleanIDs(in.DependsOn.Value)
 	}
-	if err := h.validateTaskRelations(space, task.ID, specID, covers, deps); err != nil {
+	if err := h.validateTaskRelations(docSpace, task.ID, specID, covers, deps); err != nil {
 		return Task{}, err
 	}
-	raw, err := os.ReadFile(h.path(task.Path))
-	if err != nil {
-		return task, err
-	}
-	source, err := applyTask(string(raw), in, time.Now().UTC())
+	source, err := applyTask(raw, in, time.Now().UTC())
 	if err != nil {
 		return task, err
 	}
@@ -796,31 +875,27 @@ func (h Home) TaskUpdate(space, target string, in TaskInput) (Task, error) {
 	if err := h.commit("작업 갱신: "+task.Title, task.Path); err != nil {
 		return task, err
 	}
-	return h.findTask(space, task.ID)
+	return h.findTask(docSpace, task.ID)
 }
 
-func (h Home) TaskCheck(space, target string, indices []int, checked bool, by string) (Task, error) {
-	if len(indices) == 0 {
+func (h Home) TaskCheck(space, target string, items []CheckItem, checked bool, by string) (Task, error) {
+	if len(items) == 0 {
 		return Task{}, errf("체크할 항목 번호를 하나 이상 지정하세요")
 	}
 	if strings.TrimSpace(by) != "" && !validActor(by) {
-		return Task{}, errf("--by는 human, agent:<이름>, process:<이름> 형식이어야 합니다")
+		return Task{}, errf("작성자(by)는 human, agent:<이름>, process:<이름> 형식이어야 합니다")
 	}
 	unlock, err := h.Lock()
 	if err != nil {
 		return Task{}, err
 	}
 	defer unlock()
-	task, err := h.findTask(space, target)
+	docSpace, task, raw, err := h.resolveTaskForEdit(space, target)
 	if err != nil {
 		return task, err
 	}
-	raw, err := os.ReadFile(h.path(task.Path))
-	if err != nil {
-		return task, err
-	}
-	head, body := splitFrontmatter(string(raw))
-	nextBody, err := toggleChecklist(body, indices, checked)
+	head, body := splitFrontmatter(raw)
+	nextBody, err := toggleChecklist(body, items, checked)
 	if err != nil {
 		return Task{}, err
 	}
@@ -846,7 +921,7 @@ func (h Home) TaskCheck(space, target string, indices []int, checked bool, by st
 	if err := h.commit(action+task.Title, task.Path); err != nil {
 		return Task{}, err
 	}
-	return h.findTask(space, task.ID)
+	return h.findTask(docSpace, task.ID)
 }
 
 func (h Home) TaskDone(space, target, summary, by string) (TaskDoneResult, error) {

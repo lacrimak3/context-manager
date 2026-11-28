@@ -64,17 +64,18 @@ type Spec struct {
 }
 
 type SpecInput struct {
-	Title        *string
-	Description  *string
-	Status       *string
-	By           *string
-	Intent       *string
-	Verification *string
-	Requirements *[]string
-	Decisions    *[]string
-	Questions    *[]string
-	Sources      *[]string
-	Body         *string
+	Title        Optional[string]      `json:"title"`
+	Description  Optional[string]      `json:"description"`
+	Status       Optional[string]      `json:"status"`
+	Intent       Optional[string]      `json:"intent"`
+	Verification Optional[string]      `json:"verification"`
+	Requirements Optional[[]string]    `json:"requirements"`
+	Decisions    Optional[[]string]    `json:"decisions"`
+	Questions    Optional[[]string]    `json:"questions"`
+	Sources      Optional[[]SourceRef] `json:"sources"`
+	Body         Optional[string]      `json:"body"`
+	By           string                `json:"by"`
+	Verify       bool                  `json:"verify"`
 }
 
 type SpecDoneResult struct {
@@ -84,35 +85,34 @@ type SpecDoneResult struct {
 }
 
 func (in SpecInput) hasContent() bool {
-	return in.Title != nil || in.Description != nil || in.Intent != nil ||
-		in.Verification != nil || in.Requirements != nil || in.Decisions != nil ||
-		in.Questions != nil || in.Sources != nil || in.Body != nil
+	return in.Title.Set || in.Description.Set || in.Intent.Set ||
+		in.Verification.Set || in.Requirements.Set || in.Decisions.Set ||
+		in.Questions.Set || in.Sources.Set || in.Body.Set
 }
 
 func (in SpecInput) empty() bool {
-	return in.Status == nil && !in.hasContent()
+	return !in.Status.Set && !in.hasContent() && !in.Verify
 }
 
-func (in SpecInput) statusOnly() bool {
-	return in.Status != nil && !in.hasContent()
-}
-
-func (in SpecInput) validate() error {
-	if in.Title != nil {
-		*in.Title = strings.TrimSpace(*in.Title)
-		if err := validateSpecTitle(*in.Title); err != nil {
+func (in *SpecInput) validate() error {
+	if in.Title.Set {
+		in.Title.Value = strings.TrimSpace(in.Title.Value)
+		if err := validateSpecTitle(in.Title.Value); err != nil {
 			return err
 		}
 	}
-	if in.Status != nil && !contains(specStatuses, *in.Status) {
-		return errf("status는 %s 중 하나여야 합니다", strings.Join(specStatuses, ", "))
+	if in.Status.Set {
+		in.Status.Value = strings.TrimSpace(in.Status.Value)
+		if !contains(specStatuses, in.Status.Value) {
+			return errf("status는 %s 중 하나여야 합니다", strings.Join(specStatuses, ", "))
+		}
 	}
-	if in.By != nil && strings.TrimSpace(*in.By) != "" && !validActor(*in.By) {
-		return errf("--by는 human, agent:<이름>, process:<이름> 형식이어야 합니다")
+	if by := strings.TrimSpace(in.By); by != "" && !validActor(by) {
+		return errf("작성자(by)는 human, agent:<이름>, process:<이름> 형식이어야 합니다")
 	}
-	for _, list := range []*[]string{in.Requirements, in.Decisions, in.Questions} {
-		if list != nil {
-			for _, item := range *list {
+	for _, list := range []Optional[[]string]{in.Requirements, in.Decisions, in.Questions} {
+		if list.Set {
+			for _, item := range list.Value {
 				if strings.TrimSpace(item) == "" {
 					return errf("빈 항목을 넣을 수 없습니다")
 				}
@@ -426,41 +426,40 @@ func (h Home) SpecShow(space, target string) (Spec, *Doc, []Task, error) {
 			return spec, doc, tasks, nil
 		}
 	}
-	return Spec{}, nil, nil, errf("스펙을 찾을 수 없습니다: %s", target)
+	return Spec{}, nil, nil, errf("%w: 스펙 %s", ErrNotFound, target)
 }
 
 func applySpec(source string, in SpecInput, now time.Time) (string, error) {
-	by := "agent:ctm"
-	if in.By != nil && strings.TrimSpace(*in.By) != "" {
-		by = strings.TrimSpace(*in.By)
+	by := strings.TrimSpace(in.By)
+	if by == "" {
+		by = "agent:ctm"
 	}
 	updated, err := updateFrontmatter(source, func(mapping *yaml.Node) error {
 		setMappingNode(mapping, "type", stringNode("spec"))
-		if in.Title != nil {
-			setMappingNode(mapping, "title", stringNode(*in.Title))
+		if in.Title.Set {
+			setMappingNode(mapping, "title", stringNode(in.Title.Value))
 		}
-		if in.Description != nil {
-			setMappingNode(mapping, "description", stringNode(strings.TrimSpace(*in.Description)))
+		if in.Description.Set {
+			if desc := strings.TrimSpace(in.Description.Value); desc != "" {
+				setMappingNode(mapping, "description", stringNode(desc))
+			} else {
+				removeMappingKey(mapping, "description")
+			}
 		}
-		if in.Status != nil {
-			setMappingNode(mapping, "status", stringNode(*in.Status))
+		if in.Status.Set {
+			setMappingNode(mapping, "status", stringNode(in.Status.Value))
 		} else if findMappingNode(mapping, "status") == nil {
 			setMappingNode(mapping, "status", stringNode("draft"))
 		}
-		if in.Sources != nil {
-			refs := make([]SourceRef, 0, len(*in.Sources))
-			for _, s := range *in.Sources {
-				if trimmed := strings.TrimSpace(s); trimmed != "" {
-					refs = append(refs, SourceRef{Resource: trimmed})
-				}
-			}
-			if len(refs) > 0 {
+		if in.Sources.Set {
+			removeMappingKey(mapping, "source")
+			if refs := cleanSources(in.Sources.Value); len(refs) > 0 {
 				setMappingNode(mapping, "sources", sourcesNode(refs))
 			} else {
 				removeMappingKey(mapping, "sources")
 			}
 		}
-		if !in.statusOnly() {
+		if in.hasContent() {
 			setMappingNode(mapping, "generated", actorTimeNode(ActorTime{By: by, At: now.UTC().Format(time.RFC3339)}))
 		}
 		return nil
@@ -468,35 +467,44 @@ func applySpec(source string, in SpecInput, now time.Time) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	head, body := splitFrontmatter(updated)
-	if in.Body != nil {
-		body = "\n" + strings.TrimSpace(strings.ReplaceAll(*in.Body, "\r\n", "\n")) + "\n"
-		return "---\n" + head + "---\n" + body, nil
+	if in.Verify {
+		updated, err = appendVerified(updated, by, now, "")
+		if err != nil {
+			return "", err
+		}
 	}
-	if in.Title != nil {
+	head, body := splitFrontmatter(updated)
+	if in.Body.Set {
+		trimmed := strings.TrimSpace(strings.ReplaceAll(in.Body.Value, "\r\n", "\n"))
+		if trimmed == "" {
+			return "---\n" + head + "---\n", nil
+		}
+		return "---\n" + head + "---\n\n" + trimmed + "\n", nil
+	}
+	if in.Title.Set {
 		lines := strings.SplitAfter(body, "\n")
 		for i, line := range lines {
 			if strings.HasPrefix(line, "# ") {
-				lines[i] = "# " + *in.Title + "\n"
+				lines[i] = "# " + in.Title.Value + "\n"
 				break
 			}
 		}
 		body = strings.Join(lines, "")
 	}
-	if in.Intent != nil {
-		body = setSection(body, sectionIntent, *in.Intent)
+	if in.Intent.Set {
+		body = setSection(body, sectionIntent, in.Intent.Value)
 	}
-	if in.Requirements != nil {
-		body = setSection(body, sectionRequirements, formatSpecList(*in.Requirements, "R", false, reservedNumbers(body, "R")))
+	if in.Requirements.Set {
+		body = setSection(body, sectionRequirements, formatSpecList(in.Requirements.Value, "R", false, reservedNumbers(body, "R")))
 	}
-	if in.Decisions != nil {
-		body = setSection(body, sectionDecisions, formatSpecList(*in.Decisions, "D", false, reservedNumbers(body, "D")))
+	if in.Decisions.Set {
+		body = setSection(body, sectionDecisions, formatSpecList(in.Decisions.Value, "D", false, reservedNumbers(body, "D")))
 	}
-	if in.Questions != nil {
-		body = setSection(body, sectionQuestions, formatSpecList(*in.Questions, "Q", true, reservedNumbers(body, "Q")))
+	if in.Questions.Set {
+		body = setSection(body, sectionQuestions, formatSpecList(in.Questions.Value, "Q", true, reservedNumbers(body, "Q")))
 	}
-	if in.Verification != nil {
-		body = setSection(body, sectionVerification, *in.Verification)
+	if in.Verification.Set {
+		body = setSection(body, sectionVerification, in.Verification.Value)
 	}
 	return "---\n" + head + "---\n" + body, nil
 }
@@ -516,7 +524,7 @@ func (h Home) SpecAdd(space, slug, title string, in SpecInput) (Spec, error) {
 	if err := validateSpecTitle(title); err != nil {
 		return Spec{}, err
 	}
-	if in.Title != nil {
+	if in.Title.Set {
 		return Spec{}, errf("새 스펙의 제목은 TITLE 인자로 지정하세요")
 	}
 	if err := in.validate(); err != nil {
@@ -534,7 +542,7 @@ func (h Home) SpecAdd(space, slug, title string, in SpecInput) (Spec, error) {
 	if _, err := os.Stat(h.path(rel)); err == nil {
 		return Spec{}, errf("이미 존재하는 스펙입니다: %s", slug)
 	}
-	in.Title = &title
+	in.Title = Some(title)
 	base := "---\ntype: spec\n---\n\n# " + title + "\n\n## " + sectionIntent + "\n\n## " + sectionRequirements + "\n\n## " + sectionDecisions + "\n\n## " + sectionQuestions + "\n\n## " + sectionVerification + "\n"
 	source, err := applySpec(base, in, time.Now().UTC())
 	if err != nil {
@@ -554,32 +562,73 @@ func (h Home) SpecAdd(space, slug, title string, in SpecInput) (Spec, error) {
 }
 
 func (h Home) specUpdateUnlocked(space, target string, in SpecInput, rejectDone bool) (Spec, error) {
-	if err := ValidateWorkspace(space); err != nil {
-		return Spec{}, err
-	}
-	view, err := h.Load(Scope{Spaces: []string{space}})
-	if err != nil {
-		return Spec{}, err
-	}
-	var spec *Spec
-	for _, item := range specsIn(view, space, true) {
-		if item.ID == target || item.Path == target {
-			copyItem := item
-			spec = &copyItem
-			break
+	var (
+		spec      *Spec
+		view      *View
+		sourceRaw string
+	)
+	if space == "" {
+		rel := strings.TrimSpace(filepath.ToSlash(target))
+		docSpace, layer, _, ok := locate(rel)
+		if !ok || layer != LayerSpecs || !documentPath(rel) || !isCanonicalSpec(rel) {
+			return Spec{}, errf("편집할 수 있는 스펙 문서가 아닙니다: %s", target)
 		}
-	}
-	if spec == nil {
-		return Spec{}, errf("%w: 스펙 %s", ErrNotFound, target)
+		raw, err := os.ReadFile(h.path(rel))
+		if os.IsNotExist(err) {
+			return Spec{}, errf("%w: 스펙 %s", ErrNotFound, rel)
+		}
+		if err != nil {
+			return Spec{}, err
+		}
+		sourceRaw = string(raw)
+		if !utf8.ValidString(sourceRaw) {
+			return Spec{}, errf("UTF-8 문서가 아닙니다: %s", rel)
+		}
+		curDoc := h.parseDoc(rel, sourceRaw)
+		if curDoc.MetaErr != "" {
+			return Spec{}, errf("문서 속성이 손상되어 편집할 수 없습니다: %s", curDoc.MetaErr)
+		}
+		curSpec := specOf(curDoc)
+		if curSpec.Problem != "" {
+			return Spec{}, errf("스펙 문서에 문제가 있어 편집할 수 없습니다: %s", curSpec.Problem)
+		}
+		space = docSpace
+		spec = &curSpec
+		if in.hasContent() {
+			view, err = h.Load(Scope{Spaces: []string{space}})
+			if err != nil {
+				return Spec{}, err
+			}
+		}
+	} else {
+		if err := ValidateWorkspace(space); err != nil {
+			return Spec{}, err
+		}
+		var err error
+		view, err = h.Load(Scope{Spaces: []string{space}})
+		if err != nil {
+			return Spec{}, err
+		}
+		for _, item := range specsIn(view, space, true) {
+			if item.ID == target || item.Path == target {
+				copyItem := item
+				spec = &copyItem
+				break
+			}
+		}
+		if spec == nil {
+			return Spec{}, errf("%w: 스펙 %s", ErrNotFound, target)
+		}
+		raw, err := os.ReadFile(h.path(spec.Path))
+		if err != nil {
+			return Spec{}, err
+		}
+		sourceRaw = string(raw)
 	}
 	if rejectDone && spec.Status == "done" {
 		return Spec{}, errf("완료된 스펙의 상태는 변경할 수 없습니다: %s", spec.ID)
 	}
-	raw, err := os.ReadFile(h.path(spec.Path))
-	if err != nil {
-		return Spec{}, err
-	}
-	source, err := applySpec(string(raw), in, time.Now().UTC())
+	source, err := applySpec(sourceRaw, in, time.Now().UTC())
 	if err != nil {
 		return Spec{}, err
 	}
@@ -588,7 +637,7 @@ func (h Home) specUpdateUnlocked(space, target string, in SpecInput, rejectDone 
 	if len(dups) > 0 {
 		return Spec{}, errf("중복된 스펙 항목 ID가 있습니다: %s", strings.Join(dups, ", "))
 	}
-	if in.hasContent() {
+	if in.hasContent() && view != nil {
 		itemSet := map[string]bool{}
 		for _, item := range updatedItems {
 			itemSet[item.ID] = true
@@ -643,7 +692,7 @@ func (h Home) SpecSetStatus(target, status string) (Spec, error) {
 		return Spec{}, err
 	}
 	defer unlock()
-	return h.specUpdateUnlocked(docSpace, specSlugOf(rel), SpecInput{Status: &status}, true)
+	return h.specUpdateUnlocked(docSpace, specSlugOf(rel), SpecInput{Status: Some(status)}, true)
 }
 
 func (h Home) SpecResolveQuestion(space, target, qid, answer, by string) (Spec, error) {
@@ -812,8 +861,7 @@ func (h Home) SpecDone(space, target string) (SpecDoneResult, error) {
 	if err != nil {
 		return SpecDoneResult{}, err
 	}
-	doneStatus := "done"
-	source, err := applySpec(string(raw), SpecInput{Status: &doneStatus}, time.Now().UTC())
+	source, err := applySpec(string(raw), SpecInput{Status: Some("done")}, time.Now().UTC())
 	if err != nil {
 		return SpecDoneResult{}, err
 	}

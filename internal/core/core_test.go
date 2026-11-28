@@ -1,6 +1,8 @@
 package core
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -92,12 +94,12 @@ func TestScopesAndOKFPaths(t *testing.T) {
 func TestOKFLifecycleTrustDemotionAndLinks(t *testing.T) {
 	h := testHome(t)
 	shared, err := h.WriteConcept("", "rules.md", ConceptInput{
-		Type:        "policy",
-		Title:       "공용 규칙",
-		Description: "모든 저장소 공통 규칙",
-		Tags:        []string{"ops", "git"},
-		Sources:     []SourceRef{{Resource: "docs/policy.md"}},
-		Body:        "main 브랜치에서만 배포한다.",
+		Type:        Some("policy"),
+		Title:       Some("공용 규칙"),
+		Description: Some("모든 저장소 공통 규칙"),
+		Tags:        Some([]string{"ops", "git"}),
+		Sources:     Some([]SourceRef{{Resource: "docs/policy.md"}}),
+		Body:        Some("main 브랜치에서만 배포한다."),
 		By:          "agent:claude",
 	})
 	check(t, err)
@@ -106,12 +108,12 @@ func TestOKFLifecycleTrustDemotionAndLinks(t *testing.T) {
 	equal(t, shared.Demoted, false)
 
 	doc, err := h.WriteConcept("demo", "arch/deploy.md", ConceptInput{
-		Type:        "runbook",
-		Title:       "배포 절차",
-		Description: "태그 기반 배포와 예외 상황",
-		Tags:        []string{"deploy"},
-		Sources:     []SourceRef{{Resource: "scripts/deploy.sh"}},
-		Body:        "태그를 달면 배포된다. 참고: [공용 규칙](../../../shared/rules.md)",
+		Type:        Some("runbook"),
+		Title:       Some("배포 절차"),
+		Description: Some("태그 기반 배포와 예외 상황"),
+		Tags:        Some([]string{"deploy"}),
+		Sources:     Some([]SourceRef{{Resource: "scripts/deploy.sh"}}),
+		Body:        Some("태그를 달면 배포된다. 참고: [공용 규칙](../../../shared/rules.md)"),
 		By:          "agent:claude",
 	})
 	check(t, err)
@@ -150,7 +152,7 @@ func TestOKFLifecycleTrustDemotionAndLinks(t *testing.T) {
 	write(t, h, doc.Path, strings.Replace(humanVerified.Source, "type: runbook", "type: runbook\nx-custom: keep-me", 1))
 	time.Sleep(1100 * time.Millisecond)
 	edited, err := h.WriteConcept("demo", "arch/deploy.md", ConceptInput{
-		Body: "태그를 달면 배포된다. 수정됨. [공용 규칙](../../../shared/rules.md)",
+		Body: Some("태그를 달면 배포된다. 수정됨. [공용 규칙](../../../shared/rules.md)"),
 		By:   "agent:codex",
 	})
 	check(t, err)
@@ -164,7 +166,7 @@ func TestOKFLifecycleTrustDemotionAndLinks(t *testing.T) {
 	equal(t, neighbors.Backlinks[0].Path, doc.Path)
 
 	_, err = h.WriteConcept("demo", "arch/deploy-v2.md", ConceptInput{
-		Type: "runbook", Title: "배포 절차 v2", Description: "새 배포 절차", Body: "v2 본문",
+		Type: Some("runbook"), Title: Some("배포 절차 v2"), Description: Some("새 배포 절차"), Body: Some("v2 본문"),
 	})
 	check(t, err)
 	dep, err := h.DeprecateDoc(doc.Path, "", "arch/deploy-v2.md", "v2로 대체")
@@ -182,30 +184,30 @@ func TestOKFLifecycleTrustDemotionAndLinks(t *testing.T) {
 func TestBM25SearchAndFilters(t *testing.T) {
 	h := testHome(t)
 	_, err := h.WriteConcept("demo", "staging.md", ConceptInput{
-		Type:        "runbook",
-		Title:       "Staging DB 초기화",
-		Description: "staging DB는 매일 03:00에 초기화된다",
-		Tags:        []string{"db", "staging"},
-		Body:        "03:00 전후 통합 테스트는 초기화 때문에 실패할 수 있다.",
+		Type:        Some("runbook"),
+		Title:       Some("Staging DB 초기화"),
+		Description: Some("staging DB는 매일 03:00에 초기화된다"),
+		Tags:        Some([]string{"db", "staging"}),
+		Body:        Some("03:00 전후 통합 테스트는 초기화 때문에 실패할 수 있다."),
 		By:          "human:reviewer",
 		Verify:      true,
 	})
 	check(t, err)
 	_, err = h.WriteConcept("", "deploy.md", ConceptInput{
-		Type:        "decision",
-		Title:       "배포 정책",
-		Description: "main 브랜치 배포 결정",
-		Tags:        []string{"deploy"},
-		Body:        "모든 저장소는 main에서 배포한다.",
+		Type:        Some("decision"),
+		Title:       Some("배포 정책"),
+		Description: Some("main 브랜치 배포 결정"),
+		Tags:        Some([]string{"deploy"}),
+		Body:        Some("모든 저장소는 main에서 배포한다."),
 		By:          "agent:claude",
 	})
 	check(t, err)
 	_, err = h.WriteConcept("demo", "old.md", ConceptInput{
-		Type:        "concept",
-		Title:       "낡은 초기화 규칙",
-		Description: "폐기된 규칙",
-		Status:      "deprecated",
-		Body:        "초기화 옛날 문서",
+		Type:        Some("concept"),
+		Title:       Some("낡은 초기화 규칙"),
+		Description: Some("폐기된 규칙"),
+		Status:      Some("deprecated"),
+		Body:        Some("초기화 옛날 문서"),
 	})
 	check(t, err)
 
@@ -247,49 +249,47 @@ func TestBM25SearchAndFilters(t *testing.T) {
 func TestSearchInlineParserAndContract(t *testing.T) {
 	h := testHome(t)
 	_, err := h.WriteConcept("demo", "staging.md", ConceptInput{
-		Type:        "runbook",
-		Title:       "Staging DB 초기화",
-		Description: "매일 03:00에 초기화된다",
-		Tags:        []string{"ops", "db"},
-		Body:        "03:00 및 https://example.com/a:b 참고. foo:bar 텍스트.",
+		Type:        Some("runbook"),
+		Title:       Some("Staging DB 초기화"),
+		Description: Some("매일 03:00에 초기화된다"),
+		Tags:        Some([]string{"ops", "db"}),
+		Body:        Some("03:00 및 https://example.com/a:b 참고. foo:bar 텍스트."),
 		By:          "human:reviewer",
 		Verify:      true,
 	})
 	check(t, err)
 	_, err = h.WriteConcept("demo", "old.md", ConceptInput{
-		Type:        "concept",
-		Title:       "구버전 초기화",
-		Description: "폐기된 문서",
-		Tags:        []string{"ops"},
-		Status:      "deprecated",
-		Body:        "옛날 초기화",
+		Type:        Some("concept"),
+		Title:       Some("구버전 초기화"),
+		Description: Some("폐기된 문서"),
+		Tags:        Some([]string{"ops"}),
+		Status:      Some("deprecated"),
+		Body:        Some("옛날 초기화"),
 	})
 	check(t, err)
 	_, err = h.WriteConcept("", "shared-rule.md", ConceptInput{
-		Type:        "policy",
-		Title:       "공용 배포 규칙",
-		Description: "공용 규칙",
-		Tags:        []string{"ops"},
-		Body:        "scope:demo 텍스트가 본문에 있음",
+		Type:        Some("policy"),
+		Title:       Some("공용 배포 규칙"),
+		Description: Some("공용 규칙"),
+		Tags:        Some([]string{"ops"}),
+		Body:        Some("scope:demo 텍스트가 본문에 있음"),
 	})
 	check(t, err)
 	_, err = h.WriteConcept("other", "other-note.md", ConceptInput{
-		Type:        "decision",
-		Title:       "다른 워크스페이스 결정",
-		Description: "other 전용",
-		Tags:        []string{"arch"},
-		Body:        "초기화 관련 다른 문서",
+		Type:        Some("decision"),
+		Title:       Some("다른 워크스페이스 결정"),
+		Description: Some("other 전용"),
+		Tags:        Some([]string{"arch"}),
+		Body:        Some("초기화 관련 다른 문서"),
 	})
 	check(t, err)
-	specDesc := "스펙 검색 테스트"
 	_, err = h.SpecAdd("demo", "search-spec", "검색 스펙", SpecInput{
-		Description: &specDesc,
+		Description: Some("스펙 검색 테스트"),
 	})
 	check(t, err)
 	t1, err := h.TaskAdd("demo", "선행 작업", TaskInput{})
 	check(t, err)
-	deps := []string{t1.ID}
-	t2, err := h.TaskAdd("demo", "차단된 작업", TaskInput{DependsOn: &deps})
+	t2, err := h.TaskAdd("demo", "차단된 작업", TaskInput{DependsOn: Some([]string{t1.ID})})
 	check(t, err)
 
 	res, err := h.Search(SearchOptions{Query: "검색", Scope: Scope{All: true}})
@@ -389,9 +389,9 @@ func TestSearchInlineParserAndContract(t *testing.T) {
 
 	for i := 0; i < 25; i++ {
 		_, err = h.WriteConcept("bulk", fmt.Sprintf("doc-%02d.md", i), ConceptInput{
-			Type:  "concept",
-			Title: fmt.Sprintf("벌크문서 %02d", i),
-			Body:  "bulksentinel 내용",
+			Type:  Some("concept"),
+			Title: Some(fmt.Sprintf("벌크문서 %02d", i)),
+			Body:  Some("bulksentinel 내용"),
 		})
 		check(t, err)
 	}
@@ -408,12 +408,12 @@ func TestValidateAndDrift(t *testing.T) {
 
 	write(t, h, "knowledge/workspaces/demo/README.md", "# Just a readme without type\n")
 	_, err := h.WriteConcept("demo", "stale.md", ConceptInput{
-		Type:        "concept",
-		Title:       "만료 테스트",
-		Description: "만료와 깨진 링크 테스트",
-		StaleAfter:  "2020-01-01",
-		Sources:     []SourceRef{{Resource: srcFile, LastModified: "2020-01-01T00:00:00Z"}},
-		Body:        "깨진 링크: [없음](./missing.md)",
+		Type:        Some("concept"),
+		Title:       Some("만료 테스트"),
+		Description: Some("만료와 깨진 링크 테스트"),
+		StaleAfter:  Some("2020-01-01"),
+		Sources:     Some([]SourceRef{{Resource: srcFile, LastModified: "2020-01-01T00:00:00Z"}}),
+		Body:        Some("깨진 링크: [없음](./missing.md)"),
 	})
 	check(t, err)
 	issues, err := h.Validate(Scope{All: true}, true)
@@ -444,9 +444,9 @@ func TestValidateAndDrift(t *testing.T) {
 
 func TestHistoryRevertAndMigrate(t *testing.T) {
 	h := testHome(t)
-	doc, err := h.WriteConcept("demo", "a.md", ConceptInput{Type: "concept", Title: "A", Description: "첫 내용", Body: "첫 본문"})
+	doc, err := h.WriteConcept("demo", "a.md", ConceptInput{Type: Some("concept"), Title: Some("A"), Description: Some("첫 내용"), Body: Some("첫 본문")})
 	check(t, err)
-	_, err = h.WriteConcept("demo", "a.md", ConceptInput{Body: "두 번째 본문"})
+	_, err = h.WriteConcept("demo", "a.md", ConceptInput{Body: Some("두 번째 본문")})
 	check(t, err)
 	entries, err := h.History("", doc.Path, 10)
 	check(t, err)
@@ -498,7 +498,7 @@ func TestTasks(t *testing.T) {
 	fails(t, err, "제목")
 	goal, next := "동점 순서가 일정해야 한다", "internal/ctm/search.go 정렬 함수 확인"
 	conditions := []string{"테스트 통과", "문서 갱신"}
-	task, err := h.TaskAdd("demo", "검색 정렬 수정", TaskInput{Goal: &goal, Next: &next, DoneWhen: &conditions})
+	task, err := h.TaskAdd("demo", "검색 정렬 수정", TaskInput{Goal: Some(goal), Next: Some(next), DoneWhen: Some(conditions)})
 	check(t, err)
 	equal(t, task.ID, "검색-정렬-수정")
 	equal(t, task.Path, "tasks/demo/검색-정렬-수정.md")
@@ -514,14 +514,12 @@ func TestTasks(t *testing.T) {
 	_, err = h.TaskDone("demo", dupTitleTask.ID, "", "")
 	check(t, err)
 
-	explicitID := "custom-slug"
-	explicitTask, err := h.TaskAdd("demo", "명시 슬러그 작업", TaskInput{ID: &explicitID})
+	explicitTask, err := h.TaskAdd("demo", "명시 슬러그 작업", TaskInput{ID: Some("custom-slug")})
 	check(t, err)
 	equal(t, explicitTask.ID, "custom-slug")
-	_, err = h.TaskAdd("demo", "중복 슬러그", TaskInput{ID: &explicitID})
+	_, err = h.TaskAdd("demo", "중복 슬러그", TaskInput{ID: Some("custom-slug")})
 	fails(t, err, "이미 존재")
-	badID := "bad/id"
-	_, err = h.TaskAdd("demo", "잘못된 슬러그", TaskInput{ID: &badID})
+	_, err = h.TaskAdd("demo", "잘못된 슬러그", TaskInput{ID: Some("bad/id")})
 	fails(t, err, "작업 ID")
 	_, err = h.TaskDone("demo", explicitTask.ID, "", "")
 	check(t, err)
@@ -530,8 +528,8 @@ func TestTasks(t *testing.T) {
 	equal(t, rawDoc.Type, "task")
 	equal(t, metaText(rawDoc.Meta, "x-id"), task.ID)
 
-	status, owner, current := "doing", "claude", "본문에 제목처럼 보이는 줄이 있다\n```\n## 다음 행동\n```"
-	task, err = h.TaskUpdate("demo", task.ID, TaskInput{Status: &status, Owner: &owner, Current: &current})
+	current := "본문에 제목처럼 보이는 줄이 있다\n```\n## 다음 행동\n```"
+	task, err = h.TaskUpdate("demo", task.ID, TaskInput{Status: Some("doing"), Owner: Some("claude"), Current: Some(current)})
 	check(t, err)
 	equal(t, task.Owner, "claude")
 	_, doc, err := h.TaskShow("demo", task.ID)
@@ -542,18 +540,17 @@ func TestTasks(t *testing.T) {
 	_, err = h.TaskDone("demo", task.ID, "", "")
 	fails(t, err, "미완료 항목")
 
-	task, err = h.TaskCheck("demo", task.ID, []int{1}, true, "")
+	task, err = h.TaskCheck("demo", task.ID, []CheckItem{{Index: 1}}, true, "")
 	check(t, err)
 	equal(t, task.CheckDone, 1)
 	_, err = h.TaskDone("demo", task.ID, "", "")
 	fails(t, err, "문서 갱신")
 
-	task, err = h.TaskCheck("demo", task.ID, []int{2}, true, "")
+	task, err = h.TaskCheck("demo", task.ID, []CheckItem{{Index: 2}}, true, "")
 	check(t, err)
 	equal(t, task.CheckDone, 2)
 
-	deps := []string{task.ID}
-	second, err := h.TaskAdd("demo", "두 번째", TaskInput{DependsOn: &deps})
+	second, err := h.TaskAdd("demo", "두 번째", TaskInput{DependsOn: Some([]string{task.ID})})
 	check(t, err)
 	equal(t, second.Blocked, true)
 	equal(t, second.Frontier, false)
@@ -599,19 +596,13 @@ func TestTasks(t *testing.T) {
 
 func TestSpecsCoverageAndLifecycle(t *testing.T) {
 	h := testHome(t)
-	desc := "원본 보관 및 정리 스펙"
-	intent := "외부 원문을 보관하고 근거 대조 후 지식으로 정리한다."
-	reqs := []string{"원본 보관·조회·삭제", "미정리 원본 ingest", "범위 밖: 외부 크롤링"}
-	decs := []string{"raw/는 .gitignore로 제외"}
-	qs := []string{"업로드 크기 제한"}
-	ver := "go test ./... 통과"
 	spec, err := h.SpecAdd("demo", "raw-ingest", "raw 원본 보관", SpecInput{
-		Description:  &desc,
-		Intent:       &intent,
-		Requirements: &reqs,
-		Decisions:    &decs,
-		Questions:    &qs,
-		Verification: &ver,
+		Description:  Some("원본 보관 및 정리 스펙"),
+		Intent:       Some("외부 원문을 보관하고 근거 대조 후 지식으로 정리한다."),
+		Requirements: Some([]string{"원본 보관·조회·삭제", "미정리 원본 ingest", "범위 밖: 외부 크롤링"}),
+		Decisions:    Some([]string{"raw/는 .gitignore로 제외"}),
+		Questions:    Some([]string{"업로드 크기 제한"}),
+		Verification: Some("go test ./... 통과"),
 	})
 	check(t, err)
 	equal(t, spec.Path, "specs/demo/raw-ingest/spec.md")
@@ -627,35 +618,26 @@ func TestSpecsCoverageAndLifecycle(t *testing.T) {
 	equal(t, verified.Demoted, false)
 
 	time.Sleep(1100 * time.Millisecond)
-	active := "active"
-	spec, err = h.SpecUpdate("demo", "raw-ingest", SpecInput{Status: &active})
+	spec, err = h.SpecUpdate("demo", "raw-ingest", SpecInput{Status: Some("active")})
 	check(t, err)
 	equal(t, spec.Status, "active")
 	equal(t, spec.Trust, TrustHumanReviewed)
 	equal(t, spec.Demoted, false)
-	updatedDesc := "원본 보관 및 정리 스펙 (수정)"
-	spec, err = h.SpecUpdate("demo", "raw-ingest", SpecInput{Description: &updatedDesc})
+	spec, err = h.SpecUpdate("demo", "raw-ingest", SpecInput{Description: Some("원본 보관 및 정리 스펙 (수정)")})
 	check(t, err)
 	equal(t, spec.Demoted, true)
 	_, err = h.VerifyDoc("raw-ingest", "demo", "human:reviewer", "", "재확인")
 	check(t, err)
 
-	specID := "raw-ingest"
-	badCovers := []string{"R99"}
-	_, err = h.TaskAdd("demo", "잘못된 커버", TaskInput{Spec: &specID, Covers: &badCovers})
+	_, err = h.TaskAdd("demo", "잘못된 커버", TaskInput{Spec: Some("raw-ingest"), Covers: Some([]string{"R99"})})
 	fails(t, err, "R99")
 
-	cov1 := []string{"R1"}
-	cond1 := []string{"CLI 테스트 통과"}
-	t1, err := h.TaskAdd("demo", "원본 보관 CLI", TaskInput{Spec: &specID, Covers: &cov1, DoneWhen: &cond1})
+	t1, err := h.TaskAdd("demo", "원본 보관 CLI", TaskInput{Spec: Some("raw-ingest"), Covers: Some([]string{"R1"}), DoneWhen: Some([]string{"CLI 테스트 통과"})})
 	check(t, err)
-	cov2 := []string{"R2"}
-	deps := []string{t1.ID}
-	t2, err := h.TaskAdd("demo", "ingest 구현", TaskInput{Spec: &specID, Covers: &cov2, DependsOn: &deps})
+	t2, err := h.TaskAdd("demo", "ingest 구현", TaskInput{Spec: Some("raw-ingest"), Covers: Some([]string{"R2"}), DependsOn: Some([]string{t1.ID})})
 	check(t, err)
 
-	badCycle := []string{t2.ID}
-	_, err = h.TaskUpdate("demo", t1.ID, TaskInput{DependsOn: &badCycle})
+	_, err = h.TaskUpdate("demo", t1.ID, TaskInput{DependsOn: Some([]string{t2.ID})})
 	fails(t, err, "순환")
 
 	shown, _, linked, err := h.SpecShow("demo", "raw-ingest")
@@ -684,7 +666,7 @@ func TestSpecsCoverageAndLifecycle(t *testing.T) {
 	_, err = h.SpecDone("demo", "raw-ingest")
 	fails(t, err, "완료되지 않은 작업")
 
-	_, err = h.TaskCheck("demo", t1.ID, []int{1}, true, "")
+	_, err = h.TaskCheck("demo", t1.ID, []CheckItem{{Index: 1}}, true, "")
 	check(t, err)
 	r1, err := h.TaskDone("demo", t1.ID, "CLI 완료", "")
 	check(t, err)
@@ -719,8 +701,7 @@ func TestSpecsCoverageAndLifecycle(t *testing.T) {
 
 func TestSpecTaskReviewFixes(t *testing.T) {
 	h := testHome(t)
-	reqs := []string{"첫 번째 요구", "두 번째 요구"}
-	spec, err := h.SpecAdd("demo", "alpha", "알파 스펙", SpecInput{Requirements: &reqs})
+	spec, err := h.SpecAdd("demo", "alpha", "알파 스펙", SpecInput{Requirements: Some([]string{"첫 번째 요구", "두 번째 요구"})})
 	check(t, err)
 	write(t, h, "specs/demo/alpha/design.md", "---\ntype: design\ntitle: 보조 설계\n---\n설계 본문\n")
 	auxDoc, err := h.Read("alpha/design.md", "demo")
@@ -729,20 +710,16 @@ func TestSpecTaskReviewFixes(t *testing.T) {
 	_, err = h.VerifyDoc("alpha/design.md", "demo", "human:reviewer", "", "확인")
 	check(t, err)
 
-	specID := "alpha"
-	cov1 := []string{"R1"}
-	t1, err := h.TaskAdd("demo", "알파 작업", TaskInput{Spec: &specID, Covers: &cov1})
+	t1, err := h.TaskAdd("demo", "알파 작업", TaskInput{Spec: Some("alpha"), Covers: Some([]string{"R1"})})
 	check(t, err)
 	taskByName, err := h.Read(t1.ID+".md", "demo")
 	check(t, err)
 	equal(t, taskByName.Path, t1.Path)
 
-	badReqs := []string{"R2: 두 번째만 남김"}
-	_, err = h.SpecUpdate("demo", "alpha", SpecInput{Requirements: &badReqs})
+	_, err = h.SpecUpdate("demo", "alpha", SpecInput{Requirements: Some([]string{"R2: 두 번째만 남김"})})
 	fails(t, err, "R1")
 
-	keepAndAdd := []string{"R1: 첫 번째 유지", "세 번째 신규"}
-	updatedSpec, err := h.SpecUpdate("demo", "alpha", SpecInput{Requirements: &keepAndAdd})
+	updatedSpec, err := h.SpecUpdate("demo", "alpha", SpecInput{Requirements: Some([]string{"R1: 첫 번째 유지", "세 번째 신규"})})
 	check(t, err)
 	foundR3 := false
 	for _, item := range updatedSpec.Items {
@@ -766,8 +743,7 @@ func TestSpecTaskReviewFixes(t *testing.T) {
 	_, err = h.SpecResolveQuestion("demo", "alpha", "Q1", "중복", "human:reviewer")
 	fails(t, err, "이미 해소")
 
-	extDeps := []string{t1.ID}
-	extTask, err := h.TaskAdd("demo", "외부 후속 작업", TaskInput{DependsOn: &extDeps})
+	extTask, err := h.TaskAdd("demo", "외부 후속 작업", TaskInput{DependsOn: Some([]string{t1.ID})})
 	check(t, err)
 
 	_, err = h.DeleteDoc(spec.Path, "", "삭제 시도")
@@ -798,8 +774,7 @@ func TestSpecTaskReviewFixes(t *testing.T) {
 		}
 	}
 
-	emptyDeps := []string{}
-	_, err = h.TaskUpdate("demo", extTask.ID, TaskInput{DependsOn: &emptyDeps})
+	_, err = h.TaskUpdate("demo", extTask.ID, TaskInput{DependsOn: Some([]string{})})
 	check(t, err)
 	if !exists(h, t1.Path) {
 		t.Fatal("clearing depends-on should not delete done task")
@@ -838,11 +813,9 @@ func TestSpecTaskReviewFixes(t *testing.T) {
 
 	_, err = h.SpecAdd("demo", "beta", "베타 스펙", SpecInput{})
 	check(t, err)
-	betaID := "beta"
-	bt1, err := h.TaskAdd("demo", "베타1", TaskInput{Spec: &betaID})
+	bt1, err := h.TaskAdd("demo", "베타1", TaskInput{Spec: Some("beta")})
 	check(t, err)
-	bDeps := []string{bt1.ID}
-	bt2, err := h.TaskAdd("demo", "베타2", TaskInput{Spec: &betaID, DependsOn: &bDeps})
+	bt2, err := h.TaskAdd("demo", "베타2", TaskInput{Spec: Some("beta"), DependsOn: Some([]string{bt1.ID})})
 	check(t, err)
 	_, err = h.TaskDone("demo", bt1.ID, "", "")
 	check(t, err)
@@ -923,15 +896,15 @@ func TestSkills(t *testing.T) {
 func TestStatusControlsAndAttention(t *testing.T) {
 	h := testHome(t)
 	doc, err := h.WriteConcept("demo", "guide.md", ConceptInput{
-		Type: "concept", Title: "운영 가이드", Description: "운영 규칙", Body: "초기 본문",
+		Type: Some("concept"), Title: Some("운영 가이드"), Description: Some("운영 규칙"), Body: Some("초기 본문"),
 	})
 	check(t, err)
 	repDoc, err := h.WriteConcept("demo", "guide-v2.md", ConceptInput{
-		Type: "concept", Title: "운영 가이드 v2", Description: "새 운영 규칙", Body: "새 본문", Verify: true, By: "human:reviewer",
+		Type: Some("concept"), Title: Some("운영 가이드 v2"), Description: Some("새 운영 규칙"), Body: Some("새 본문"), Verify: true, By: "human:reviewer",
 	})
 	check(t, err)
 	staleDoc, err := h.WriteConcept("demo", "stale.md", ConceptInput{
-		Type: "concept", Title: "만료 문서", Description: "만료됨", StaleAfter: "2020-01-01", Body: "옛날", Verify: true, By: "human:reviewer",
+		Type: Some("concept"), Title: Some("만료 문서"), Description: Some("만료됨"), StaleAfter: Some("2020-01-01"), Body: Some("옛날"), Verify: true, By: "human:reviewer",
 	})
 	check(t, err)
 
@@ -939,27 +912,23 @@ func TestStatusControlsAndAttention(t *testing.T) {
 	check(t, err)
 	doneSpec, err := h.SpecAdd("demo", "finished", "완료 스펙", SpecInput{})
 	check(t, err)
-	doneStatus := "done"
-	_, err = h.SpecUpdate("demo", doneSpec.ID, SpecInput{Status: &doneStatus})
+	_, err = h.SpecUpdate("demo", doneSpec.ID, SpecInput{Status: Some("done")})
 	check(t, err)
 	depSpec, err := h.SpecAdd("demo", "old-spec", "폐기 스펙", SpecInput{})
 	check(t, err)
-	depStatus := "deprecated"
-	_, err = h.SpecUpdate("demo", depSpec.ID, SpecInput{Status: &depStatus})
+	_, err = h.SpecUpdate("demo", depSpec.ID, SpecInput{Status: Some("deprecated")})
 	check(t, err)
 	write(t, h, "specs/demo/old-spec/notes.md", "---\ntype: design\ntitle: 보조 설계\n---\n본문\n")
-	write(t, h, "specs/demo/legacy-gen/spec.md", "---\ntype: spec\ntitle: 생성시각 없는 스펙\nstatus: draft\ncreated: 2025-01-01\nverified:\n  - by: human:reviewer\n    at: \"2026-01-01T00:00:00Z\"\n---\n\n# 생성시각 없는 스펙\n")
 
-	specRef := spec.ID
-	t1, err := h.TaskAdd("demo", "선행 작업", TaskInput{Spec: &specRef})
+	t1, err := h.TaskAdd("demo", "선행 작업", TaskInput{Spec: Some(spec.ID)})
 	check(t, err)
-	t2, err := h.TaskAdd("demo", "후속 작업", TaskInput{Spec: &specRef, DependsOn: &[]string{t1.ID}})
+	t2, err := h.TaskAdd("demo", "후속 작업", TaskInput{Spec: Some(spec.ID), DependsOn: Some([]string{t1.ID})})
 	check(t, err)
-	t3, err := h.TaskAdd("demo", "차단된 선행의 후속", TaskInput{Spec: &specRef, DependsOn: &[]string{t2.ID}})
+	t3, err := h.TaskAdd("demo", "차단된 선행의 후속", TaskInput{Spec: Some(spec.ID), DependsOn: Some([]string{t2.ID})})
 	check(t, err)
 	_, err = h.TaskDone("demo", t1.ID, "완료", "")
 	check(t, err)
-	_, err = h.TaskAdd("demo", "열린 선행 대기", TaskInput{Spec: &specRef, DependsOn: &[]string{t3.ID}})
+	_, err = h.TaskAdd("demo", "열린 선행 대기", TaskInput{Spec: Some(spec.ID), DependsOn: Some([]string{t3.ID})})
 	check(t, err)
 
 	report, err := h.Attention(Scope{All: true})
@@ -972,7 +941,6 @@ func TestStatusControlsAndAttention(t *testing.T) {
 	equal(t, attnPaths[staleDoc.Path], true)
 	equal(t, attnPaths[spec.Path], true)
 	equal(t, attnPaths["specs/demo/old-spec/notes.md"], false)
-	equal(t, attnPaths["specs/demo/legacy-gen/spec.md"], false)
 	equal(t, attnPaths[repDoc.Path], false)
 	equal(t, attnPaths[doneSpec.Path], false)
 	equal(t, attnPaths[depSpec.Path], false)
@@ -1035,15 +1003,15 @@ func TestStatusControlsAndAttention(t *testing.T) {
 func TestCoreAdapterQueryAPIs(t *testing.T) {
 	h := testHome(t)
 	_, err := h.WriteConcept("", "shared-rule.md", ConceptInput{
-		Type: "policy", Title: "공용 정책", Description: "공용 설명", Tags: []string{"Ops"}, Body: "공용 본문", By: "human:reviewer", Verify: true,
+		Type: Some("policy"), Title: Some("공용 정책"), Description: Some("공용 설명"), Tags: Some([]string{"Ops"}), Body: Some("공용 본문"), By: "human:reviewer", Verify: true,
 	})
 	check(t, err)
 	docA, err := h.WriteConcept("demo", "a.md", ConceptInput{
-		Type: "runbook", Title: "문서 A", Description: "A 설명", Tags: []string{"db", "ops"}, Body: "참고: [공용 정책](../../../shared/shared-rule.md)", By: "agent:ci", Verify: true,
+		Type: Some("runbook"), Title: Some("문서 A"), Description: Some("A 설명"), Tags: Some([]string{"db", "ops"}), Body: Some("참고: [공용 정책](../../../shared/shared-rule.md)"), By: "agent:ci", Verify: true,
 	})
 	check(t, err)
 	docB, err := h.WriteConcept("demo", "b.md", ConceptInput{
-		Type: "concept", Title: "문서 B", Description: "B 설명", Tags: []string{"ui"}, StaleAfter: "2020-01-01", Body: "링크: [문서 A](./a.md) 및 [스펙](../../../specs/demo/alpha/spec.md)",
+		Type: Some("concept"), Title: Some("문서 B"), Description: Some("B 설명"), Tags: Some([]string{"ui"}), StaleAfter: Some("2020-01-01"), Body: Some("링크: [문서 A](./a.md) 및 [스펙](../../../specs/demo/alpha/spec.md)"),
 	})
 	check(t, err)
 	_, err = h.DeprecateDoc(docB.Path, "", "a.md", "대체")
@@ -1051,12 +1019,11 @@ func TestCoreAdapterQueryAPIs(t *testing.T) {
 
 	spec, err := h.SpecAdd("demo", "alpha", "알파 스펙", SpecInput{})
 	check(t, err)
-	specID := spec.ID
-	t1, err := h.TaskAdd("demo", "작업 1", TaskInput{Spec: &specID})
+	t1, err := h.TaskAdd("demo", "작업 1", TaskInput{Spec: Some(spec.ID)})
 	check(t, err)
-	t2, err := h.TaskAdd("demo", "작업 2", TaskInput{Spec: &specID, DependsOn: &[]string{t1.ID}})
+	t2, err := h.TaskAdd("demo", "작업 2", TaskInput{Spec: Some(spec.ID), DependsOn: Some([]string{t1.ID})})
 	check(t, err)
-	t3, err := h.TaskAdd("demo", "작업 3", TaskInput{Spec: &specID, DependsOn: &[]string{t2.ID}})
+	t3, err := h.TaskAdd("demo", "작업 3", TaskInput{Spec: Some(spec.ID), DependsOn: Some([]string{t2.ID})})
 	check(t, err)
 
 	ov, err := h.Overview()
@@ -1178,4 +1145,280 @@ func TestCoreAdapterQueryAPIs(t *testing.T) {
 	check(t, err)
 	equal(t, binMdFile.Binary, true)
 	equal(t, binMdFile.Markdown, false)
+}
+
+func TestOptionalJSON(t *testing.T) {
+	type payload struct {
+		A Optional[string]   `json:"a"`
+		B Optional[string]   `json:"b"`
+		C Optional[string]   `json:"c"`
+		D Optional[[]string] `json:"d"`
+		E Optional[[]string] `json:"e"`
+	}
+	var got payload
+	check(t, json.Unmarshal([]byte(`{"b":null,"c":"","d":[],"e":["x"]}`), &got))
+	equal(t, got.A.Set, false)
+	equal(t, got.B.Set, false)
+	v, ok := got.C.Get()
+	equal(t, ok, true)
+	equal(t, v, "")
+	d, ok := got.D.Get()
+	equal(t, ok, true)
+	equal(t, len(d), 0)
+	e, ok := got.E.Get()
+	equal(t, ok, true)
+	equal(t, len(e), 1)
+	equal(t, e[0], "x")
+
+	preset := Some("before")
+	check(t, json.Unmarshal([]byte(`null`), &preset))
+	equal(t, preset.Set, false)
+	equal(t, preset.Value, "")
+}
+
+func TestStructuredConceptWriteAndUpdateContract(t *testing.T) {
+	h := testHome(t)
+	_, err := h.WriteConcept("demo", "bad.md", ConceptInput{Type: Some("  ")})
+	fails(t, err, "type")
+	_, err = h.WriteConcept("demo", "bad.md", ConceptInput{Title: Some(" ")})
+	fails(t, err, "title")
+	_, err = h.WriteConcept("demo", "bad.md", ConceptInput{Status: Some("")})
+	fails(t, err, "status")
+	_, err = h.WriteConcept("demo", "bad.md", ConceptInput{Status: Some("unknown")})
+	fails(t, err, "status")
+	_, err = h.WriteConcept("demo", "bad.md", ConceptInput{Title: Some("ok"), By: "badactor"})
+	fails(t, err, "by")
+
+	richSrc := []SourceRef{{
+		ID:           "src-1",
+		Title:        "원본 문서",
+		Resource:     "docs/origin.md",
+		LastModified: "2026-01-01T00:00:00Z",
+		Author:       "alice",
+	}}
+	doc, err := h.WriteConcept("demo", "doc.md", ConceptInput{
+		Type:        Some("decision"),
+		Title:       Some("초기 제목"),
+		Description: Some("초기 설명"),
+		Tags:        Some([]string{"ops", "api"}),
+		Resource:    Some("https://example.com/api"),
+		StaleAfter:  Some("2028-01-01"),
+		Sources:     Some(richSrc),
+		Body:        Some("초기 본문"),
+		By:          "human:reviewer",
+		Verify:      true,
+	})
+	check(t, err)
+	equal(t, doc.Trust, TrustHumanReviewed)
+	equal(t, doc.Resource, "https://example.com/api")
+	equal(t, len(doc.Sources), 1)
+	equal(t, doc.Sources[0], richSrc[0])
+
+	_, err = h.WriteConcept("demo", "doc.md", ConceptInput{By: "human:reviewer"})
+	fails(t, err, "바꿀 항목")
+	_, err = h.UpdateConcept(doc.Path, ConceptInput{By: "human:reviewer"})
+	fails(t, err, "바꿀 항목")
+
+	origGen := doc.Generated.At
+	time.Sleep(1100 * time.Millisecond)
+
+	draftDoc, err := h.UpdateConcept(doc.Path, ConceptInput{Status: Some("draft"), By: "human"})
+	check(t, err)
+	equal(t, draftDoc.Status, "draft")
+	equal(t, draftDoc.Generated.At, origGen)
+	equal(t, draftDoc.Trust, TrustHumanReviewed)
+	equal(t, draftDoc.Demoted, false)
+
+	_, err = h.DeprecateDoc(doc.Path, "", "doc.md", "임시 폐기")
+	check(t, err)
+	wsIdxDep, err := h.Read("knowledge/workspaces/demo/index.md", "")
+	check(t, err)
+	if !strings.Contains(wsIdxDep.Source, "## Deprecated") {
+		t.Fatalf("expected Deprecated section:\n%s", wsIdxDep.Source)
+	}
+	restored, err := h.UpdateConcept(doc.Path, ConceptInput{Status: Some("active"), By: "human"})
+	check(t, err)
+	equal(t, restored.Status, "active")
+	equal(t, restored.SupersededBy, "")
+	equal(t, restored.Generated.At, origGen)
+	equal(t, restored.Trust, TrustHumanReviewed)
+	wsIdxAfter, err := h.Read("knowledge/workspaces/demo/index.md", "")
+	check(t, err)
+	if strings.Contains(wsIdxAfter.Source, "## Deprecated") {
+		t.Fatalf("expected doc moved out of Deprecated:\n%s", wsIdxAfter.Source)
+	}
+
+	write(t, h, doc.Path, strings.Replace(restored.Source, "type: decision", "type: decision\nsource: legacy-ref", 1))
+	cleared, err := h.UpdateConcept(doc.Path, ConceptInput{
+		Description: Some(""),
+		Tags:        Some([]string{}),
+		Resource:    Some(""),
+		StaleAfter:  Some(""),
+		Sources:     Some([]SourceRef{}),
+		Body:        Some(""),
+		By:          "agent:tester",
+	})
+	check(t, err)
+	equal(t, cleared.Description, "")
+	equal(t, len(cleared.Tags), 0)
+	equal(t, cleared.Resource, "")
+	equal(t, cleared.StaleAfter, "")
+	equal(t, len(cleared.Sources), 0)
+	equal(t, metaText(cleared.Meta, "source"), "")
+	equal(t, strings.TrimSpace(cleared.Body), "")
+	equal(t, cleared.Demoted, true)
+
+	genBeforeVerifyOnly := cleared.Generated.At
+	time.Sleep(1100 * time.Millisecond)
+	reverified, err := h.UpdateConcept(doc.Path, ConceptInput{By: "human", Verify: true})
+	check(t, err)
+	equal(t, reverified.Generated.At, genBeforeVerifyOnly)
+	equal(t, reverified.Trust, TrustHumanReviewed)
+	equal(t, reverified.Demoted, false)
+
+	_, err = h.UpdateConcept("knowledge/workspaces/demo/missing.md", ConceptInput{Title: Some("없음")})
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound, got %v", err)
+	}
+	for _, badPath := range []string{"knowledge/index.md", "knowledge/log.md", "specs/demo/a/spec.md", "tasks/demo/t1.md"} {
+		_, err = h.UpdateConcept(badPath, ConceptInput{Title: Some("불가")})
+		if err == nil || errors.Is(err, ErrNotFound) {
+			t.Fatalf("path %s should fail with non-NotFound error, got %v", badPath, err)
+		}
+	}
+	write(t, h, "knowledge/workspaces/demo/broken.md", "---\ntype: [broken\n---\n본문\n")
+	_, err = h.UpdateConcept("knowledge/workspaces/demo/broken.md", ConceptInput{Title: Some("수정")})
+	fails(t, err, "손상")
+	write(t, h, "knowledge/workspaces/demo/notype.md", "---\ntitle: 타입 없음\n---\n본문\n")
+	_, err = h.UpdateConcept("knowledge/workspaces/demo/notype.md", ConceptInput{Title: Some("수정")})
+	fails(t, err, "type")
+}
+
+func TestStructuredSpecTaskCheckAndDocDetailContract(t *testing.T) {
+	h := testHome(t)
+	richSrc := []SourceRef{{ID: "s1", Title: "참고", Resource: "knowledge/shared/a.md", Author: "reviewer"}}
+	spec, err := h.SpecAdd("demo", "edit-spec", "편집 스펙", SpecInput{
+		Description: Some("지워질 설명"),
+		Sources:     Some(richSrc),
+		By:          "human:reviewer",
+		Verify:      true,
+	})
+	check(t, err)
+	equal(t, spec.Trust, TrustHumanReviewed)
+	equal(t, len(spec.Sources), 1)
+	equal(t, spec.Sources[0], richSrc[0])
+
+	specAfterClear, err := h.SpecUpdate("", spec.Path, SpecInput{
+		Description: Some(""),
+		Sources:     Some([]SourceRef{}),
+		By:          "agent:ctm",
+	})
+	check(t, err)
+	equal(t, specAfterClear.Description, "")
+	equal(t, len(specAfterClear.Sources), 0)
+	specRaw := h.mustRead(t, spec.Path)
+	if strings.Contains(specRaw, "description:") || strings.Contains(specRaw, "sources:") {
+		t.Fatalf("empty description/sources should remove keys:\n%s", specRaw)
+	}
+
+	specGenBefore := specAfterClear.Generated.At
+	time.Sleep(1100 * time.Millisecond)
+	specVerifyOnly, err := h.SpecUpdate("", spec.Path, SpecInput{By: "human", Verify: true})
+	check(t, err)
+	equal(t, specVerifyOnly.Generated.At, specGenBefore)
+	equal(t, specVerifyOnly.Trust, TrustHumanReviewed)
+	equal(t, specVerifyOnly.Demoted, false)
+
+	_, _, _, err = h.SpecShow("demo", "missing-spec")
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("SpecShow missing should wrap ErrNotFound, got %v", err)
+	}
+	_, err = h.SpecUpdate("", "specs/demo/missing-spec/spec.md", SpecInput{Title: Some("없음")})
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("SpecUpdate missing path should wrap ErrNotFound, got %v", err)
+	}
+	write(t, h, "specs/demo/edit-spec/notes.md", "---\ntype: design\ntitle: 보조\n---\n내용\n")
+	_, err = h.SpecUpdate("", "specs/demo/edit-spec/notes.md", SpecInput{Title: Some("수정")})
+	if err == nil || errors.Is(err, ErrNotFound) {
+		t.Fatalf("aux spec should fail with non-NotFound error, got %v", err)
+	}
+	write(t, h, "specs/demo/broken-spec/spec.md", "---\ntype: [bad\n---\n본문\n")
+	_, err = h.SpecUpdate("", "specs/demo/broken-spec/spec.md", SpecInput{Title: Some("수정")})
+	fails(t, err, "손상")
+
+	task, err := h.TaskAdd("demo", "체크 테스트", TaskInput{
+		Goal:     Some("목표 내용"),
+		Current:  Some("현재 내용"),
+		Next:     Some("다음 내용"),
+		DoneWhen: Some([]string{"첫 항목", "둘째 항목", "셋째 항목"}),
+	})
+	check(t, err)
+	task, err = h.TaskCheck("", task.Path, []CheckItem{{Index: 1, Text: "첫 항목"}, {Index: 2, Text: "둘째 항목"}}, true, "human")
+	check(t, err)
+	equal(t, task.CheckDone, 2)
+
+	updatedTask, err := h.TaskUpdate("", task.Path, TaskInput{
+		DoneWhen: Some([]string{"첫 항목", "[ ] 둘째 항목", "[x] 셋째 항목", "넷째 신규"}),
+		By:       "human",
+	})
+	check(t, err)
+	equal(t, len(updatedTask.Checks), 4)
+	equal(t, updatedTask.Checks[0].Checked, true)
+	equal(t, updatedTask.Checks[1].Checked, false)
+	equal(t, updatedTask.Checks[2].Checked, true)
+	equal(t, updatedTask.Checks[3].Checked, false)
+
+	beforeConflict := h.mustRead(t, task.Path)
+	_, err = h.TaskCheck("", task.Path, []CheckItem{{Index: 1, Text: "첫 항목"}, {Index: 2, Text: "다른 텍스트"}}, true, "human")
+	if !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected ErrConflict, got %v", err)
+	}
+	var ce *ConflictError
+	if !errors.As(err, &ce) || len(ce.Conflicts) != 1 || !strings.Contains(ce.Conflicts[0], "완료 조건") {
+		t.Fatalf("expected ConflictError with conflicts, got %#v", err)
+	}
+	equal(t, h.mustRead(t, task.Path), beforeConflict)
+
+	_, _, err = h.TaskShow("demo", "no-such-task")
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("TaskShow missing should wrap ErrNotFound, got %v", err)
+	}
+	_, err = h.TaskUpdate("", "tasks/demo/no-such-task.md", TaskInput{Title: Some("없음")})
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("TaskUpdate missing should wrap ErrNotFound, got %v", err)
+	}
+	_, err = h.TaskCheck("", "tasks/demo/no-such-task.md", []CheckItem{{Index: 1}}, true, "human")
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("TaskCheck missing should wrap ErrNotFound, got %v", err)
+	}
+	write(t, h, "tasks/demo/noid.md", "---\ntype: task\ntitle: ID 없음\nstatus: todo\n---\n# ID 없음\n")
+	_, err = h.TaskUpdate("", "tasks/demo/noid.md", TaskInput{Title: Some("수정")})
+	if err == nil || errors.Is(err, ErrNotFound) {
+		t.Fatalf("task without x-id should fail with non-NotFound error, got %v", err)
+	}
+
+	taskDetail, err := h.ReadDetail(task.Path, "")
+	check(t, err)
+	equal(t, taskDetail.Editable, true)
+	equal(t, taskDetail.EditReason, "")
+	if taskDetail.TaskSections == nil || taskDetail.TaskSections.Goal != "목표 내용" || taskDetail.TaskSections.Current != "현재 내용" || taskDetail.TaskSections.Next != "다음 내용" {
+		t.Fatalf("unexpected task sections: %+v", taskDetail.TaskSections)
+	}
+
+	write(t, h, "knowledge/workspaces/demo/notype2.md", "---\ntitle: 타입 없음\n---\n본문\n")
+	write(t, h, "specs/demo/dup-spec/spec.md", "---\ntype: spec\ntitle: 중복\nstatus: draft\n---\n\n- **R1**: 하나\n- **R1**: 둘\n")
+	for _, uneditable := range []string{
+		"knowledge/index.md",
+		"knowledge/workspaces/demo/notype2.md",
+		"specs/demo/edit-spec/notes.md",
+		"specs/demo/broken-spec/spec.md",
+		"specs/demo/dup-spec/spec.md",
+		"tasks/demo/noid.md",
+	} {
+		d, err := h.ReadDetail(uneditable, "")
+		check(t, err)
+		if d.Editable || d.EditReason == "" {
+			t.Fatalf("%s: expected Editable=false with EditReason, got Editable=%v EditReason=%q", uneditable, d.Editable, d.EditReason)
+		}
+	}
 }

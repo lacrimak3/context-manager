@@ -98,7 +98,7 @@ func apiCaller(t *testing.T, server *httptest.Server) func(string, string, strin
 func TestWeb(t *testing.T) {
 	h := testHome(t)
 	doc, err := h.WriteConcept("demo", "a.md", core.ConceptInput{
-		Type: "concept", Title: "웹 지식", Description: "웹에서 볼 지식", Body: "# 제목\n\n본문",
+		Type: core.Some("concept"), Title: core.Some("웹 지식"), Description: core.Some("웹에서 볼 지식"), Body: core.Some("# 제목\n\n본문"),
 	})
 	check(t, err)
 	server := httptest.NewServer(&Web{Home: h})
@@ -169,42 +169,40 @@ func TestWeb(t *testing.T) {
 func TestWebStatusControlsAndSpaceAPI(t *testing.T) {
 	h := testHome(t)
 	doc, err := h.WriteConcept("demo", "guide.md", core.ConceptInput{
-		Type: "concept", Title: "운영 가이드", Description: "운영 규칙", Body: "초기 본문",
+		Type: core.Some("concept"), Title: core.Some("운영 가이드"), Description: core.Some("운영 규칙"), Body: core.Some("초기 본문"),
 	})
 	check(t, err)
 	_, err = h.WriteConcept("demo", "guide-v2.md", core.ConceptInput{
-		Type: "concept", Title: "운영 가이드 v2", Description: "새 운영 규칙", Body: "새 본문", Verify: true, By: "human:reviewer",
+		Type: core.Some("concept"), Title: core.Some("운영 가이드 v2"), Description: core.Some("새 운영 규칙"), Body: core.Some("새 본문"), Verify: true, By: "human:reviewer",
 	})
 	check(t, err)
 	_, err = h.WriteConcept("demo", "stale.md", core.ConceptInput{
-		Type: "concept", Title: "만료 문서", Description: "만료됨", StaleAfter: "2020-01-01", Body: "옛날", Verify: true, By: "human:reviewer",
+		Type: core.Some("concept"), Title: core.Some("만료 문서"), Description: core.Some("만료됨"), StaleAfter: core.Some("2020-01-01"), Body: core.Some("옛날"), Verify: true, By: "human:reviewer",
 	})
 	check(t, err)
 
 	spec, err := h.SpecAdd("demo", "alpha", "알파 스펙", core.SpecInput{})
 	check(t, err)
+	_, err = h.SpecAdd("demo", "active-spec", "진행 스펙", core.SpecInput{Status: core.Some("active")})
+	check(t, err)
 	doneSpec, err := h.SpecAdd("demo", "finished", "완료 스펙", core.SpecInput{})
 	check(t, err)
-	doneStatus := "done"
-	_, err = h.SpecUpdate("demo", doneSpec.ID, core.SpecInput{Status: &doneStatus})
+	_, err = h.SpecUpdate("demo", doneSpec.ID, core.SpecInput{Status: core.Some("done")})
 	check(t, err)
 	depSpec, err := h.SpecAdd("demo", "old-spec", "폐기 스펙", core.SpecInput{})
 	check(t, err)
-	depStatus := "deprecated"
-	_, err = h.SpecUpdate("demo", depSpec.ID, core.SpecInput{Status: &depStatus})
+	_, err = h.SpecUpdate("demo", depSpec.ID, core.SpecInput{Status: core.Some("deprecated")})
 	check(t, err)
-	writeFile(t, h, "specs/demo/legacy-gen/spec.md", "---\ntype: spec\ntitle: 생성시각 없는 스펙\nstatus: draft\ncreated: 2025-01-01\nverified:\n  - by: human:reviewer\n    at: \"2026-01-01T00:00:00Z\"\n---\n\n# 생성시각 없는 스펙\n")
 
-	specRef := spec.ID
-	t1, err := h.TaskAdd("demo", "선행 작업", core.TaskInput{Spec: &specRef})
+	t1, err := h.TaskAdd("demo", "선행 작업", core.TaskInput{Spec: core.Some(spec.ID)})
 	check(t, err)
-	t2, err := h.TaskAdd("demo", "후속 작업", core.TaskInput{Spec: &specRef, DependsOn: &[]string{t1.ID}})
+	t2, err := h.TaskAdd("demo", "후속 작업", core.TaskInput{Spec: core.Some(spec.ID), DependsOn: core.Some([]string{t1.ID})})
 	check(t, err)
-	t3, err := h.TaskAdd("demo", "차단된 선행의 후속", core.TaskInput{Spec: &specRef, DependsOn: &[]string{t2.ID}})
+	t3, err := h.TaskAdd("demo", "차단된 선행의 후속", core.TaskInput{Spec: core.Some(spec.ID), DependsOn: core.Some([]string{t2.ID})})
 	check(t, err)
 	_, err = h.TaskDone("demo", t1.ID, "완료", "")
 	check(t, err)
-	t4, err := h.TaskAdd("demo", "열린 선행 대기", core.TaskInput{Spec: &specRef, DependsOn: &[]string{t3.ID}})
+	t4, err := h.TaskAdd("demo", "열린 선행 대기", core.TaskInput{Spec: core.Some(spec.ID), DependsOn: core.Some([]string{t3.ID})})
 	check(t, err)
 
 	verifiedSpec, err := h.VerifyDoc(spec.Path, "", "human:reviewer", "", "승인")
@@ -231,10 +229,6 @@ func TestWebStatusControlsAndSpaceAPI(t *testing.T) {
 	equal(t, status, 400)
 	status, _ = call("POST", "/api/spec-status", fmt.Sprintf(`{"path":%q,"status":"active"}`, doneSpec.Path), true)
 	equal(t, status, 400)
-	status, legacyRes := call("POST", "/api/spec-status", `{"path":"specs/demo/legacy-gen/spec.md","status":"active"}`, true)
-	equal(t, status, 200)
-	equal(t, legacyRes["trust"].(string), core.TrustHumanReviewed)
-	equal(t, legacyRes["demoted"].(bool), false)
 	status, _ = call("POST", "/api/spec-status", fmt.Sprintf(`{"path":%q,"status":"invalid"}`, spec.Path), true)
 	equal(t, status, 400)
 	status, _ = call("POST", "/api/spec-status", fmt.Sprintf(`{"path":%q,"status":"active"}`, doc.Path), true)
@@ -318,4 +312,130 @@ func TestWebSkillAPIs(t *testing.T) {
 	status, forkRes := call("POST", "/api/skill-fork", `{"id":"pack/tdd"}`, true)
 	equal(t, status, 200)
 	equal(t, forkRes["path"].(string), "skills/own/tdd")
+}
+
+func TestWebStructuredEditAPIs(t *testing.T) {
+	h := testHome(t)
+	doc, err := h.WriteConcept("demo", "api.md", core.ConceptInput{
+		Type:        core.Some("decision"),
+		Title:       core.Some("API 계약"),
+		Description: core.Some("초기 설명"),
+		Resource:    core.Some("docs/api.md"),
+		Tags:        core.Some([]string{"api"}),
+		Sources:     core.Some([]core.SourceRef{{ID: "s1", Title: "설계", Resource: "docs/design.md", Author: "reviewer"}}),
+		Body:        core.Some("본문 내용"),
+	})
+	check(t, err)
+	spec, err := h.SpecAdd("demo", "contract", "계약 스펙", core.SpecInput{
+		Description: core.Some("스펙 설명"),
+		Sources:     core.Some([]core.SourceRef{{Resource: doc.Path}}),
+	})
+	check(t, err)
+	task, err := h.TaskAdd("demo", "계약 구현", core.TaskInput{
+		Spec:     core.Some(spec.ID),
+		Goal:     core.Some("목표 텍스트"),
+		Current:  core.Some("현재 텍스트"),
+		Next:     core.Some("다음 텍스트"),
+		DoneWhen: core.Some([]string{"조건 1", "조건 2"}),
+	})
+	check(t, err)
+	writeFile(t, h, "knowledge/workspaces/demo/broken.md", "---\ntype: [bad\n---\n본문\n")
+	writeFile(t, h, "knowledge/workspaces/demo/notype.md", "---\ntitle: 타입 없음\n---\n본문\n")
+	writeFile(t, h, "specs/demo/contract/aux.md", "---\ntype: design\ntitle: 보조\n---\n본문\n")
+	writeFile(t, h, "tasks/demo/noid.md", "---\ntype: task\ntitle: ID 없음\nstatus: todo\n---\n본문\n")
+
+	server := httptest.NewServer(&Web{Home: h})
+	defer server.Close()
+	call := apiCaller(t, server)
+
+	status, docRes := call("GET", "/api/doc?path="+doc.Path, "", false)
+	equal(t, status, 200)
+	equal(t, docRes["body"].(string), "본문 내용")
+	equal(t, docRes["resource"].(string), "docs/api.md")
+	equal(t, docRes["editable"].(bool), true)
+	equal(t, docRes["edit_reason"].(string), "")
+	sources := docRes["sources"].([]any)
+	equal(t, len(sources), 1)
+	equal(t, sources[0].(map[string]any)["id"].(string), "s1")
+
+	status, taskDocRes := call("GET", "/api/doc?path="+task.Path, "", false)
+	equal(t, status, 200)
+	equal(t, taskDocRes["editable"].(bool), true)
+	sections := taskDocRes["task_sections"].(map[string]any)
+	equal(t, sections["goal"].(string), "목표 텍스트")
+	equal(t, sections["current"].(string), "현재 텍스트")
+	equal(t, sections["next"].(string), "다음 텍스트")
+
+	for _, uneditable := range []string{
+		"knowledge/index.md",
+		"knowledge/workspaces/demo/broken.md",
+		"knowledge/workspaces/demo/notype.md",
+		"specs/demo/contract/aux.md",
+		"tasks/demo/noid.md",
+	} {
+		st, res := call("GET", "/api/doc?path="+uneditable, "", false)
+		equal(t, st, 200)
+		equal(t, res["editable"].(bool), false)
+		if res["edit_reason"].(string) == "" {
+			t.Fatalf("%s expected non-empty edit_reason", uneditable)
+		}
+	}
+
+	status, cu := call("POST", "/api/concept-update", fmt.Sprintf(`{"path":%q,"title":"수정 API","description":"","resource":"","body":"새 본문","verify":true}`, doc.Path), true)
+	equal(t, status, 200)
+	equal(t, cu["path"].(string), doc.Path)
+	equal(t, cu["status"].(string), "active")
+	equal(t, cu["trust"].(string), core.TrustHumanReviewed)
+	equal(t, cu["demoted"].(bool), false)
+	status, _ = call("POST", "/api/concept-update", `{"path":"knowledge/workspaces/demo/missing.md","title":"없음"}`, true)
+	equal(t, status, 404)
+	for _, bad := range []string{"knowledge/index.md", "knowledge/workspaces/demo/broken.md", "knowledge/workspaces/demo/notype.md", spec.Path} {
+		st, _ := call("POST", "/api/concept-update", fmt.Sprintf(`{"path":%q,"title":"불가"}`, bad), true)
+		equal(t, st, 400)
+	}
+
+	status, su := call("POST", "/api/spec-update", fmt.Sprintf(`{"path":%q,"description":"","status":"active","verify":true}`, spec.Path), true)
+	equal(t, status, 200)
+	equal(t, su["id"].(string), "contract")
+	equal(t, su["status"].(string), "active")
+	equal(t, su["trust"].(string), core.TrustHumanReviewed)
+	equal(t, su["demoted"].(bool), false)
+	status, _ = call("POST", "/api/spec-update", `{"path":"specs/demo/missing/spec.md","title":"없음"}`, true)
+	equal(t, status, 404)
+	status, _ = call("POST", "/api/spec-update", `{"path":"specs/demo/contract/aux.md","title":"불가"}`, true)
+	equal(t, status, 400)
+
+	status, tc := call("POST", "/api/task-check", fmt.Sprintf(`{"path":%q,"items":[{"index":1,"text":"조건 1"}]}`, task.Path), true)
+	equal(t, status, 200)
+	equal(t, tc["id"].(string), task.ID)
+	equal(t, int(tc["check_done"].(float64)), 1)
+	equal(t, int(tc["check_total"].(float64)), 2)
+	equal(t, len(tc["checks"].([]any)), 2)
+
+	status, conflict := call("POST", "/api/task-check", fmt.Sprintf(`{"path":%q,"items":[{"index":2,"text":"옛 조건"}]}`, task.Path), true)
+	equal(t, status, 409)
+	equal(t, conflict["code"].(string), "conflict")
+	if conflict["error"].(string) == "" {
+		t.Fatal("expected conflict error message")
+	}
+	conflicts := conflict["conflicts"].([]any)
+	equal(t, len(conflicts), 1)
+	if !strings.Contains(conflicts[0].(string), "완료 조건") {
+		t.Fatalf("unexpected conflicts: %+v", conflicts)
+	}
+	status, _ = call("POST", "/api/task-check", `{"path":"tasks/demo/missing.md","items":[{"index":1}]}`, true)
+	equal(t, status, 404)
+	status, _ = call("POST", "/api/task-check", `{"path":"tasks/demo/noid.md","items":[{"index":1}]}`, true)
+	equal(t, status, 400)
+
+	status, tu := call("POST", "/api/task-update", fmt.Sprintf(`{"path":%q,"status":"doing","done_when":["조건 1","조건 2","조건 3"]}`, task.Path), true)
+	equal(t, status, 200)
+	equal(t, tu["id"].(string), task.ID)
+	equal(t, tu["status"].(string), "doing")
+	equal(t, int(tu["check_done"].(float64)), 1)
+	equal(t, int(tu["check_total"].(float64)), 3)
+	status, _ = call("POST", "/api/task-update", `{"path":"tasks/demo/missing.md","status":"doing"}`, true)
+	equal(t, status, 404)
+	status, _ = call("POST", "/api/task-update", `{"path":"tasks/demo/noid.md","status":"doing"}`, true)
+	equal(t, status, 400)
 }

@@ -100,10 +100,12 @@ func mcpTools() []mcpTool {
 				"description": prop("string", "Short summary of when this document is useful"),
 				"body":        prop("string", "Markdown body"),
 				"tags":        strArr("Categorization tags"),
+				"resource":    prop("string", "Target resource URI or path"),
 				"sources":     strArr("Source references (file path, commit, URL, etc.)"),
-				"status":      prop("string", "Lifecycle status: active or draft"),
+				"status":      prop("string", "Lifecycle status: active, draft, or deprecated"),
 				"stale_after": prop("string", "Optional ISO 8601 expiration date or timestamp"),
 				"by":          prop("string", "Actor identifier (default: agent:mcp)"),
+				"verify":      prop("boolean", "Record verification entry together with write"),
 			}, "scope", "path"),
 		},
 		{
@@ -168,6 +170,7 @@ func mcpTools() []mcpTool {
 				"sources":      strArr("Reference knowledge or source paths"),
 				"body":         prop("string", "Optional full Markdown body"),
 				"by":           prop("string", "Actor identifier (default: agent:mcp)"),
+				"verify":       prop("boolean", "Record verification entry together with creation"),
 			}, "scope", "id", "title"),
 		},
 		{
@@ -187,6 +190,7 @@ func mcpTools() []mcpTool {
 				"sources":      strArr("Reference knowledge or source paths"),
 				"body":         prop("string", "Optional full Markdown body"),
 				"by":           prop("string", "Actor identifier (default: agent:mcp)"),
+				"verify":       prop("boolean", "Record verification entry together with update"),
 			}, "scope", "id"),
 		},
 		{
@@ -282,6 +286,7 @@ func mcpTools() []mcpTool {
 				"scope":   prop("string", "Workspace name"),
 				"id":      prop("string", "Task ID"),
 				"indices": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "1-based checklist item indices"},
+				"texts":   strArr("Optional checklist item texts matching indices order"),
 				"checked": prop("boolean", "true to check, false to uncheck (default: true)"),
 				"by":      prop("string", "Actor identifier (default: agent:mcp)"),
 			}, "scope", "id", "indices"),
@@ -452,17 +457,73 @@ func argInt(args map[string]any, key string, fallback int) int {
 	return int(val)
 }
 
-func argStrings(args map[string]any, key string) []string {
+func argOptString(args map[string]any, key string) core.Optional[string] {
+	raw, ok := args[key]
+	if !ok || raw == nil {
+		return core.Optional[string]{}
+	}
+	if text, ok := raw.(string); ok {
+		return core.Some(text)
+	}
+	return core.Optional[string]{}
+}
+
+func argOptStrings(args map[string]any, key string) core.Optional[[]string] {
+	raw, ok := args[key]
+	if !ok || raw == nil {
+		return core.Optional[[]string]{}
+	}
+	list, ok := raw.([]any)
+	if !ok {
+		return core.Optional[[]string]{}
+	}
+	out := make([]string, 0, len(list))
+	for _, item := range list {
+		if text, ok := item.(string); ok {
+			out = append(out, text)
+		}
+	}
+	return core.Some(out)
+}
+
+func argOptSources(args map[string]any, key string) core.Optional[[]core.SourceRef] {
+	raw, ok := args[key]
+	if !ok || raw == nil {
+		return core.Optional[[]core.SourceRef]{}
+	}
+	list, ok := raw.([]any)
+	if !ok {
+		return core.Optional[[]core.SourceRef]{}
+	}
+	out := make([]core.SourceRef, 0, len(list))
+	for _, item := range list {
+		switch entry := item.(type) {
+		case string:
+			if trimmed := strings.TrimSpace(entry); trimmed != "" {
+				out = append(out, core.SourceRef{Resource: trimmed})
+			}
+		case map[string]any:
+			out = append(out, core.SourceRef{
+				ID:           argString(entry, "id"),
+				Title:        argString(entry, "title"),
+				Resource:     argString(entry, "resource"),
+				LastModified: argString(entry, "last_modified"),
+				Author:       argString(entry, "author"),
+			})
+		}
+	}
+	return core.Some(out)
+}
+
+func argRawStrings(args map[string]any, key string) []string {
 	raw, ok := args[key].([]any)
 	if !ok {
 		return nil
 	}
-	out := []string{}
+	out := make([]string, 0, len(raw))
 	for _, item := range raw {
 		if text, ok := item.(string); ok {
-			if text = strings.TrimSpace(text); text != "" {
-				out = append(out, text)
-			}
+			out = append(out, text)
 		}
 	}
 	return out
@@ -480,17 +541,6 @@ func argInts(args map[string]any, key string) []int {
 		}
 	}
 	return out
-}
-
-func argStringPtr(args map[string]any, key string) *string {
-	raw, ok := args[key]
-	if !ok || raw == nil {
-		return nil
-	}
-	if text, ok := raw.(string); ok {
-		return &text
-	}
-	return nil
 }
 
 func parseMCPScope(raw string) (core.Scope, error) {
@@ -562,24 +612,22 @@ func callMCPTool(h core.Home, name string, args map[string]any) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		sources := []core.SourceRef{}
-		for _, s := range argStrings(args, "sources") {
-			sources = append(sources, core.SourceRef{Resource: s})
-		}
 		by := argString(args, "by")
 		if by == "" {
 			by = "agent:mcp"
 		}
 		return h.WriteConcept(space, argString(args, "path"), core.ConceptInput{
-			Type:        argString(args, "type"),
-			Title:       argString(args, "title"),
-			Description: argString(args, "description"),
-			Body:        argString(args, "body"),
-			Tags:        argStrings(args, "tags"),
-			Status:      argString(args, "status"),
-			StaleAfter:  argString(args, "stale_after"),
-			Sources:     sources,
+			Type:        argOptString(args, "type"),
+			Title:       argOptString(args, "title"),
+			Description: argOptString(args, "description"),
+			Body:        argOptString(args, "body"),
+			Tags:        argOptStrings(args, "tags"),
+			Resource:    argOptString(args, "resource"),
+			Status:      argOptString(args, "status"),
+			StaleAfter:  argOptString(args, "stale_after"),
+			Sources:     argOptSources(args, "sources"),
 			By:          by,
+			Verify:      argBool(args, "verify", false),
 		})
 	case "verify":
 		space, _ := core.ParseSpace(argString(args, "scope"))
@@ -607,24 +655,17 @@ func callMCPTool(h core.Home, name string, args map[string]any) (any, error) {
 			by = "agent:mcp"
 		}
 		in := core.SpecInput{
-			Description:  argStringPtr(args, "description"),
-			Status:       argStringPtr(args, "status"),
-			By:           &by,
-			Intent:       argStringPtr(args, "intent"),
-			Verification: argStringPtr(args, "verification"),
-			Body:         argStringPtr(args, "body"),
-		}
-		if v := argStrings(args, "requirements"); len(v) > 0 {
-			in.Requirements = &v
-		}
-		if v := argStrings(args, "decisions"); len(v) > 0 {
-			in.Decisions = &v
-		}
-		if v := argStrings(args, "questions"); len(v) > 0 {
-			in.Questions = &v
-		}
-		if v := argStrings(args, "sources"); len(v) > 0 {
-			in.Sources = &v
+			Description:  argOptString(args, "description"),
+			Status:       argOptString(args, "status"),
+			Intent:       argOptString(args, "intent"),
+			Verification: argOptString(args, "verification"),
+			Requirements: argOptStrings(args, "requirements"),
+			Decisions:    argOptStrings(args, "decisions"),
+			Questions:    argOptStrings(args, "questions"),
+			Sources:      argOptSources(args, "sources"),
+			Body:         argOptString(args, "body"),
+			By:           by,
+			Verify:       argBool(args, "verify", false),
 		}
 		return h.SpecAdd(argString(args, "scope"), argString(args, "id"), argString(args, "title"), in)
 	case "spec_update":
@@ -633,29 +674,18 @@ func callMCPTool(h core.Home, name string, args map[string]any) (any, error) {
 			by = "agent:mcp"
 		}
 		in := core.SpecInput{
-			Title:        argStringPtr(args, "title"),
-			Description:  argStringPtr(args, "description"),
-			Status:       argStringPtr(args, "status"),
-			By:           &by,
-			Intent:       argStringPtr(args, "intent"),
-			Verification: argStringPtr(args, "verification"),
-			Body:         argStringPtr(args, "body"),
-		}
-		if _, ok := args["requirements"]; ok {
-			v := argStrings(args, "requirements")
-			in.Requirements = &v
-		}
-		if _, ok := args["decisions"]; ok {
-			v := argStrings(args, "decisions")
-			in.Decisions = &v
-		}
-		if _, ok := args["questions"]; ok {
-			v := argStrings(args, "questions")
-			in.Questions = &v
-		}
-		if _, ok := args["sources"]; ok {
-			v := argStrings(args, "sources")
-			in.Sources = &v
+			Title:        argOptString(args, "title"),
+			Description:  argOptString(args, "description"),
+			Status:       argOptString(args, "status"),
+			Intent:       argOptString(args, "intent"),
+			Verification: argOptString(args, "verification"),
+			Requirements: argOptStrings(args, "requirements"),
+			Decisions:    argOptStrings(args, "decisions"),
+			Questions:    argOptStrings(args, "questions"),
+			Sources:      argOptSources(args, "sources"),
+			Body:         argOptString(args, "body"),
+			By:           by,
+			Verify:       argBool(args, "verify", false),
 		}
 		return h.SpecUpdate(argString(args, "scope"), argString(args, "id"), in)
 	case "spec_resolve":
@@ -690,25 +720,19 @@ func callMCPTool(h core.Home, name string, args map[string]any) (any, error) {
 			by = "agent:mcp"
 		}
 		in := core.TaskInput{
-			ID:          argStringPtr(args, "id"),
-			Description: argStringPtr(args, "description"),
-			Spec:        argStringPtr(args, "spec"),
-			By:          &by,
-			Goal:        argStringPtr(args, "goal"),
-			Current:     argStringPtr(args, "current"),
-			Next:        argStringPtr(args, "next"),
-			Owner:       argStringPtr(args, "owner"),
-			Priority:    argStringPtr(args, "priority"),
-			Status:      argStringPtr(args, "status"),
-		}
-		if v := argStrings(args, "covers"); len(v) > 0 {
-			in.Covers = &v
-		}
-		if v := argStrings(args, "depends_on"); len(v) > 0 {
-			in.DependsOn = &v
-		}
-		if dw := argStrings(args, "done_when"); len(dw) > 0 {
-			in.DoneWhen = &dw
+			ID:          argOptString(args, "id"),
+			Description: argOptString(args, "description"),
+			Spec:        argOptString(args, "spec"),
+			Covers:      argOptStrings(args, "covers"),
+			DependsOn:   argOptStrings(args, "depends_on"),
+			Goal:        argOptString(args, "goal"),
+			Current:     argOptString(args, "current"),
+			Next:        argOptString(args, "next"),
+			DoneWhen:    argOptStrings(args, "done_when"),
+			Owner:       argOptString(args, "owner"),
+			Priority:    argOptString(args, "priority"),
+			Status:      argOptString(args, "status"),
+			By:          by,
 		}
 		return h.TaskAdd(argString(args, "scope"), argString(args, "title"), in)
 	case "task_update":
@@ -717,28 +741,19 @@ func callMCPTool(h core.Home, name string, args map[string]any) (any, error) {
 			by = "agent:mcp"
 		}
 		in := core.TaskInput{
-			Title:       argStringPtr(args, "title"),
-			Description: argStringPtr(args, "description"),
-			Spec:        argStringPtr(args, "spec"),
-			By:          &by,
-			Goal:        argStringPtr(args, "goal"),
-			Current:     argStringPtr(args, "current"),
-			Next:        argStringPtr(args, "next"),
-			Owner:       argStringPtr(args, "owner"),
-			Priority:    argStringPtr(args, "priority"),
-			Status:      argStringPtr(args, "status"),
-		}
-		if _, ok := args["covers"]; ok {
-			v := argStrings(args, "covers")
-			in.Covers = &v
-		}
-		if _, ok := args["depends_on"]; ok {
-			v := argStrings(args, "depends_on")
-			in.DependsOn = &v
-		}
-		if _, ok := args["done_when"]; ok {
-			dw := argStrings(args, "done_when")
-			in.DoneWhen = &dw
+			Title:       argOptString(args, "title"),
+			Description: argOptString(args, "description"),
+			Spec:        argOptString(args, "spec"),
+			Covers:      argOptStrings(args, "covers"),
+			DependsOn:   argOptStrings(args, "depends_on"),
+			Goal:        argOptString(args, "goal"),
+			Current:     argOptString(args, "current"),
+			Next:        argOptString(args, "next"),
+			DoneWhen:    argOptStrings(args, "done_when"),
+			Owner:       argOptString(args, "owner"),
+			Priority:    argOptString(args, "priority"),
+			Status:      argOptString(args, "status"),
+			By:          by,
 		}
 		return h.TaskUpdate(argString(args, "scope"), argString(args, "id"), in)
 	case "task_check":
@@ -746,7 +761,20 @@ func callMCPTool(h core.Home, name string, args map[string]any) (any, error) {
 		if by == "" {
 			by = "agent:mcp"
 		}
-		return h.TaskCheck(argString(args, "scope"), argString(args, "id"), argInts(args, "indices"), argBool(args, "checked", true), by)
+		indices := argInts(args, "indices")
+		texts := argRawStrings(args, "texts")
+		if len(texts) != 0 && len(texts) != len(indices) {
+			return nil, fmt.Errorf("texts 개수는 indices 개수와 같아야 합니다")
+		}
+		items := make([]core.CheckItem, len(indices))
+		for i, idx := range indices {
+			text := ""
+			if i < len(texts) {
+				text = texts[i]
+			}
+			items[i] = core.CheckItem{Index: idx, Text: text}
+		}
+		return h.TaskCheck(argString(args, "scope"), argString(args, "id"), items, argBool(args, "checked", true), by)
 	case "task_done":
 		by := argString(args, "by")
 		if by == "" {

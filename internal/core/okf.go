@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -378,93 +379,154 @@ func (h Home) appendLog(entry string) (string, error) {
 	return logPath, writeFile(h.path(logPath), strings.Join(out, "\n")+"\n")
 }
 
+var conceptStatuses = []string{"active", "draft", "deprecated"}
+
 type ConceptInput struct {
-	Type        string
-	Title       string
-	Description string
-	Body        string
-	Tags        []string
-	Resource    string
-	Status      string
-	StaleAfter  string
-	Sources     []SourceRef
-	By          string
-	Verify      bool
+	Type        Optional[string]      `json:"type"`
+	Title       Optional[string]      `json:"title"`
+	Description Optional[string]      `json:"description"`
+	Body        Optional[string]      `json:"body"`
+	Tags        Optional[[]string]    `json:"tags"`
+	Resource    Optional[string]      `json:"resource"`
+	Status      Optional[string]      `json:"status"`
+	StaleAfter  Optional[string]      `json:"stale_after"`
+	Sources     Optional[[]SourceRef] `json:"sources"`
+	By          string                `json:"by"`
+	Verify      bool                  `json:"verify"`
 }
 
-func (h Home) WriteConcept(space, relPath string, in ConceptInput) (*Doc, error) {
-	if err := h.ensureSpace(space); err != nil {
-		return nil, err
-	}
-	relPath = strings.TrimSpace(filepath.ToSlash(relPath))
-	if relPath == "" {
-		return nil, errf("문서 경로를 지정하세요")
-	}
-	if !isMarkdown(relPath) {
-		relPath += ".md"
-	}
-	target := relPath
-	if !strings.HasPrefix(target, knowledgeRoot+"/") {
-		target = knowledgeSpaceRoot(space) + "/" + strings.TrimPrefix(target, "/")
-	}
-	if _, layer, _, ok := locate(target); !ok || layer != LayerKnowledge || !documentPath(target) {
-		return nil, errf("지식 문서 경로를 확인하세요: %s", target)
-	}
-	if stale := strings.TrimSpace(in.StaleAfter); stale != "" {
-		if _, ok := parseTimestamp(stale); !ok {
-			return nil, errf("stale_after는 ISO 8601 날짜 또는 시각이어야 합니다: %s", stale)
+func (in ConceptInput) hasContent() bool {
+	return in.Type.Set || in.Title.Set || in.Description.Set || in.Body.Set ||
+		in.Tags.Set || in.Resource.Set || in.StaleAfter.Set || in.Sources.Set
+}
+
+func (in ConceptInput) hasChanges() bool {
+	return in.hasContent() || in.Status.Set || in.Verify
+}
+
+func cleanTags(items []string) []string {
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		if trimmed := strings.TrimSpace(item); trimmed != "" {
+			out = append(out, trimmed)
 		}
 	}
+	return out
+}
+
+func cleanSources(items []SourceRef) []SourceRef {
+	out := make([]SourceRef, 0, len(items))
+	for _, src := range items {
+		cleaned := SourceRef{
+			ID:           strings.TrimSpace(src.ID),
+			Title:        strings.TrimSpace(src.Title),
+			Resource:     strings.TrimSpace(src.Resource),
+			LastModified: strings.TrimSpace(src.LastModified),
+			Author:       strings.TrimSpace(src.Author),
+		}
+		if cleaned.ID != "" || cleaned.Title != "" || cleaned.Resource != "" {
+			out = append(out, cleaned)
+		}
+	}
+	return out
+}
+
+func (in *ConceptInput) validate() error {
+	if in.Type.Set {
+		in.Type.Value = strings.TrimSpace(in.Type.Value)
+		if in.Type.Value == "" {
+			return errf("문서 종류(type)는 비워둘 수 없습니다")
+		}
+	}
+	if in.Title.Set {
+		in.Title.Value = strings.TrimSpace(in.Title.Value)
+		if in.Title.Value == "" {
+			return errf("문서 제목(title)은 비워둘 수 없습니다")
+		}
+	}
+	if in.Status.Set {
+		in.Status.Value = strings.TrimSpace(in.Status.Value)
+		if in.Status.Value == "" || !contains(conceptStatuses, in.Status.Value) {
+			return errf("status는 %s 중 하나여야 합니다", strings.Join(conceptStatuses, ", "))
+		}
+	}
+	if in.StaleAfter.Set {
+		in.StaleAfter.Value = strings.TrimSpace(in.StaleAfter.Value)
+		if in.StaleAfter.Value != "" {
+			if _, ok := parseTimestamp(in.StaleAfter.Value); !ok {
+				return errf("stale_after는 ISO 8601 날짜 또는 시각이어야 합니다: %s", in.StaleAfter.Value)
+			}
+		}
+	}
+	by := strings.TrimSpace(in.By)
+	if by != "" && !validActor(by) {
+		return errf("작성자(by)는 human, agent:<이름>, process:<이름> 형식이어야 합니다")
+	}
+	return nil
+}
+
+func (h Home) writeConceptUnlocked(target, baseSource string, existed bool, in ConceptInput) (*Doc, error) {
 	by := strings.TrimSpace(in.By)
 	if by == "" {
 		by = "agent:ctm"
 	}
 	now := time.Now().UTC()
-	unlock, err := h.Lock()
-	if err != nil {
-		return nil, err
-	}
-	defer unlock()
-
-	existingRaw, readErr := os.ReadFile(h.path(target))
-	existed := readErr == nil
-	if readErr != nil && !os.IsNotExist(readErr) {
-		return nil, readErr
-	}
-	baseSource := "---\n---\n"
-	if existed {
-		baseSource = string(existingRaw)
-	}
 	updated, err := updateFrontmatter(baseSource, func(mapping *yaml.Node) error {
-		if conceptType := strings.TrimSpace(in.Type); conceptType != "" {
-			setMappingNode(mapping, "type", stringNode(conceptType))
+		if in.Type.Set {
+			setMappingNode(mapping, "type", stringNode(in.Type.Value))
 		} else if findMappingNode(mapping, "type") == nil {
 			setMappingNode(mapping, "type", stringNode("concept"))
 		}
-		if title := strings.TrimSpace(in.Title); title != "" {
-			setMappingNode(mapping, "title", stringNode(title))
+		if in.Title.Set {
+			setMappingNode(mapping, "title", stringNode(in.Title.Value))
 		}
-		if desc := strings.TrimSpace(in.Description); desc != "" {
-			setMappingNode(mapping, "description", stringNode(desc))
+		if in.Description.Set {
+			if desc := strings.TrimSpace(in.Description.Value); desc != "" {
+				setMappingNode(mapping, "description", stringNode(desc))
+			} else {
+				removeMappingKey(mapping, "description")
+			}
 		}
-		if len(in.Tags) > 0 {
-			setMappingNode(mapping, "tags", stringsNode(in.Tags))
+		if in.Tags.Set {
+			if tags := cleanTags(in.Tags.Value); len(tags) > 0 {
+				setMappingNode(mapping, "tags", stringsNode(tags))
+			} else {
+				removeMappingKey(mapping, "tags")
+			}
 		}
-		if res := strings.TrimSpace(in.Resource); res != "" {
-			setMappingNode(mapping, "resource", stringNode(res))
+		if in.Resource.Set {
+			if res := strings.TrimSpace(in.Resource.Value); res != "" {
+				setMappingNode(mapping, "resource", stringNode(res))
+			} else {
+				removeMappingKey(mapping, "resource")
+			}
 		}
-		if status := strings.TrimSpace(in.Status); status != "" {
-			setMappingNode(mapping, "status", stringNode(status))
+		if in.Status.Set {
+			setMappingNode(mapping, "status", stringNode(in.Status.Value))
+			if in.Status.Value != "deprecated" {
+				removeMappingKey(mapping, "superseded_by")
+			}
 		} else if findMappingNode(mapping, "status") == nil {
 			setMappingNode(mapping, "status", stringNode("active"))
 		}
-		if stale := strings.TrimSpace(in.StaleAfter); stale != "" {
-			setMappingNode(mapping, "stale_after", stringNode(stale))
+		if in.StaleAfter.Set {
+			if in.StaleAfter.Value != "" {
+				setMappingNode(mapping, "stale_after", stringNode(in.StaleAfter.Value))
+			} else {
+				removeMappingKey(mapping, "stale_after")
+			}
 		}
-		if len(in.Sources) > 0 {
-			setMappingNode(mapping, "sources", sourcesNode(in.Sources))
+		if in.Sources.Set {
+			removeMappingKey(mapping, "source")
+			if sources := cleanSources(in.Sources.Value); len(sources) > 0 {
+				setMappingNode(mapping, "sources", sourcesNode(sources))
+			} else {
+				removeMappingKey(mapping, "sources")
+			}
 		}
-		setMappingNode(mapping, "generated", actorTimeNode(ActorTime{By: by, At: now.Format(time.RFC3339)}))
+		if !existed || in.hasContent() {
+			setMappingNode(mapping, "generated", actorTimeNode(ActorTime{By: by, At: now.Format(time.RFC3339)}))
+		}
 		return nil
 	})
 	if err != nil {
@@ -476,10 +538,14 @@ func (h Home) WriteConcept(space, relPath string, in ConceptInput) (*Doc, error)
 			return nil, err
 		}
 	}
-	if strings.TrimSpace(in.Body) != "" {
+	if in.Body.Set {
 		head, _ := splitFrontmatter(updated)
-		body := strings.TrimSpace(strings.ReplaceAll(in.Body, "\r\n", "\n"))
-		updated = "---\n" + head + "---\n\n" + body + "\n"
+		body := strings.TrimSpace(strings.ReplaceAll(in.Body.Value, "\r\n", "\n"))
+		if body == "" {
+			updated = "---\n" + head + "---\n"
+		} else {
+			updated = "---\n" + head + "---\n\n" + body + "\n"
+		}
 	}
 	if err := writeFile(h.path(target), updated); err != nil {
 		return nil, err
@@ -501,6 +567,89 @@ func (h Home) WriteConcept(space, relPath string, in ConceptInput) (*Doc, error)
 		return nil, err
 	}
 	return h.parseDoc(target, updated), nil
+}
+
+func (h Home) WriteConcept(space, relPath string, in ConceptInput) (*Doc, error) {
+	if err := h.ensureSpace(space); err != nil {
+		return nil, err
+	}
+	relPath = strings.TrimSpace(filepath.ToSlash(relPath))
+	if relPath == "" {
+		return nil, errf("문서 경로를 지정하세요")
+	}
+	if !isMarkdown(relPath) {
+		relPath += ".md"
+	}
+	target := relPath
+	if !strings.HasPrefix(target, knowledgeRoot+"/") {
+		target = knowledgeSpaceRoot(space) + "/" + strings.TrimPrefix(target, "/")
+	}
+	if _, layer, _, ok := locate(target); !ok || layer != LayerKnowledge || !documentPath(target) {
+		return nil, errf("지식 문서 경로를 확인하세요: %s", target)
+	}
+	if err := in.validate(); err != nil {
+		return nil, err
+	}
+	unlock, err := h.Lock()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
+	existingRaw, readErr := os.ReadFile(h.path(target))
+	existed := readErr == nil
+	if readErr != nil && !os.IsNotExist(readErr) {
+		return nil, readErr
+	}
+	baseSource := "---\n---\n"
+	if existed {
+		if !in.hasChanges() {
+			return nil, errf("바꿀 항목을 하나 이상 지정하세요")
+		}
+		baseSource = string(existingRaw)
+	}
+	return h.writeConceptUnlocked(target, baseSource, existed, in)
+}
+
+func (h Home) UpdateConcept(relPath string, in ConceptInput) (*Doc, error) {
+	if !in.hasChanges() {
+		return nil, errf("바꿀 항목을 하나 이상 지정하세요")
+	}
+	if err := in.validate(); err != nil {
+		return nil, err
+	}
+	rel := strings.TrimSpace(filepath.ToSlash(relPath))
+	unlock, err := h.Lock()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
+	if rel == "" || isReservedOKF(rel) {
+		return nil, errf("편집할 수 있는 지식 문서가 아닙니다: %s", relPath)
+	}
+	if _, layer, _, ok := locate(rel); !ok || layer != LayerKnowledge || !documentPath(rel) {
+		return nil, errf("편집할 수 있는 지식 문서가 아닙니다: %s", relPath)
+	}
+	existingRaw, readErr := os.ReadFile(h.path(rel))
+	if os.IsNotExist(readErr) {
+		return nil, errf("%w: %s", ErrNotFound, rel)
+	}
+	if readErr != nil {
+		return nil, readErr
+	}
+	source := string(existingRaw)
+	if !utf8.ValidString(source) {
+		return nil, errf("UTF-8 문서가 아닙니다: %s", rel)
+	}
+	cur := h.parseDoc(rel, source)
+	if cur.MetaErr != "" {
+		return nil, errf("문서 속성이 손상되어 편집할 수 없습니다: %s", cur.MetaErr)
+	}
+	if cur.Type == "" {
+		return nil, errf("type 속성이 없는 지식 문서는 편집할 수 없습니다: %s", rel)
+	}
+	return h.writeConceptUnlocked(rel, source, true, in)
 }
 
 func validActor(by string) bool {

@@ -96,16 +96,22 @@ func (web *Web) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	value, err := web.api(r.Method, operation, r.URL.Query().Get, body)
 	if err != nil {
 		status, code := http.StatusBadRequest, "failed"
+		payload := object{"error": err.Error()}
 		switch {
 		case errors.Is(err, core.ErrNotFound):
 			status, code = http.StatusNotFound, "not_found"
 		case errors.Is(err, core.ErrConflict):
 			status, code = http.StatusConflict, "conflict"
+			var ce *core.ConflictError
+			if errors.As(err, &ce) && len(ce.Conflicts) > 0 {
+				payload["conflicts"] = ce.Conflicts
+			}
 		case errors.Is(err, core.ErrSkillConflict):
 			status, code = http.StatusConflict, "skill_conflict"
 		}
+		payload["code"] = code
 		log.Printf("ctm web %s: %v", operation, err)
-		reply(w, status, object{"error": err.Error(), "code": code})
+		reply(w, status, payload)
 		return
 	}
 	reply(w, http.StatusOK, value)
@@ -141,6 +147,10 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 			return nil, core.ErrNotFound
 		}
 		doc := detail.Doc
+		sources := doc.Sources
+		if sources == nil {
+			sources = []core.SourceRef{}
+		}
 		result := object{
 			"path":              doc.Path,
 			"layer":             doc.Layer,
@@ -148,6 +158,7 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 			"type":              doc.Type,
 			"title":             doc.Title,
 			"description":       doc.Description,
+			"resource":          doc.Resource,
 			"status":            doc.Status,
 			"trust":             doc.Trust,
 			"demoted":           doc.Demoted,
@@ -158,12 +169,15 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 			"tags":              doc.Tags,
 			"generated":         doc.Generated,
 			"verified":          doc.Verified,
-			"sources":           doc.Sources,
+			"sources":           sources,
 			"outgoing":          detail.Outgoing,
 			"backlinks":         detail.Backlinks,
 			"meta":              doc.Meta,
+			"body":              strings.TrimSpace(strings.ReplaceAll(doc.Body, "\r\n", "\n")),
 			"html":              renderHTML(doc.Body),
 			"source":            doc.Source,
+			"editable":          detail.Editable,
+			"edit_reason":       detail.EditReason,
 		}
 		if detail.Spec != nil {
 			result["spec"] = *detail.Spec
@@ -178,6 +192,9 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 			}
 			result["dep_tasks"] = detail.DepTasks
 		}
+		if detail.TaskSections != nil {
+			result["task_sections"] = detail.TaskSections
+		}
 		return result, nil
 	case operation == "doc" && post:
 		var request struct{ Path, Content, Base string }
@@ -185,6 +202,81 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 			return nil, err
 		}
 		return object{"path": request.Path}, h.Edit(request.Path, request.Content, request.Base)
+	case operation == "concept-update" && post:
+		var request struct {
+			Path string `json:"path"`
+			core.ConceptInput
+		}
+		if err := decode(&request); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(request.By) == "" {
+			request.By = "human"
+		}
+		doc, err := h.UpdateConcept(request.Path, request.ConceptInput)
+		if err != nil {
+			return nil, err
+		}
+		return object{"path": doc.Path, "status": doc.Status, "trust": doc.Trust, "demoted": doc.Demoted}, nil
+	case operation == "spec-update" && post:
+		var request struct {
+			Path string `json:"path"`
+			core.SpecInput
+		}
+		if err := decode(&request); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(request.By) == "" {
+			request.By = "human"
+		}
+		spec, err := h.SpecUpdate("", request.Path, request.SpecInput)
+		if err != nil {
+			return nil, err
+		}
+		return object{"path": spec.Path, "id": spec.ID, "status": spec.Status, "trust": spec.Trust, "demoted": spec.Demoted}, nil
+	case operation == "task-update" && post:
+		var request struct {
+			Path string `json:"path"`
+			core.TaskInput
+		}
+		if err := decode(&request); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(request.By) == "" {
+			request.By = "human"
+		}
+		task, err := h.TaskUpdate("", request.Path, request.TaskInput)
+		if err != nil {
+			return nil, err
+		}
+		return object{"path": task.Path, "id": task.ID, "status": task.Status, "check_done": task.CheckDone, "check_total": task.CheckTotal}, nil
+	case operation == "task-check" && post:
+		var request struct {
+			Path    string           `json:"path"`
+			Items   []core.CheckItem `json:"items"`
+			Checked *bool            `json:"checked"`
+			By      string           `json:"by"`
+		}
+		if err := decode(&request); err != nil {
+			return nil, err
+		}
+		checked := true
+		if request.Checked != nil {
+			checked = *request.Checked
+		}
+		by := strings.TrimSpace(request.By)
+		if by == "" {
+			by = "human"
+		}
+		task, err := h.TaskCheck("", request.Path, request.Items, checked, by)
+		if err != nil {
+			return nil, err
+		}
+		checks := task.Checks
+		if checks == nil {
+			checks = []core.CheckItem{}
+		}
+		return object{"path": task.Path, "id": task.ID, "check_done": task.CheckDone, "check_total": task.CheckTotal, "checks": checks}, nil
 	case operation == "doc-verify" && post:
 		var request struct {
 			Path       string `json:"path"`
