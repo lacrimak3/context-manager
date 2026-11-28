@@ -45,6 +45,12 @@ func TestOKFAgentFlow(t *testing.T) {
 	if out := ok(t, "search", "초기화"); !strings.Contains(out, "staging.md") || !strings.Contains(out, "runbook") {
 		t.Fatalf("search:\n%s", out)
 	}
+	if out := ok(t, "search", "--json", "#ops 초기화"); !strings.Contains(out, `"items"`) || !strings.Contains(out, `"total": 1`) || !strings.Contains(out, `"parsed"`) || !strings.Contains(out, `"ops"`) {
+		t.Fatalf("search json:\n%s", out)
+	}
+	if out := ok(t, "search", "--scope", "demo"); !strings.Contains(out, "staging.md") {
+		t.Fatalf("search filter-only:\n%s", out)
+	}
 	if code, _, stderr := ctmRun(t, "verify", "staging.md"); code != 2 || !strings.Contains(stderr, "--by") {
 		t.Fatalf("verify without --by: %d %s", code, stderr)
 	}

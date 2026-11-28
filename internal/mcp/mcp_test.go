@@ -58,7 +58,7 @@ func TestMCPServer(t *testing.T) {
 	if !strings.Contains(lines[1], `"search"`) || !strings.Contains(lines[1], `"spec_add"`) || !strings.Contains(lines[1], `"task_check"`) {
 		t.Fatalf("tools/list: %s", lines[1])
 	}
-	if !strings.Contains(lines[3], `knowledge/workspaces/demo/auth.md`) {
+	if !strings.Contains(lines[3], `knowledge/workspaces/demo/auth.md`) || !strings.Contains(lines[3], `\"total\": 1`) || !strings.Contains(lines[3], `\"parsed\"`) {
 		t.Fatalf("search: %s", lines[3])
 	}
 	if !strings.Contains(lines[5], `human-reviewed`) {

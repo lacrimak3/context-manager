@@ -1,6 +1,7 @@
 package core
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -209,31 +210,195 @@ func TestBM25SearchAndFilters(t *testing.T) {
 	check(t, err)
 
 	scope, _ := ParseScope("demo")
-	hits, err := h.Search(SearchOptions{Query: "초기화 STAGING", Scope: scope})
+	res, err := h.Search(SearchOptions{Query: "초기화 STAGING", Scope: scope})
 	check(t, err)
-	equal(t, len(hits), 1)
-	equal(t, hits[0].Path, "knowledge/workspaces/demo/staging.md")
-	equal(t, hits[0].Trust, TrustHumanReviewed)
+	equal(t, len(res.Items), 1)
+	equal(t, res.Total, 1)
+	equal(t, res.Items[0].Path, "knowledge/workspaces/demo/staging.md")
+	equal(t, res.Items[0].Trust, TrustHumanReviewed)
 
-	hits, err = h.Search(SearchOptions{Query: "초기화", Scope: scope, IncludeDeprecated: true})
+	res, err = h.Search(SearchOptions{Query: "초기화", Scope: scope, IncludeDeprecated: true})
 	check(t, err)
-	equal(t, len(hits), 2)
+	equal(t, len(res.Items), 2)
+	equal(t, res.Total, 2)
 
-	hits, err = h.Search(SearchOptions{Query: "배포", Scope: scope, Types: []string{"decision"}})
+	res, err = h.Search(SearchOptions{Query: "배포", Scope: scope, Types: []string{"decision"}})
 	check(t, err)
-	equal(t, len(hits), 1)
-	equal(t, hits[0].Path, "knowledge/shared/deploy.md")
+	equal(t, len(res.Items), 1)
+	equal(t, res.Items[0].Path, "knowledge/shared/deploy.md")
 
-	hits, err = h.Search(SearchOptions{Query: "배포", Scope: scope, Trust: TrustHumanReviewed})
+	res, err = h.Search(SearchOptions{Query: "배포", Scope: scope, Trust: TrustHumanReviewed})
 	check(t, err)
-	equal(t, len(hits), 0)
+	equal(t, len(res.Items), 0)
 
-	hits, err = h.Search(SearchOptions{Query: "초기화", Scope: scope, Tags: []string{"db"}})
+	res, err = h.Search(SearchOptions{Query: "초기화", Scope: scope, Tags: []string{"db"}})
 	check(t, err)
-	equal(t, len(hits), 1)
+	equal(t, len(res.Items), 1)
 
-	_, err = h.Search(SearchOptions{Query: "   ", Scope: scope})
+	res, err = h.Search(SearchOptions{Query: "   ", Scope: scope})
+	check(t, err)
+	equal(t, len(res.Items), 2)
+	equal(t, res.Parsed.Scope, "demo")
+
+	_, err = h.Search(SearchOptions{Query: "   ", Scope: Scope{All: true}})
 	fails(t, err, "검색어")
+}
+
+func TestSearchInlineParserAndContract(t *testing.T) {
+	h := testHome(t)
+	_, err := h.WriteConcept("demo", "staging.md", ConceptInput{
+		Type:        "runbook",
+		Title:       "Staging DB 초기화",
+		Description: "매일 03:00에 초기화된다",
+		Tags:        []string{"ops", "db"},
+		Body:        "03:00 및 https://example.com/a:b 참고. foo:bar 텍스트.",
+		By:          "human:reviewer",
+		Verify:      true,
+	})
+	check(t, err)
+	_, err = h.WriteConcept("demo", "old.md", ConceptInput{
+		Type:        "concept",
+		Title:       "구버전 초기화",
+		Description: "폐기된 문서",
+		Tags:        []string{"ops"},
+		Status:      "deprecated",
+		Body:        "옛날 초기화",
+	})
+	check(t, err)
+	_, err = h.WriteConcept("", "shared-rule.md", ConceptInput{
+		Type:        "policy",
+		Title:       "공용 배포 규칙",
+		Description: "공용 규칙",
+		Tags:        []string{"ops"},
+		Body:        "scope:demo 텍스트가 본문에 있음",
+	})
+	check(t, err)
+	_, err = h.WriteConcept("other", "other-note.md", ConceptInput{
+		Type:        "decision",
+		Title:       "다른 워크스페이스 결정",
+		Description: "other 전용",
+		Tags:        []string{"arch"},
+		Body:        "초기화 관련 다른 문서",
+	})
+	check(t, err)
+	specDesc := "스펙 검색 테스트"
+	_, err = h.SpecAdd("demo", "search-spec", "검색 스펙", SpecInput{
+		Description: &specDesc,
+	})
+	check(t, err)
+	t1, err := h.TaskAdd("demo", "선행 작업", TaskInput{})
+	check(t, err)
+	deps := []string{t1.ID}
+	t2, err := h.TaskAdd("demo", "차단된 작업", TaskInput{DependsOn: &deps})
+	check(t, err)
+
+	res, err := h.Search(SearchOptions{Query: "검색", Scope: Scope{All: true}})
+	check(t, err)
+	equal(t, len(res.Items), 0)
+
+	res, err = h.Search(SearchOptions{Query: "include:specs 검색", Scope: Scope{All: true}})
+	check(t, err)
+	equal(t, len(res.Items), 1)
+	equal(t, res.Items[0].Layer, LayerSpecs)
+	equal(t, res.Parsed.IncludeSpecs, true)
+	equal(t, res.Parsed.Text, "검색")
+
+	res, err = h.Search(SearchOptions{Query: "type:spec", Scope: Scope{All: true}})
+	check(t, err)
+	equal(t, len(res.Items), 1)
+	equal(t, res.Parsed.IncludeSpecs, true)
+	equal(t, res.Parsed.Types[0], "spec")
+
+	res, err = h.Search(SearchOptions{Query: "type:task status:blocked", Scope: Scope{All: true}})
+	check(t, err)
+	equal(t, len(res.Items), 1)
+	equal(t, res.Items[0].Path, t2.Path)
+	equal(t, res.Items[0].Status, "blocked")
+	equal(t, res.Parsed.IncludeTasks, true)
+	equal(t, res.Parsed.Status, "blocked")
+
+	res, err = h.Search(SearchOptions{Query: "include:tasks status:todo", Scope: Scope{All: true}})
+	check(t, err)
+	equal(t, len(res.Items), 1)
+	equal(t, res.Items[0].Path, t1.Path)
+
+	res, err = h.Search(SearchOptions{Query: `03:00 https://example.com/a:b foo:bar`, Scope: Scope{All: true}})
+	check(t, err)
+	equal(t, len(res.Items), 1)
+	equal(t, res.Parsed.Text, `03:00 https://example.com/a:b foo:bar`)
+
+	res, err = h.Search(SearchOptions{Query: `match:all "scope:demo"`, Scope: Scope{All: true}})
+	check(t, err)
+	equal(t, res.Parsed.Scope, "")
+	equal(t, res.Parsed.AllTerms, true)
+	equal(t, res.Parsed.Text, `"scope:demo"`)
+	equal(t, len(res.Items), 1)
+	equal(t, res.Items[0].Path, "knowledge/shared/shared-rule.md")
+
+	otherScope, _ := ParseScope("other")
+	res, err = h.Search(SearchOptions{
+		Query:        "scope:demo trust:human-reviewed status:active type:decision #db include:specs match:all 초기화",
+		Scope:        otherScope,
+		Types:        []string{"runbook"},
+		Trust:        TrustUnverified,
+		Tags:         []string{"ops"},
+		Status:       "draft",
+		IncludeTasks: true,
+	})
+	check(t, err)
+	equal(t, res.Parsed.Scope, "demo")
+	equal(t, res.Parsed.Trust, TrustHumanReviewed)
+	equal(t, res.Parsed.Status, "active")
+	equal(t, len(res.Parsed.Types), 2)
+	equal(t, len(res.Parsed.Tags), 2)
+	equal(t, res.Parsed.IncludeSpecs, true)
+	equal(t, res.Parsed.IncludeTasks, true)
+	equal(t, res.Parsed.AllTerms, true)
+	equal(t, res.Parsed.Text, "초기화")
+	equal(t, len(res.Items), 1)
+
+	res, err = h.Search(SearchOptions{Query: "include:deprecated #ops", Scope: Scope{All: true}})
+	check(t, err)
+	equal(t, res.Parsed.IncludeDeprecated, true)
+	equal(t, len(res.Items), 3)
+
+	res, err = h.Search(SearchOptions{Query: "tag:ops status:deprecated", Scope: Scope{All: true}})
+	check(t, err)
+	equal(t, len(res.Items), 1)
+	equal(t, res.Items[0].Path, "knowledge/workspaces/demo/old.md")
+
+	res, err = h.Search(SearchOptions{Query: "scope:demo include:specs,tasks", Scope: Scope{All: true}})
+	check(t, err)
+	equal(t, res.Parsed.IncludeSpecs, true)
+	equal(t, res.Parsed.IncludeTasks, true)
+	if len(res.Items) < 4 {
+		t.Fatalf("expected knowledge+spec+tasks hits, got %d", len(res.Items))
+	}
+	specIdx, taskIdx := -1, -1
+	for i, hit := range res.Items {
+		if hit.Layer == LayerSpecs && specIdx < 0 {
+			specIdx = i
+		}
+		if hit.Layer == LayerTasks && taskIdx < 0 {
+			taskIdx = i
+		}
+	}
+	if specIdx < 0 || taskIdx < 0 || specIdx > taskIdx {
+		t.Fatalf("expected specs before tasks on equal score: specIdx=%d taskIdx=%d", specIdx, taskIdx)
+	}
+
+	for i := 0; i < 25; i++ {
+		_, err = h.WriteConcept("bulk", fmt.Sprintf("doc-%02d.md", i), ConceptInput{
+			Type:  "concept",
+			Title: fmt.Sprintf("벌크문서 %02d", i),
+			Body:  "bulksentinel 내용",
+		})
+		check(t, err)
+	}
+	res, err = h.Search(SearchOptions{Query: "bulksentinel", Scope: Scope{All: true}})
+	check(t, err)
+	equal(t, len(res.Items), DefaultSearchLimit)
+	equal(t, res.Total, 25)
 }
 
 func TestValidateAndDrift(t *testing.T) {
@@ -667,9 +832,9 @@ func TestSpecTaskReviewFixes(t *testing.T) {
 		t.Fatalf("migrated checklist:\n%s", migDoc.Body)
 	}
 
-	hits, err := h.Search(SearchOptions{Query: "구버전", Scope: Scope{Spaces: []string{"demo"}}, IncludeTasks: true, Trust: TrustHumanReviewed})
+	res, err := h.Search(SearchOptions{Query: "구버전", Scope: Scope{Spaces: []string{"demo"}}, IncludeTasks: true, Trust: TrustHumanReviewed})
 	check(t, err)
-	equal(t, len(hits), 0)
+	equal(t, len(res.Items), 0)
 
 	_, err = h.SpecAdd("demo", "beta", "베타 스펙", SpecInput{})
 	check(t, err)

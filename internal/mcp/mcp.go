@@ -58,19 +58,20 @@ func mcpTools() []mcpTool {
 		},
 		{
 			Name:        "search",
-			Description: "Search knowledge documents by keywords with optional type, trust, tag, and status filters.",
+			Description: "Search knowledge documents by keywords and inline filters (scope:, type:, trust:, status:, tag:/#tag, include:specs, include:tasks, include:deprecated, match:all).",
 			InputSchema: schema(map[string]any{
-				"query":              prop("string", "Search query"),
+				"query":              prop("string", "Search query (supports inline filters; optional if filter parameters are provided)"),
 				"scope":              prop("string", "Workspace name, shared, or all (default: all)"),
 				"type":               prop("string", "Filter by document type"),
 				"trust":              prop("string", "Filter by verification state: human-reviewed, machine-confirmed, unverified, verified, demoted, stale"),
 				"tag":                prop("string", "Filter by tag"),
-				"status":             prop("string", "Filter by status (knowledge/spec: active, draft, deprecated; task: todo, doing, waiting, review, done)"),
+				"status":             prop("string", "Filter by status (knowledge/spec: active, draft, deprecated; task: todo, doing, waiting, review, blocked, done)"),
 				"include_deprecated": prop("boolean", "Include deprecated documents"),
 				"include_specs":      prop("boolean", "Include spec documents"),
 				"include_tasks":      prop("boolean", "Include task documents"),
-				"limit":              prop("integer", "Maximum results (default 10)"),
-			}, "query"),
+				"all_terms":          prop("boolean", "Require all query terms to match"),
+				"limit":              prop("integer", "Maximum results (default 20)"),
+			}),
 		},
 		{
 			Name:        "read",
@@ -525,7 +526,8 @@ func callMCPTool(h core.Home, name string, args map[string]any) (any, error) {
 			IncludeDeprecated: argBool(args, "include_deprecated", false),
 			IncludeSpecs:      argBool(args, "include_specs", false),
 			IncludeTasks:      argBool(args, "include_tasks", false),
-			Limit:             argInt(args, "limit", 10),
+			AllTerms:          argBool(args, "all_terms", false),
+			Limit:             argInt(args, "limit", core.DefaultSearchLimit),
 		})
 	case "read":
 		space, _ := core.ParseSpace(argString(args, "scope"))

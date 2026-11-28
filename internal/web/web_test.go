@@ -136,6 +136,16 @@ func TestWeb(t *testing.T) {
 	status, search := call("GET", "/api/search?q=고친", "", false)
 	equal(t, status, 200)
 	equal(t, len(search["items"].([]any)), 1)
+	equal(t, int(search["total"].(float64)), 1)
+	parsed := search["parsed"].(map[string]any)
+	equal(t, parsed["text"].(string), "고친")
+
+	status, _ = call("GET", "/api/search?q=", "", false)
+	equal(t, status, 400)
+
+	status, filterOnly := call("GET", "/api/search?scope=demo", "", false)
+	equal(t, status, 200)
+	equal(t, len(filterOnly["items"].([]any)), 1)
 
 	status, attention := call("GET", "/api/attention", "", false)
 	equal(t, status, 200)

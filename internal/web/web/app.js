@@ -6,6 +6,7 @@ const ICONS = {
   book: ["M4 3h6a3 3 0 0 1 3 3v15a4 4 0 0 0-4-2H4z", "M13 6a3 3 0 0 1 3-3h5v16h-4a4 4 0 0 0-4 2"],
   edit: ["m16 3 5 5-12 12-6 1 1-6z", "m14 5 5 5"],
   search: ["m21 21-4.35-4.35", "M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0"],
+  sliders: ["M4 6h16", "M4 12h16", "M4 18h16", "M8 4v4", "M16 10v4", "M11 16v4"],
   check: ["M9 11l3 3 8-8", "M20 12v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9"],
   layers: ["m12 3 9 5-9 5-9-5z", "m3 13 9 5 9-5", "m3 17.5 9 5 9-5"],
   package: ["m21 8-9-5-9 5v8l9 5 9-5z", "m3 8 9 5 9-5", "M12 13v8"],
@@ -79,7 +80,7 @@ function matchesTaskFilter(task, filter) {
   return st === filter;
 }
 
-let epoch = 0, doc = null, editing = false, change = null;
+let epoch = 0, doc = null, editing = false, change = null, cachedSpaces = null;
 let statusTimer, searchTimer, searchFocus, lastUrl = location.href;
 
 function el(tag, className = "", text = "") {
@@ -198,6 +199,7 @@ async function openOverview(_, current) {
   try {
     const overview = await api("overview");
     if (current !== epoch) return;
+    cachedSpaces = overview.spaces.map(s => s.id);
     showBadge(overview.attention);
     $("spaces").replaceChildren();
     for (const space of overview.spaces) {
@@ -1190,27 +1192,291 @@ function setTheme(value) {
   for (const node of document.querySelectorAll("[data-theme-choice]")) { const active = node.dataset.themeChoice === mode; node.classList.toggle("active", active); node.setAttribute("aria-pressed", String(active)); }
   closeThemeMenu();
 }
+let searchState = null, searchReqSeq = 0;
+function defaultSearchState(baseScope = "") {
+  return {
+    baseScope,
+    text: "",
+    scope: baseScope,
+    types: [],
+    trust: "",
+    tags: [],
+    status: "",
+    include_deprecated: false,
+    include_specs: false,
+    include_tasks: false,
+    all_terms: false,
+    lastQuery: ""
+  };
+}
+function activeFilterCount(st) {
+  if (!st) return 0;
+  let n = 0;
+  if (st.scope) n++;
+  if (st.types.length) n++;
+  if (st.trust) n++;
+  if (st.status) n++;
+  if (st.tags.length) n++;
+  if (st.include_specs) n++;
+  if (st.include_tasks) n++;
+  if (st.include_deprecated) n++;
+  if (st.all_terms) n++;
+  return n;
+}
+function buildSearchQuery(st) {
+  const parts = [];
+  if (st.scope) parts.push("scope:" + st.scope);
+  for (const t of st.types) parts.push("type:" + t);
+  if (st.trust) parts.push("trust:" + st.trust);
+  if (st.status) parts.push("status:" + st.status);
+  for (const tag of st.tags) parts.push("#" + tag);
+  const inc = [];
+  if (st.include_specs) inc.push("specs");
+  if (st.include_tasks) inc.push("tasks");
+  if (st.include_deprecated) inc.push("deprecated");
+  if (inc.length) parts.push("include:" + inc.join(","));
+  if (st.all_terms) parts.push("match:all");
+  if (st.text) parts.push(st.text);
+  return parts.join(" ");
+}
+function clearDynamicOptions(select) {
+  for (const opt of [...select.querySelectorAll('option[data-dynamic="1"]')]) opt.remove();
+}
+function ensureSelectOption(select, value, label = value) {
+  if (!value) return;
+  for (const opt of select.options) if (opt.value === value) return;
+  const opt = el("option", "", label);
+  opt.value = value;
+  opt.dataset.dynamic = "1";
+  select.append(opt);
+}
+async function ensureSpaces() {
+  if (cachedSpaces) return cachedSpaces;
+  try {
+    const overview = await api("overview");
+    cachedSpaces = overview.spaces.map(s => s.id);
+  } catch (_) {
+    cachedSpaces = [];
+  }
+  return cachedSpaces;
+}
+function populateScopeOptions(spaces = cachedSpaces || []) {
+  const list = $("sf-scope-list");
+  list.replaceChildren();
+  const add = value => { const opt = el("option"); opt.value = value; list.append(opt); };
+  add("shared");
+  for (const id of spaces) {
+    if (id && id !== "shared") add(id);
+  }
+}
+function renderSearchSummary() {
+  const st = searchState || defaultSearchState();
+  const scopeText = st.scope || "전체";
+  const layers = ["지식"];
+  if (st.include_specs) layers.push("스펙");
+  if (st.include_tasks) layers.push("작업");
+  const extras = [];
+  if (st.types.length) extras.push("종류 " + st.types.join(","));
+  if (st.trust) extras.push(st.trust);
+  if (st.status) extras.push(st.status);
+  else if (st.include_deprecated) extras.push("all");
+  if (st.tags.length) extras.push(st.tags.map(t => "#" + t).join(" "));
+  if (st.all_terms) extras.push("모든 단어");
+  $("search-target").textContent = [scopeText, layers.join(" · "), ...extras].join(" · ");
+  const count = activeFilterCount(st);
+  $("search-filter-toggle").classList.toggle("active", count > 0);
+  $("search-filter-dot").hidden = count === 0;
+  $("search-filter-toggle").setAttribute("aria-label", count > 0 ? "검색 필터 (" + count + "개 적용)" : "검색 필터");
+}
+function syncFilterUI() {
+  const st = searchState || defaultSearchState();
+  populateScopeOptions();
+  $("sf-scope").value = st.scope;
+  $("sf-type").value = st.types.join(", ");
+  clearDynamicOptions($("sf-trust"));
+  ensureSelectOption($("sf-trust"), st.trust);
+  $("sf-trust").value = st.trust;
+  const statusVal = st.status || (st.include_deprecated ? "all" : "");
+  clearDynamicOptions($("sf-status"));
+  ensureSelectOption($("sf-status"), statusVal);
+  $("sf-status").value = statusVal;
+  $("sf-tag").value = st.tags.join(", ");
+  $("sf-specs").checked = st.include_specs;
+  $("sf-tasks").checked = st.include_tasks;
+  $("sf-all-terms").checked = st.all_terms;
+  renderSearchSummary();
+}
+function syncSearchStateFromParsed(parsed, raw) {
+  if (!searchState) searchState = defaultSearchState();
+  searchState.text = parsed?.text || "";
+  searchState.scope = parsed?.scope || "";
+  searchState.types = parsed?.types ? [...parsed.types] : [];
+  searchState.trust = parsed?.trust || "";
+  searchState.tags = parsed?.tags ? [...parsed.tags] : [];
+  searchState.status = parsed?.status || "";
+  searchState.include_deprecated = !!parsed?.include_deprecated;
+  searchState.include_specs = !!parsed?.include_specs;
+  searchState.include_tasks = !!parsed?.include_tasks;
+  searchState.all_terms = !!parsed?.all_terms;
+  searchState.lastQuery = raw;
+  syncFilterUI();
+}
+function closeSearchFilter(restoreFocus = false) {
+  const pop = $("search-filter-popover");
+  if (pop.hidden) return;
+  if (restoreFocus && searchState) {
+    if (document.activeElement === $("sf-scope")) $("sf-scope").value = searchState.scope;
+    else if (document.activeElement === $("sf-type")) $("sf-type").value = searchState.types.join(", ");
+    else if (document.activeElement === $("sf-tag")) $("sf-tag").value = searchState.tags.join(", ");
+  }
+  pop.hidden = true;
+  $("search-filter-toggle").setAttribute("aria-expanded", "false");
+  if (restoreFocus && $("search-filter-toggle").isConnected) $("search-filter-toggle").focus();
+}
+async function toggleSearchFilter() {
+  const pop = $("search-filter-popover");
+  if (!pop.hidden) { closeSearchFilter(false); return; }
+  const raw = $("query").value.trim();
+  if (searchState && raw && raw !== searchState.lastQuery) {
+    clearTimeout(searchTimer);
+    await runSearch(true);
+  }
+  await ensureSpaces();
+  syncFilterUI();
+  pop.hidden = false;
+  $("search-filter-toggle").setAttribute("aria-expanded", "true");
+  $("sf-scope").focus();
+}
+function applyFilterFromUI() {
+  if (!searchState) searchState = defaultSearchState();
+  const rawScope = $("sf-scope").value.trim();
+  const scopeVal = rawScope === "all" ? "" : rawScope;
+  const typeVal = $("sf-type").value.trim();
+  const statusVal = $("sf-status").value;
+  const tagVal = $("sf-tag").value.trim();
+  searchState.scope = scopeVal;
+  searchState.types = typeVal ? typeVal.split(/[,\s]+/).map(v => v.trim()).filter(Boolean) : [];
+  searchState.trust = $("sf-trust").value;
+  if (statusVal === "all") {
+    searchState.status = "";
+    searchState.include_deprecated = true;
+  } else {
+    searchState.status = statusVal;
+    searchState.include_deprecated = false;
+  }
+  searchState.tags = tagVal ? tagVal.split(/[,\s]+/).map(v => v.replace(/^#+/, "").trim()).filter(Boolean) : [];
+  searchState.include_specs = $("sf-specs").checked;
+  searchState.include_tasks = $("sf-tasks").checked;
+  searchState.all_terms = $("sf-all-terms").checked;
+  const nextQuery = buildSearchQuery(searchState);
+  searchState.baseScope = "";
+  $("query").value = nextQuery;
+  renderSearchSummary();
+  clearTimeout(searchTimer);
+  if (!nextQuery && !searchState.baseScope) {
+    searchState.lastQuery = "";
+    $("search-error").textContent = "";
+    $("search-results").replaceChildren();
+    $("search-count").textContent = "";
+    return;
+  }
+  runSearch(true).catch(report);
+}
+function resetSearchFilters() {
+  const text = searchState?.text || "";
+  searchState = defaultSearchState("");
+  searchState.text = text;
+  $("query").value = text;
+  syncFilterUI();
+  clearTimeout(searchTimer);
+  if (text) {
+    runSearch(true).catch(report);
+  } else {
+    $("search-error").textContent = "";
+    $("search-results").replaceChildren();
+    $("search-count").textContent = "";
+  }
+}
 function closeSearch(restoreFocus = true) {
   if ($("search-panel").hidden) return;
-  clearTimeout(searchTimer); $("search-panel").hidden = true; document.body.classList.remove("search-open");
+  clearTimeout(searchTimer); closeSearchFilter(false);
+  $("search-panel").hidden = true; document.body.classList.remove("search-open");
   if (restoreFocus && searchFocus?.isConnected) searchFocus.focus();
 }
 function openSearch() {
-  searchFocus = document.activeElement; $("search-panel").hidden = false; document.body.classList.add("search-open");
-  $("query").value = ""; $("search-results").replaceChildren(); $("search-count").textContent = ""; $("query").focus();
+  searchFocus = document.activeElement;
+  const p = params();
+  const baseScope = p.view === "space" && p.id ? p.id : "";
+  searchState = defaultSearchState(baseScope);
+  closeSearchFilter(false);
+  $("search-panel").hidden = false; document.body.classList.add("search-open");
+  $("query").value = ""; $("search-error").textContent = ""; $("search-results").replaceChildren(); $("search-count").textContent = "";
+  syncFilterUI();
+  ensureSpaces().then(() => { if (!$("search-panel").hidden) populateScopeOptions(); });
+  $("query").focus();
 }
-async function runSearch() {
-  const query = $("query").value.trim();
-  if (!query) { $("search-results").replaceChildren(); $("search-count").textContent = ""; return; }
-  const result = await api("search", {q: query});
-  if ($("query").value.trim() !== query || $("search-panel").hidden) return;
-  $("search-results").replaceChildren(); $("search-count").textContent = result.items.length + "개";
-  for (const hit of result.items) {
-    const sub = hit.layer === "tasks" ? spaceLabel(hit.space) + " · 작업" : hit.layer === "specs" ? spaceLabel(hit.space) + " · 스펙" : [spaceLabel(hit.space || "shared"), hit.type].filter(Boolean).join(" · ");
-    $("search-results").append(row(hit.title, {sub, marks: hit.layer === "knowledge" || hit.layer === "specs" ? trustMarks(hit) : [], excerpt: hit.snippet === hit.title ? "" : hit.snippet,
-      onClick: () => go({view: "doc", path: hit.path})}));
+async function runSearch(explicit = false) {
+  if (!searchState) searchState = defaultSearchState();
+  const raw = $("query").value.trim();
+  if (!raw) {
+    if (!explicit || !searchState.baseScope) {
+      searchState = defaultSearchState(searchState.baseScope);
+      syncFilterUI();
+      $("search-error").textContent = "";
+      $("search-results").replaceChildren();
+      $("search-count").textContent = "";
+      return;
+    }
   }
-  if (!result.items.length) empty($("search-results"), "결과 없음");
+  const req = ++searchReqSeq;
+  const reqParams = {};
+  if (raw) reqParams.q = raw;
+  if (searchState.baseScope) reqParams.scope = searchState.baseScope;
+  $("search-error").textContent = "";
+  try {
+    const result = await api("search", reqParams);
+    if (req !== searchReqSeq || $("query").value.trim() !== raw || $("search-panel").hidden) return;
+    syncSearchStateFromParsed(result.parsed, raw);
+    const items = result.items || [];
+    const total = typeof result.total === "number" ? result.total : items.length;
+    $("search-count").textContent = total > items.length ? "총 " + total + "건 중 " + items.length + "건" : total + "건";
+    $("search-results").replaceChildren();
+    for (const hit of items) {
+      const sub = hit.layer === "tasks" ? spaceLabel(hit.space) + " · 작업" : hit.layer === "specs" ? spaceLabel(hit.space) + " · 스펙" : [spaceLabel(hit.space || "shared"), hit.type].filter(Boolean).join(" · ");
+      $("search-results").append(row(hit.title, {sub, marks: hit.layer === "knowledge" || hit.layer === "specs" ? trustMarks(hit) : [], excerpt: hit.snippet === hit.title ? "" : hit.snippet,
+        onClick: () => go({view: "doc", path: hit.path})}));
+    }
+    if (!items.length) {
+      const box = el("div", "empty-state");
+      box.append(el("p", "", "결과 없음"));
+      if (!searchState.include_specs || !searchState.include_tasks) {
+        const actions = el("div", "search-empty-actions");
+        const label = !searchState.include_specs && !searchState.include_tasks ? "스펙·작업 포함" : !searchState.include_specs ? "스펙 포함" : "작업 포함";
+        const expand = el("button", "secondary-button", label);
+        expand.type = "button";
+        expand.id = "search-expand-layers";
+        expand.addEventListener("click", () => {
+          searchState.include_specs = true;
+          searchState.include_tasks = true;
+          $("query").value = buildSearchQuery(searchState);
+          searchState.baseScope = "";
+          syncFilterUI();
+          runSearch(true).catch(report);
+        });
+        actions.append(expand);
+        box.append(actions);
+      }
+      $("search-results").replaceChildren(box);
+    }
+  } catch (error) {
+    if (req !== searchReqSeq || $("search-panel").hidden) return;
+    searchState = defaultSearchState(searchState.baseScope);
+    searchState.lastQuery = raw;
+    syncFilterUI();
+    $("search-error").textContent = error.message;
+    $("search-results").replaceChildren();
+    $("search-count").textContent = "";
+  }
 }
 
 button("attention-open", () => go({view: "attention"}));
@@ -1249,14 +1515,24 @@ $("add-form").addEventListener("submit", async event => {
   finally { busy($("add-submit"), false); }
 });
 button("search-open", openSearch); button("search-close", () => closeSearch()); button("search-backdrop", () => closeSearch());
-$("search-form").addEventListener("submit", event => { event.preventDefault(); clearTimeout(searchTimer); runSearch().catch(report); });
-$("query").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => runSearch().catch(report), 220); });
+button("search-filter-toggle", toggleSearchFilter);
+button("sf-reset", resetSearchFilters);
+button("sf-close", () => closeSearchFilter(true));
+for (const id of ["sf-scope", "sf-type", "sf-trust", "sf-status", "sf-tag", "sf-specs", "sf-tasks", "sf-all-terms"]) {
+  $(id).addEventListener("change", applyFilterFromUI);
+}
+for (const id of ["sf-scope", "sf-type", "sf-tag"]) {
+  $(id).addEventListener("keydown", event => { if (event.key === "Enter") { event.preventDefault(); applyFilterFromUI(); } });
+}
+$("search-form").addEventListener("submit", event => { event.preventDefault(); clearTimeout(searchTimer); runSearch(true).catch(report); });
+$("query").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => runSearch(false).catch(report), 220); });
 button("theme-toggle", () => { $("theme-menu").hidden = !$("theme-menu").hidden; $("theme-toggle").setAttribute("aria-expanded", String(!$("theme-menu").hidden)); });
 for (const node of document.querySelectorAll("[data-theme-choice]")) node.addEventListener("click", () => setTheme(node.dataset.themeChoice));
 $("home").addEventListener("click", event => { if (event.ctrlKey || event.metaKey) return; event.preventDefault(); go({}).catch(report); });
 document.addEventListener("pointerdown", event => {
   if (!event.target.closest(".actions-menu")) closeMenu();
   if (!$("theme-menu").hidden && !$("theme-menu").contains(event.target) && !$("theme-toggle").contains(event.target)) closeThemeMenu();
+  if (!$("search-filter-popover").hidden && !$("search-filter-popover").contains(event.target) && !$("search-filter-toggle").contains(event.target)) closeSearchFilter(false);
 });
 document.addEventListener("keydown", event => {
   const key = event.key, typing = ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName);
@@ -1264,7 +1540,8 @@ document.addEventListener("keydown", event => {
   if ($("confirm-dialog").open || $("add-dialog").open || $("field-dialog").open) return;
   if ((event.ctrlKey || event.metaKey) && key.toLowerCase() === "k") { event.preventDefault(); openSearch(); return; }
   if (key === "Escape") {
-    if (!$("search-panel").hidden) { closeSearch(); event.preventDefault(); }
+    if (!$("search-filter-popover").hidden) { closeSearchFilter(true); event.preventDefault(); }
+    else if (!$("search-panel").hidden) { closeSearch(); event.preventDefault(); }
     else if (openMenu) { closeMenu(true); event.preventDefault(); }
     else if (!$("theme-menu").hidden) { closeThemeMenu(); $("theme-toggle").focus(); }
     return;

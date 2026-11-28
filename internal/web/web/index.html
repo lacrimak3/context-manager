@@ -192,8 +192,79 @@
   <div id="search-panel" class="search-layer" role="dialog" aria-modal="true" aria-label="검색" hidden>
     <div id="search-backdrop" class="search-backdrop"></div>
     <div class="search-sheet">
-      <div class="search-top"><button id="search-close" class="icon-button" type="button" aria-label="검색 닫기"><span data-icon="arrow-left"></span></button><form id="search-form" role="search"><label class="sr-only" for="query">검색어</label><input id="query" type="search" placeholder="검색" autocomplete="off" spellcheck="false"></form></div>
-      <div class="search-options"><span id="search-count" aria-live="polite"></span></div>
+      <div class="search-top">
+        <button id="search-close" class="icon-button" type="button" aria-label="검색 닫기"><span data-icon="arrow-left"></span></button>
+        <form id="search-form" role="search"><label class="sr-only" for="query">검색어</label><input id="query" type="search" placeholder="검색" autocomplete="off" spellcheck="false"></form>
+        <button id="search-filter-toggle" class="icon-button badge-button" type="button" aria-label="검색 필터" title="검색 필터" aria-haspopup="true" aria-expanded="false" aria-controls="search-filter-popover"><span data-icon="sliders"></span><span id="search-filter-dot" class="filter-dot" hidden></span></button>
+      </div>
+      <div class="search-options">
+        <span id="search-target" class="search-target"></span>
+        <span id="search-count" aria-live="polite"></span>
+      </div>
+      <div id="search-filter-popover" class="search-filter-popover" role="region" aria-label="검색 필터" hidden>
+        <div class="search-filter-grid">
+          <div class="search-filter-field">
+            <label for="sf-scope">범위</label>
+            <input id="sf-scope" list="sf-scope-list" type="text" autocomplete="off" spellcheck="false">
+            <datalist id="sf-scope-list"></datalist>
+          </div>
+          <div class="search-filter-field">
+            <label for="sf-type">종류</label>
+            <input id="sf-type" list="sf-type-list" type="text" autocomplete="off" spellcheck="false">
+            <datalist id="sf-type-list">
+              <option value="concept"></option>
+              <option value="decision"></option>
+              <option value="runbook"></option>
+              <option value="policy"></option>
+              <option value="design"></option>
+              <option value="spec"></option>
+              <option value="task"></option>
+            </datalist>
+          </div>
+          <div class="search-filter-field">
+            <label for="sf-trust">확인</label>
+            <select id="sf-trust">
+              <option value="">전체</option>
+              <option value="human-reviewed">human-reviewed</option>
+              <option value="machine-confirmed">machine-confirmed</option>
+              <option value="unverified">unverified</option>
+              <option value="verified">verified</option>
+              <option value="demoted">demoted</option>
+              <option value="stale">stale</option>
+            </select>
+          </div>
+          <div class="search-filter-field">
+            <label for="sf-status">상태</label>
+            <select id="sf-status">
+              <option value="">기본</option>
+              <option value="all">all</option>
+              <option value="active">active</option>
+              <option value="draft">draft</option>
+              <option value="deprecated">deprecated</option>
+              <option value="todo">todo</option>
+              <option value="doing">doing</option>
+              <option value="waiting">waiting</option>
+              <option value="review">review</option>
+              <option value="blocked">blocked</option>
+              <option value="done">done</option>
+            </select>
+          </div>
+          <div class="search-filter-field search-filter-wide">
+            <label for="sf-tag">태그</label>
+            <input id="sf-tag" type="text" autocomplete="off" spellcheck="false">
+          </div>
+        </div>
+        <div class="search-filter-checks" role="group" aria-label="포함 대상">
+          <label class="filter-check"><input id="sf-specs" type="checkbox"><span>스펙 포함</span></label>
+          <label class="filter-check"><input id="sf-tasks" type="checkbox"><span>작업 포함</span></label>
+          <label class="filter-check"><input id="sf-all-terms" type="checkbox"><span>모든 단어 포함</span></label>
+        </div>
+        <div class="search-filter-actions">
+          <button id="sf-reset" class="quiet-button" type="button">초기화</button>
+          <button id="sf-close" class="quiet-button" type="button">닫기</button>
+        </div>
+      </div>
+      <p id="search-error" class="inline-error search-error" role="alert"></p>
       <div id="search-results" class="search-results" role="list" aria-label="검색 결과"></div>
     </div>
   </div>

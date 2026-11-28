@@ -120,30 +120,34 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 		})
 	}
 
-	search := withScope(&cobra.Command{Use: "search QUERY", Short: "지식 문서 검색", Args: cobra.ExactArgs(1),
-		Long:    "지식 문서에서 낱말로 찾습니다. 종류, 확인 상태, 태그, 상태로 걸러낼 수 있습니다.",
-		Example: "  ctm search --scope my-workspace \"staging 초기화\"\n  ctm search --trust human-reviewed --type decision \"인증\""}, queryUsage)
+	search := withScope(&cobra.Command{Use: "search [QUERY]", Short: "지식 문서 검색", Args: cobra.MaximumNArgs(1),
+		Long:    "지식 문서에서 낱말과 필터로 찾습니다. 인라인 문법(scope:, type:, trust:, status:, tag:/#tag, include:specs, include:tasks, include:deprecated, match:all)을 지원합니다.",
+		Example: "  ctm search --scope my-workspace \"staging 초기화\"\n  ctm search \"#ops type:runbook\"\n  ctm search --trust human-reviewed --type decision \"인증\""}, queryUsage)
 	searchJSON := withJSON(search)
 	searchTypes := search.Flags().StringSlice("type", nil, "문서 종류 필터 (예: concept, decision, runbook)")
 	searchTrust := search.Flags().String("trust", "", "확인 상태 필터: human-reviewed, machine-confirmed, unverified, verified, demoted, stale")
 	searchTags := search.Flags().StringSlice("tag", nil, "태그 필터")
-	searchStatus := search.Flags().String("status", "", "상태 필터 (지식·스펙: active, draft, deprecated / 작업: todo, doing, waiting, review, done)")
+	searchStatus := search.Flags().String("status", "", "상태 필터 (지식·스펙: active, draft, deprecated / 작업: todo, doing, waiting, review, blocked, done)")
 	searchDeprecated := search.Flags().Bool("include-deprecated", false, "폐기(deprecated) 문서 포함")
 	searchSpecs := search.Flags().Bool("include-specs", false, "스펙 문서도 함께 검색")
 	searchTasks := search.Flags().Bool("include-tasks", false, "작업 문서도 함께 검색")
-	searchLimit := search.Flags().Int("limit", 10, "최대 결과 수")
+	searchLimit := search.Flags().Int("limit", core.DefaultSearchLimit, "최대 결과 수")
 	searchAllTerms := search.Flags().Bool("all-terms", false, "모든 단어를 포함한 문서만")
 	search.RunE = func(cmd *cobra.Command, args []string) error {
 		scope, err := queryScope(cmd)
 		if err != nil {
 			return err
 		}
+		query := ""
+		if len(args) == 1 {
+			query = args[0]
+		}
 		h, err := a.open()
 		if err != nil {
 			return err
 		}
-		hits, err := h.Search(core.SearchOptions{
-			Query:             args[0],
+		res, err := h.Search(core.SearchOptions{
+			Query:             query,
 			Scope:             scope,
 			Types:             *searchTypes,
 			Trust:             *searchTrust,
@@ -158,8 +162,8 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 		if err != nil {
 			return run(err)
 		}
-		return a.print(*searchJSON, hits, func() {
-			for _, hit := range hits {
+		return a.print(*searchJSON, res, func() {
+			for _, hit := range res.Items {
 				meta := hit.Type
 				if badge := core.TrustBadge(hit.Trust, hit.Demoted, hit.Stale); badge != "" {
 					if meta != "" {
@@ -175,10 +179,17 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 				}
 				a.line("%s  [%s] %s", hit.Path, meta, hit.Title)
 				if hit.Snippet != "" && hit.Snippet != hit.Title {
-					a.line("  %d: %s", hit.Line, hit.Snippet)
+					if hit.Line > 0 {
+						a.line("  %d: %s", hit.Line, hit.Snippet)
+					} else {
+						a.line("  %s", hit.Snippet)
+					}
 				}
 			}
-			if len(hits) == 0 {
+			if res.Total > len(res.Items) {
+				a.line("총 %d건 중 %d건 표시", res.Total, len(res.Items))
+			}
+			if len(res.Items) == 0 {
 				a.line("찾은 문서 없음")
 			}
 		})

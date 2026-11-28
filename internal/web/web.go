@@ -272,21 +272,34 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 				return nil, err
 			}
 		}
-		var types []string
-		if t := get("type"); t != "" {
-			types = []string{t}
+		var types, tags []string
+		if raw := strings.TrimSpace(get("type")); raw != "" {
+			types = []string{raw}
 		}
-		hits, err := h.Search(core.SearchOptions{
+		if raw := strings.TrimSpace(get("tag")); raw != "" {
+			tags = []string{raw}
+		}
+		limit := 0
+		if raw := strings.TrimSpace(get("limit")); raw != "" {
+			n, err := strconv.Atoi(raw)
+			if err != nil {
+				return nil, errors.New("결과 수는 숫자로 지정하세요")
+			}
+			limit = n
+		}
+		return h.Search(core.SearchOptions{
 			Query:             get("q"),
 			Scope:             scope,
 			Types:             types,
 			Trust:             get("trust"),
+			Tags:              tags,
+			Status:            get("status"),
 			IncludeDeprecated: get("deprecated") == "1",
-			IncludeSpecs:      true,
-			IncludeTasks:      true,
-			Limit:             50,
+			IncludeSpecs:      get("specs") == "1",
+			IncludeTasks:      get("tasks") == "1",
+			AllTerms:          get("all_terms") == "1",
+			Limit:             limit,
 		})
-		return object{"items": hits}, err
 	case operation == "attention" && !post:
 		report, err := h.Attention(core.Scope{All: true})
 		if err != nil {
