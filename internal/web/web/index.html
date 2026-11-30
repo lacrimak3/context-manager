@@ -31,7 +31,10 @@
       <div class="view-shell">
         <div class="collection-head">
           <div class="collection-heading"><h1>지식</h1></div>
-          <div class="collection-actions"><button id="open-log" class="quiet-button" type="button">변경 로그</button></div>
+          <div class="collection-actions">
+            <button id="open-index" class="quiet-button" type="button">목차</button>
+            <button id="open-log" class="quiet-button" type="button">변경 로그</button>
+          </div>
         </div>
         <p id="overview-error" class="inline-error" role="alert"></p>
         <div id="spaces" class="entries" role="list" aria-label="워크스페이스"></div>
@@ -52,6 +55,7 @@
             </div>
           </div>
         </div>
+        <p id="space-path" class="path-line"></p>
         <div class="reader-subbar">
           <div id="space-tabs" class="tabs" role="tablist" aria-label="종류">
             <button id="tab-concepts" role="tab" aria-controls="space-list" type="button" data-tab="concepts">지식</button>

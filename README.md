@@ -38,7 +38,7 @@ go install ./cmd/ctm
 
 ```sh
 ctm setup                                                               # 작업 폴더 진입 문서 설정 안내
-ctm start --scope my-workspace                                          # 작업과 OKF 지식 목차
+ctm start --scope my-workspace                                          # 워크스페이스 진입 문서와 사용 안내
 ctm write --scope my-workspace staging.md --type runbook \
   --description "staging 초기화 시각" --source "docs/ops.md" \
   --body "staging DB는 매일 03:00에 초기화된다."

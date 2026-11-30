@@ -226,25 +226,35 @@ func TestReopenAndDoneRestrictionsAcrossInterfaces(t *testing.T) {
 
 func TestDraftKnowledgeVisibilityAcrossInterfaces(t *testing.T) {
 	f := seedDoneReopenHome(t)
-
-	if code, out, stderr := runCLI(t, f.home.Dir, "start", "--scope", "demo"); code != 0 || !strings.Contains(out, f.draftDoc) {
-		t.Fatalf("cli start should include draft doc: code=%d stderr=%s", code, stderr)
+	_, err := f.home.WriteConcept("demo", "start.md", core.ConceptInput{
+		Type:        core.Some("concept"),
+		Title:       core.Some("진입 초안"),
+		Description: core.Some("초안 진입 문서"),
+		Status:      core.Some("draft"),
+		Body:        core.Some("진입 초안 본문"),
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(runCLIJSON(t, f.home.Dir, "search", "--json", "초안")["items"].([]any)) != 1 {
+
+	if code, out, stderr := runCLI(t, f.home.Dir, "start", "--scope", "demo"); code != 0 || !strings.Contains(out, "진입 초안 본문") || strings.Contains(out, f.draftDoc) {
+		t.Fatalf("cli start should include draft start.md only: code=%d out=%s stderr=%s", code, out, stderr)
+	}
+	if len(runCLIJSON(t, f.home.Dir, "search", "--json", "초안")["items"].([]any)) != 2 {
 		t.Fatal("cli default search should include draft doc")
 	}
 
-	if ok, res, errText := runMCPTool(t, f.home, "start", map[string]any{"scope": "demo"}); !ok || len(res["concepts"].([]any)) != 1 {
-		t.Fatalf("mcp start should include draft doc: ok=%v res=%+v err=%s", ok, res, errText)
+	if ok, res, errText := runMCPTool(t, f.home, "start", map[string]any{"scope": "demo"}); !ok || res["entry"] == nil {
+		t.Fatalf("mcp start should include draft start.md: ok=%v res=%+v err=%s", ok, res, errText)
 	}
-	if ok, res, errText := runMCPTool(t, f.home, "search", map[string]any{"query": "초안"}); !ok || len(res["items"].([]any)) != 1 {
+	if ok, res, errText := runMCPTool(t, f.home, "search", map[string]any{"query": "초안"}); !ok || len(res["items"].([]any)) != 2 {
 		t.Fatalf("mcp default search should include draft doc: ok=%v res=%+v err=%s", ok, res, errText)
 	}
 
-	if st, res := runWebReq(t, f.home, http.MethodGet, "/api/start-preview?scope=demo", nil); st != http.StatusOK || !strings.Contains(res["content"].(string), f.draftDoc) {
-		t.Fatalf("web start-preview should include draft doc: st=%d res=%+v", st, res)
+	if st, res := runWebReq(t, f.home, http.MethodGet, "/api/start-preview?scope=demo", nil); st != http.StatusOK || !strings.Contains(res["content"].(string), "진입 초안 본문") || strings.Contains(res["content"].(string), f.draftDoc) {
+		t.Fatalf("web start-preview should include draft start.md only: st=%d res=%+v", st, res)
 	}
-	if st, res := runWebReq(t, f.home, http.MethodGet, "/api/search?q=%EC%B4%88%EC%95%88", nil); st != http.StatusOK || len(res["items"].([]any)) != 1 {
+	if st, res := runWebReq(t, f.home, http.MethodGet, "/api/search?q=%EC%B4%88%EC%95%88", nil); st != http.StatusOK || len(res["items"].([]any)) != 2 {
 		t.Fatalf("web default search should include draft doc: st=%d res=%+v", st, res)
 	}
 	if st, res := runWebReq(t, f.home, http.MethodGet, "/api/attention-count", nil); st != http.StatusOK || int(res["count"].(float64)) != 0 {

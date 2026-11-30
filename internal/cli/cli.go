@@ -98,9 +98,10 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 	const one = "워크스페이스 이름 (기본: CTM_SCOPE)"
 	const oneOrShared = "워크스페이스 이름 또는 shared (기본: CTM_SCOPE)"
 	const queryUsage = "워크스페이스 이름(공용 포함), shared, all 또는 쉼표로 연결한 범위 (기본: CTM_SCOPE, 없으면 all)"
+	const listUsage = "워크스페이스 이름, shared, all 또는 쉼표로 연결한 범위 (기본: CTM_SCOPE, 없으면 all)"
 
-	start := withScope(&cobra.Command{Use: "start", Short: "세션을 시작할 때 읽을 작업과 지식 목차", Args: cobra.NoArgs,
-		Long: "이어갈 작업, 지식 문서 목록, 재확인·만료 알림, 사용법을 보여줍니다. 본문은 필요한 것만 ctm read로 읽습니다."}, one)
+	start := withScope(&cobra.Command{Use: "start", Short: "세션을 시작할 때 읽을 진입 문서와 최소 사용 안내", Args: cobra.NoArgs,
+		Long: "워크스페이스 진입 문서(start.md)와 최소 사용 안내를 보여줍니다."}, one)
 	startJSON := withJSON(start)
 	start.RunE = func(cmd *cobra.Command, _ []string) error {
 		id, err := workspace(cmd)
@@ -257,43 +258,58 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 		})
 	}
 
-	ls := withScope(&cobra.Command{Use: "ls", Short: "지식 문서 목록", Args: cobra.NoArgs}, queryUsage)
+	ls := withScope(&cobra.Command{Use: "ls [DIR]", Short: "지식 폴더와 문서 목록", Args: cobra.MaximumNArgs(1),
+		Long: "지정 경로 직속의 하위 폴더와 문서를 보여줍니다. -R을 지정하면 하위 폴더의 매칭 문서를 평면 목록으로 보여줍니다."}, listUsage)
 	lsJSON := withJSON(ls)
 	lsTypes := ls.Flags().StringSlice("type", nil, "문서 종류 필터")
 	lsTrust := ls.Flags().String("trust", "", "확인 상태 필터")
-	lsStatus := ls.Flags().String("status", "", "상태 필터")
+	lsStatus := ls.Flags().String("status", "", "상태 필터 (open, active, draft, deprecated, all)")
 	lsTags := ls.Flags().StringSlice("tag", nil, "태그 필터")
-	ls.RunE = func(cmd *cobra.Command, _ []string) error {
-		scope, err := queryScope(cmd)
+	lsRecursive := ls.Flags().BoolP("recursive", "R", false, "하위 폴더의 매칭 문서를 평면 목록으로 출력")
+	ls.RunE = func(cmd *cobra.Command, args []string) error {
+		scope, err := listScope(cmd)
 		if err != nil {
 			return err
+		}
+		dir := ""
+		if len(args) == 1 {
+			dir = args[0]
 		}
 		h, err := a.open()
 		if err != nil {
 			return err
 		}
-		docs, err := h.ListKnowledge(core.ListOptions{
-			Scope:  scope,
-			Types:  *lsTypes,
-			Trust:  *lsTrust,
-			Status: *lsStatus,
-			Tags:   *lsTags,
+		res, err := h.ListKnowledge(core.ListOptions{
+			Scope:     scope,
+			Dir:       dir,
+			Types:     *lsTypes,
+			Trust:     *lsTrust,
+			Status:    *lsStatus,
+			Tags:      *lsTags,
+			Recursive: *lsRecursive,
 		})
 		if err != nil {
 			return run(err)
 		}
-		return a.print(*lsJSON, docs, func() {
-			for _, doc := range docs {
+		return a.print(*lsJSON, res, func() {
+			for _, folder := range res.Folders {
+				a.line("%s/  [폴더 · 문서 %d]", folder.Path, folder.Docs)
+			}
+			for _, doc := range res.Docs {
+				if doc.Layer == "okf" {
+					a.line("%s  %s", doc.Path, doc.Title)
+					continue
+				}
 				meta := []string{doc.Type}
-				if strings.EqualFold(doc.Status, "deprecated") {
-					meta = append(meta, "deprecated")
+				if strings.EqualFold(doc.Status, "deprecated") || strings.EqualFold(doc.Status, "draft") {
+					meta = append(meta, doc.Status)
 				}
 				if badge := core.TrustBadge(doc.Trust, doc.Demoted, doc.Stale); badge != "" {
 					meta = append(meta, badge)
 				}
 				a.line("%s  [%s] %s", doc.Path, strings.Join(meta, " · "), doc.Title)
 			}
-			if len(docs) == 0 {
+			if len(res.Folders) == 0 && len(res.Docs) == 0 {
 				a.line("문서 없음")
 			}
 		})
@@ -703,6 +719,36 @@ func queryScope(cmd *cobra.Command) (core.Scope, error) {
 		return core.Scope{All: true}, nil
 	}
 	return core.ParseScope(text)
+}
+
+func listScope(cmd *cobra.Command) (core.Scope, error) {
+	text := strings.TrimSpace(scopeText(cmd))
+	if text == "" || text == "all" {
+		return core.Scope{All: true}, nil
+	}
+	scope := core.Scope{}
+	for _, part := range strings.Split(text, ",") {
+		part = strings.TrimSpace(part)
+		if part == "all" {
+			scope.All = true
+			continue
+		}
+		sp, err := core.ParseSpace(part)
+		if err != nil {
+			return core.Scope{}, err
+		}
+		dup := false
+		for _, existing := range scope.Spaces {
+			if existing == sp {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			scope.Spaces = append(scope.Spaces, sp)
+		}
+	}
+	return scope, nil
 }
 
 func (a *app) specLine(spec core.Spec) {

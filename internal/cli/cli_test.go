@@ -37,7 +37,7 @@ func ok(t *testing.T, args ...string) string {
 
 func TestOKFAgentFlow(t *testing.T) {
 	setup(t)
-	if out := ok(t, "start"); !strings.Contains(out, "워크스페이스: demo") || !strings.Contains(out, "지식 없음") || !strings.Contains(out, "사용법") {
+	if out := ok(t, "start"); !strings.Contains(out, "워크스페이스: demo") || !strings.Contains(out, "ctm -h") || !strings.Contains(out, "knowledge/workspaces/demo/index.md") {
 		t.Fatalf("start:\n%s", out)
 	}
 	if out := ok(t, "write", "staging.md", "--type", "runbook", "--title", "Staging DB", "--description", "staging DB 초기화 시각", "--source", "사용자 발언", "--tag", "ops", "--body", "staging DB는 매일 03:00에 초기화된다."); !strings.Contains(out, "knowledge/workspaces/demo/staging.md") || !strings.Contains(out, "unverified") {
@@ -81,7 +81,7 @@ func TestOKFAgentFlow(t *testing.T) {
 	if out := ok(t, "task", "next"); !strings.Contains(out, "진행 중인 작업을 이어갑니다") || !strings.Contains(out, "절반 완료") {
 		t.Fatalf("task next:\n%s", out)
 	}
-	if out := ok(t, "start"); !strings.Contains(out, "스펙") || !strings.Contains(out, "sort-fix") || !strings.Contains(out, "[doing·normal · 0/1 · spec:sort-fix(R1)] 정렬 수정") || !strings.Contains(out, "staging.md [runbook · human-reviewed]") {
+	if out := ok(t, "start"); !strings.Contains(out, "워크스페이스: demo") || strings.Contains(out, "sort-fix") || strings.Contains(out, "staging.md") {
 		t.Fatalf("start:\n%s", out)
 	}
 	if code, _, stderr := ctmRun(t, "task", "done", id); code != 1 || !strings.Contains(stderr, "미완료 항목") {
@@ -217,7 +217,7 @@ func TestAuthoringGuidesAndSpecStdin(t *testing.T) {
 		t.Fatalf("task guide must not expose internal paths:\n%s", taskGuide)
 	}
 	startOut := ok(t, "start")
-	if !strings.Contains(startOut, "ctm spec guide") || !strings.Contains(startOut, "ctm task guide") || strings.Contains(startOut, "--base") {
+	if !strings.Contains(startOut, "ctm -h") || strings.Contains(startOut, "ctm spec guide") || strings.Contains(startOut, "ctm task guide") || strings.Contains(startOut, "--base") {
 		t.Fatalf("start guide pointers:\n%s", startOut)
 	}
 	for _, tc := range []struct {
@@ -270,6 +270,55 @@ func TestAuthoringGuidesAndSpecStdin(t *testing.T) {
 	}
 	if code, _, stderr := ctmRun(t, "write", "bad-combo.md", "--body", "본문", "--file", "-"); code != 2 || !strings.Contains(stderr, "--body") {
 		t.Fatalf("write --body --file - should be usage error: code=%d stderr=%s", code, stderr)
+	}
+}
+
+func TestStartEntryAndLs(t *testing.T) {
+	setup(t)
+	ok(t, "write", "start.md", "--type", "concept", "--title", "진입 문서", "--body", "매 세션 시작 핵심 규칙")
+	ok(t, "write", "arch/auth.md", "--type", "decision", "--title", "인증 설계", "--body", "세션 쿠키")
+	ok(t, "write", "--scope", "shared", "rules.md", "--type", "policy", "--title", "공용 규칙", "--body", "공용 본문")
+
+	startOut := ok(t, "start")
+	if !strings.Contains(startOut, "워크스페이스: demo") || !strings.Contains(startOut, "매 세션 시작 핵심 규칙") || !strings.Contains(startOut, "ctm -h") || strings.Contains(startOut, "auth.md") {
+		t.Fatalf("start output:\n%s", startOut)
+	}
+	startJSON := ok(t, "start", "--json")
+	if !strings.Contains(startJSON, `"shared_index_path"`) || !strings.Contains(startJSON, `"entry"`) {
+		t.Fatalf("start json:\n%s", startJSON)
+	}
+
+	lsDemo := ok(t, "ls", "--scope", "demo")
+	if !strings.Contains(lsDemo, "knowledge/workspaces/demo/arch/") || !strings.Contains(lsDemo, "knowledge/workspaces/demo/index.md") || !strings.Contains(lsDemo, "knowledge/workspaces/demo/start.md") || strings.Contains(lsDemo, "auth.md") {
+		t.Fatalf("ls demo:\n%s", lsDemo)
+	}
+	lsArch := ok(t, "ls", "--scope", "demo", "arch")
+	if !strings.Contains(lsArch, "knowledge/workspaces/demo/arch/auth.md") || !strings.Contains(lsArch, "knowledge/workspaces/demo/arch/index.md") {
+		t.Fatalf("ls demo arch:\n%s", lsArch)
+	}
+	lsRec := ok(t, "ls", "--scope", "demo", "-R")
+	if !strings.Contains(lsRec, "auth.md") || !strings.Contains(lsRec, "start.md") || strings.Contains(lsRec, "[폴더") {
+		t.Fatalf("ls demo -R:\n%s", lsRec)
+	}
+	lsRoot := ok(t, "ls", "--scope", "all")
+	if !strings.Contains(lsRoot, "knowledge/shared/") || !strings.Contains(lsRoot, "knowledge/workspaces/") || !strings.Contains(lsRoot, "knowledge/index.md") || !strings.Contains(lsRoot, "knowledge/log.md") {
+		t.Fatalf("ls root:\n%s", lsRoot)
+	}
+	lsJSON := ok(t, "ls", "--scope", "demo", "--json")
+	if !strings.Contains(lsJSON, `"folders"`) || !strings.Contains(lsJSON, `"docs"`) {
+		t.Fatalf("ls json:\n%s", lsJSON)
+	}
+	if code, _, _ := ctmRun(t, "ls", "--scope", "demo", ".."); code != 1 {
+		t.Fatalf("ls traversal should fail: code=%d", code)
+	}
+	if code, _, _ := ctmRun(t, "ls", "--scope", "demo", "missing"); code != 1 {
+		t.Fatalf("ls missing dir should fail: code=%d", code)
+	}
+	if out := ok(t, "ls", "--scope", "demo,demo"); !strings.Contains(out, "knowledge/workspaces/demo/arch/") || strings.Contains(out, "shared") {
+		t.Fatalf("ls duplicate scope should stay single workspace:\n%s", out)
+	}
+	if code, _, _ := ctmRun(t, "ls", "--scope", "demo", "--status", "typo"); code != 1 {
+		t.Fatalf("ls invalid status should fail: code=%d", code)
 	}
 }
 

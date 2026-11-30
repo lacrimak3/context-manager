@@ -19,13 +19,28 @@ func TestDraftKnowledgeAttentionAndVisibility(t *testing.T) {
 
 	summary, err := h.Start("demo")
 	check(t, err)
-	equal(t, len(summary.Concepts), 1)
-	equal(t, summary.Concepts[0].Path, draftDoc.Path)
+	if summary.Entry != nil {
+		t.Fatalf("expected nil entry when start.md does not exist, got %+v", summary.Entry)
+	}
+
+	draftStart, err := h.WriteConcept("demo", "start.md", ConceptInput{
+		Type:        Some("concept"),
+		Title:       Some("진입 초안"),
+		Description: Some("초안 진입 문서"),
+		Status:      Some("draft"),
+		Body:        Some("세션 진입 초안 본문"),
+	})
+	check(t, err)
+	summary, err = h.Start("demo")
+	check(t, err)
+	if summary.Entry == nil || summary.Entry.Path != draftStart.Path || !strings.Contains(summary.Entry.Body, "세션 진입 초안 본문") {
+		t.Fatalf("expected draft start.md in Start summary, got %+v", summary.Entry)
+	}
 
 	searchRes, err := h.Search(SearchOptions{Query: "초안", Scope: Scope{All: true}})
 	check(t, err)
-	equal(t, len(searchRes.Items), 1)
-	equal(t, searchRes.Items[0].Path, draftDoc.Path)
+	equal(t, len(searchRes.Items), 2)
+	_ = draftDoc
 
 	attn, err := h.Attention(Scope{All: true})
 	check(t, err)

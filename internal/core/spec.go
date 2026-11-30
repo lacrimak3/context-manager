@@ -41,7 +41,6 @@ type SpecItem struct {
 type Spec struct {
 	ID            string              `json:"id"`
 	Path          string              `json:"path"`
-	Absolute      string              `json:"absolute_path"`
 	Title         string              `json:"title"`
 	Description   string              `json:"description,omitempty"`
 	Status        string              `json:"status"`
@@ -299,7 +298,6 @@ func specOf(doc *Doc) Spec {
 	spec := Spec{
 		ID:            slug,
 		Path:          doc.Path,
-		Absolute:      doc.Absolute,
 		Title:         doc.Title,
 		Description:   doc.Description,
 		Status:        doc.Status,

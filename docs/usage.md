@@ -24,6 +24,9 @@
 
 ```sh
 ctm start --scope my-workspace
+ctm ls --scope my-workspace
+ctm ls --scope my-workspace arch
+ctm ls --scope my-workspace -R
 ctm write --scope my-workspace arch/auth.md --type decision --title "세션 인증" \
   --description "JWT 대신 세션 쿠키를 쓰는 이유" --source "adr/001.md" --body "..."
 ctm search --scope my-workspace "세션 쿠키" --trust human-reviewed
@@ -38,8 +41,11 @@ ctm history
 ctm revert <ID>
 ```
 
+- **진입 문서와 목록 탐색**:
+  - `ctm start --scope <워크스페이스>`는 워크스페이스 진입 문서(`knowledge/workspaces/<워크스페이스>/start.md`, `deprecated`가 아닐 때)와 최소 사용 안내만 출력합니다. `start.md`도 일반 OKF 지식 문서이므로 `write`, `verify`, `deprecate`, `search`, 확인 목록 규칙이 동일하게 적용됩니다.
+  - `ctm ls [DIR]`는 지정 경로 직속의 하위 폴더(매칭 문서 수 포함)와 직속 문서(`index.md`·`start.md` 포함)를 보여줍니다. `-R`(`--recursive`)을 지정하면 하위 폴더의 매칭 문서를 평면 목록으로 출력합니다.
 - **상태와 신뢰 등급**:
-  - 지식 상태는 `draft`, `active`, `deprecated`입니다. `draft` 문서는 `ctm start`와 기본 검색에는 포함되지만 확인(attention) 목록·배지에서는 제외됩니다. 상태만 바꿀 때는 작성 시각(`generated.at`)과 확인 상태가 유지됩니다.
+  - 지식 상태는 `draft`, `active`, `deprecated`입니다. `draft` 문서는 기본 검색(및 `start.md`인 경우 `ctm start`)에는 포함되지만 확인(attention) 목록·배지에서는 제외됩니다. 상태만 바꿀 때는 작성 시각(`generated.at`)과 확인 상태가 유지됩니다.
   - 신뢰 등급:
     - `unverified`: 검증 기록 없음
     - `machine-confirmed`: `process:*` 또는 `agent:*` 검증이 최신 `generated.at` 이후에 있음

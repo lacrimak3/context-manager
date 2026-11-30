@@ -16,7 +16,6 @@ import (
 
 const (
 	descriptionMaxRunes = 200
-	indexLimit          = 60
 )
 
 var mdLinkPattern = regexp.MustCompile(`(!?)\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)`)
@@ -1068,57 +1067,18 @@ func (h Home) Neighbors(target, space string) (*NeighborsResult, error) {
 	return &NeighborsResult{Path: doc.Path, Outgoing: outgoing, Backlinks: backlinks}, nil
 }
 
-type ConceptLine struct {
-	Path        string `json:"path"`
-	Type        string `json:"type"`
-	Title       string `json:"title"`
-	Description string `json:"description"`
-	Trust       string `json:"trust"`
-	Status      string `json:"status,omitempty"`
-	Demoted     bool   `json:"demoted,omitempty"`
-	Stale       bool   `json:"stale,omitempty"`
+type EntryDoc struct {
+	Path  string `json:"path"`
+	Title string `json:"title"`
+	Body  string `json:"body"`
 }
 
 type Summary struct {
-	Workspace  string        `json:"workspace"`
-	Home       string        `json:"home"`
-	IndexPath  string        `json:"index_path"`
-	Specs      []Spec        `json:"specs"`
-	Tasks      []Task        `json:"tasks"`
-	Concepts   []ConceptLine `json:"concepts"`
-	More       int           `json:"concepts_more"`
-	Shared     []ConceptLine `json:"shared"`
-	SharedMore int           `json:"shared_more"`
-	Unverified int           `json:"unverified"`
-	Demoted    int           `json:"demoted"`
-	Stale      int           `json:"stale"`
-}
-
-func conceptLines(docs []*Doc) ([]ConceptLine, int) {
-	lines := []ConceptLine{}
-	for _, doc := range docs {
-		if strings.EqualFold(doc.Status, "deprecated") {
-			continue
-		}
-		desc := doc.Description
-		if desc == "" {
-			desc = doc.Title
-		}
-		lines = append(lines, ConceptLine{
-			Path:        doc.Path,
-			Type:        doc.Type,
-			Title:       doc.Title,
-			Description: shorten(desc, descriptionMaxRunes),
-			Trust:       doc.Trust,
-			Status:      doc.Status,
-			Demoted:     doc.Demoted,
-			Stale:       doc.Stale,
-		})
-	}
-	if len(lines) > indexLimit {
-		return lines[:indexLimit], len(lines) - indexLimit
-	}
-	return lines, 0
+	Workspace       string    `json:"workspace"`
+	Home            string    `json:"home"`
+	IndexPath       string    `json:"index_path"`
+	SharedIndexPath string    `json:"shared_index_path"`
+	Entry           *EntryDoc `json:"entry,omitempty"`
 }
 
 func (h Home) Start(space string) (*Summary, error) {
@@ -1128,40 +1088,36 @@ func (h Home) Start(space string) (*Summary, error) {
 	if err := h.ensureSpace(space); err != nil {
 		return nil, err
 	}
-	view, err := h.Load(Scope{Spaces: []string{space, ""}})
+	summary := &Summary{
+		Workspace:       space,
+		Home:            h.Dir,
+		IndexPath:       knowledgeSpaceRoot(space) + "/index.md",
+		SharedIndexPath: knowledgeRoot + "/shared/index.md",
+	}
+	entryRel := knowledgeSpaceRoot(space) + "/start.md"
+	raw, err := os.ReadFile(h.path(entryRel))
 	if err != nil {
+		if os.IsNotExist(err) {
+			return summary, nil
+		}
 		return nil, err
 	}
-	wsDocs := view.layer(space, LayerKnowledge)
-	sharedDocs := view.layer("", LayerKnowledge)
-	summary := &Summary{
-		Workspace: space,
-		Home:      h.Dir,
-		IndexPath: knowledgeSpaceRoot(space) + "/index.md",
-		Specs:     specsIn(view, space, false),
-		Tasks:     tasksIn(view, space, "", false),
+	source := string(raw)
+	if !utf8.ValidString(source) {
+		return nil, errf("UTF-8 문서가 아닙니다: %s", entryRel)
 	}
-	summary.Concepts, summary.More = conceptLines(wsDocs)
-	summary.Shared, summary.SharedMore = conceptLines(sharedDocs)
-	for _, spec := range summary.Specs {
-		if spec.Demoted {
-			summary.Demoted++
-		}
-		if spec.Stale {
-			summary.Stale++
-		}
+	doc := h.parseDoc(entryRel, source)
+	if doc.MetaErr != "" {
+		return nil, errf("진입 문서 속성이 손상되었습니다 (%s): %s", entryRel, doc.MetaErr)
 	}
-	for _, doc := range append(append([]*Doc{}, wsDocs...), sharedDocs...) {
-		if strings.EqualFold(doc.Status, "deprecated") {
-			continue
-		}
-		if doc.Demoted {
-			summary.Demoted++
-		} else if doc.Trust == TrustUnverified {
-			summary.Unverified++
-		}
-		if doc.Stale {
-			summary.Stale++
+	if doc.Type == "" {
+		return nil, errf("진입 문서에 type 속성이 없습니다: %s", entryRel)
+	}
+	if !strings.EqualFold(doc.Status, "deprecated") {
+		summary.Entry = &EntryDoc{
+			Path:  doc.Path,
+			Title: doc.Title,
+			Body:  strings.TrimSpace(strings.ReplaceAll(doc.Body, "\r\n", "\n")),
 		}
 	}
 	return summary, nil
@@ -1234,45 +1190,10 @@ func FormatTaskLine(task Task) string {
 func FormatStart(s *Summary, guide string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "워크스페이스: %s\n", s.Workspace)
-	if len(s.Specs) > 0 {
-		b.WriteString("\n스펙\n")
-		for _, spec := range s.Specs {
-			b.WriteString(FormatSpecLine(spec) + "\n")
+	if s.Entry != nil {
+		if body := strings.TrimSpace(s.Entry.Body); body != "" {
+			b.WriteString("\n" + body + "\n")
 		}
-	}
-	b.WriteString("\n작업\n")
-	for _, task := range s.Tasks {
-		b.WriteString(FormatTaskLine(task) + "\n")
-	}
-	if len(s.Tasks) == 0 {
-		b.WriteString("- 없음\n")
-	}
-	index := func(title string, items []ConceptLine, more int) {
-		if len(items) == 0 {
-			return
-		}
-		fmt.Fprintf(&b, "\n%s\n", title)
-		for _, item := range items {
-			fmt.Fprintf(&b, "- %s [%s · %s] — %s\n", item.Path, item.Type, TrustBadge(item.Trust, item.Demoted, item.Stale), item.Description)
-		}
-		if more > 0 {
-			fmt.Fprintf(&b, "- 외 %d개는 ctm search 또는 %s로 찾습니다\n", more, s.IndexPath)
-		}
-	}
-	index("지식. 필요한 것만 ctm read로 읽습니다.", s.Concepts, s.More)
-	index("공용 지식", s.Shared, s.SharedMore)
-	if len(s.Concepts) == 0 && len(s.Shared) == 0 {
-		b.WriteString("\n지식 없음\n")
-	}
-	alerts := []string{}
-	if s.Demoted > 0 {
-		alerts = append(alerts, fmt.Sprintf("재확인 필요 %d", s.Demoted))
-	}
-	if s.Stale > 0 {
-		alerts = append(alerts, fmt.Sprintf("만료됨 %d", s.Stale))
-	}
-	if len(alerts) > 0 {
-		fmt.Fprintf(&b, "\n점검 필요: %s (ctm validate --drift --scope %s)\n", strings.Join(alerts, " · "), s.Workspace)
 	}
 	if trimmed := strings.TrimSpace(guide); trimmed != "" {
 		b.WriteString("\n" + trimmed + "\n")

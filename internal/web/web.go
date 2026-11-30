@@ -154,7 +154,36 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 		if err != nil {
 			return nil, err
 		}
-		return h.SpaceView(space)
+		rawDir := strings.TrimSpace(get("dir"))
+		status := strings.TrimSpace(get("status"))
+		sv, err := h.SpaceView(space)
+		if err != nil {
+			return nil, err
+		}
+		knowledge, err := h.ListKnowledge(core.ListOptions{
+			Scope:  core.Scope{Spaces: []string{space}},
+			Dir:    rawDir,
+			Status: status,
+		})
+		if err != nil {
+			if rawDir == "" && errors.Is(err, core.ErrNotFound) {
+				knowledge = &core.KnowledgeList{
+					Folders: []core.KnowledgeFolder{},
+					Docs:    []*core.Doc{},
+				}
+			} else {
+				return nil, err
+			}
+		}
+		return object{
+			"id":      sv.ID,
+			"dir":     strings.TrimRight(rawDir, "/"),
+			"path":    knowledge.Path,
+			"folders": knowledge.Folders,
+			"docs":    knowledge.Docs,
+			"specs":   sv.Specs,
+			"tasks":   sv.Tasks,
+		}, nil
 	case operation == "doc" && !post:
 		detail, err := h.ReadDetail(get("path"), "")
 		if err != nil {

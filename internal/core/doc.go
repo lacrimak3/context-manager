@@ -34,7 +34,6 @@ type SourceRef struct {
 
 type Doc struct {
 	Path         string         `json:"path"`
-	Absolute     string         `json:"absolute_path"`
 	Space        string         `json:"space"`
 	Layer        string         `json:"layer"`
 	Type         string         `json:"type,omitempty"`
@@ -343,14 +342,13 @@ func (h Home) parseDoc(rel, source string) *Doc {
 	header, body := splitFrontmatter(source)
 	meta, err := parseMeta(header)
 	doc := &Doc{
-		Path:     rel,
-		Absolute: h.path(rel),
-		Space:    space,
-		Layer:    layer,
-		Meta:     meta,
-		Lines:    lineCount(source),
-		Source:   source,
-		Body:     body,
+		Path:   rel,
+		Space:  space,
+		Layer:  layer,
+		Meta:   meta,
+		Lines:  lineCount(source),
+		Source: source,
+		Body:   body,
 	}
 	if err != nil {
 		doc.MetaErr = err.Error()
@@ -685,27 +683,10 @@ func (h Home) Overview() (*Overview, error) {
 	}, nil
 }
 
-type SpaceDoc struct {
-	Path        string   `json:"path"`
-	Type        string   `json:"type,omitempty"`
-	Title       string   `json:"title"`
-	Description string   `json:"description,omitempty"`
-	Trust       string   `json:"trust,omitempty"`
-	Status      string   `json:"status,omitempty"`
-	Demoted     bool     `json:"demoted,omitempty"`
-	Stale       bool     `json:"stale,omitempty"`
-	StaleAfter  string   `json:"stale_after,omitempty"`
-	Verified    string   `json:"verified,omitempty"`
-	VerifiedBy  string   `json:"verified_by,omitempty"`
-	Tags        []string `json:"tags,omitempty"`
-	Lines       int      `json:"lines"`
-}
-
 type SpaceView struct {
-	ID       string     `json:"id"`
-	Concepts []SpaceDoc `json:"concepts"`
-	Specs    []Spec     `json:"specs"`
-	Tasks    []Task     `json:"tasks"`
+	ID    string `json:"id"`
+	Specs []Spec `json:"specs"`
+	Tasks []Task `json:"tasks"`
 }
 
 func (h Home) SpaceView(space string) (*SpaceView, error) {
@@ -718,29 +699,10 @@ func (h Home) SpaceView(space string) (*SpaceView, error) {
 	if err != nil {
 		return nil, err
 	}
-	concepts := []SpaceDoc{}
-	for _, doc := range view.layer(space, LayerKnowledge) {
-		concepts = append(concepts, SpaceDoc{
-			Path:        doc.Path,
-			Type:        doc.Type,
-			Title:       doc.Title,
-			Description: doc.Description,
-			Trust:       doc.Trust,
-			Status:      doc.Status,
-			Demoted:     doc.Demoted,
-			Stale:       doc.Stale,
-			StaleAfter:  doc.StaleAfter,
-			Verified:    doc.LatestVerified(),
-			VerifiedBy:  doc.LatestVerifiedBy(),
-			Tags:        doc.Tags,
-			Lines:       doc.Lines,
-		})
-	}
 	return &SpaceView{
-		ID:       spaceName(space),
-		Concepts: concepts,
-		Specs:    specsIn(view, space, true),
-		Tasks:    tasksIn(view, space, "", true),
+		ID:    spaceName(space),
+		Specs: specsIn(view, space, true),
+		Tasks: tasksIn(view, space, "", true),
 	}, nil
 }
 

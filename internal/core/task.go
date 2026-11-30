@@ -87,7 +87,6 @@ type CheckItem struct {
 type Task struct {
 	ID          string      `json:"id"`
 	Path        string      `json:"path"`
-	Absolute    string      `json:"absolute_path"`
 	Title       string      `json:"title"`
 	Description string      `json:"description,omitempty"`
 	Status      string      `json:"status"`
@@ -517,7 +516,6 @@ func taskOf(doc *Doc) Task {
 	task := Task{
 		ID:          id,
 		Path:        doc.Path,
-		Absolute:    doc.Absolute,
 		Title:       doc.Title,
 		Description: doc.Description,
 		Status:      status,

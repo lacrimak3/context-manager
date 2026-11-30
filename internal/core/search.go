@@ -2,9 +2,13 @@ package core
 
 import (
 	"math"
+	"os"
+	"path"
+	"path/filepath"
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
 )
@@ -637,27 +641,175 @@ func (h Home) Search(opts SearchOptions) (SearchResult, error) {
 }
 
 type ListOptions struct {
-	Scope  Scope
-	Types  []string
-	Trust  string
-	Status string
-	Tags   []string
+	Scope     Scope
+	Dir       string
+	Types     []string
+	Trust     string
+	Status    string
+	Tags      []string
+	Recursive bool
 }
 
-func (h Home) ListKnowledge(opts ListOptions) ([]*Doc, error) {
-	view, err := h.Load(opts.Scope)
+type KnowledgeFolder struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+	Docs int    `json:"docs"`
+}
+
+type KnowledgeList struct {
+	Path    string            `json:"path"`
+	Folders []KnowledgeFolder `json:"folders"`
+	Docs    []*Doc            `json:"docs"`
+}
+
+func cleanListDir(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	if strings.Contains(raw, "\\") || strings.HasPrefix(raw, "/") || filepath.IsAbs(raw) {
+		return "", errf("%w: %s", ErrInvalidPath, raw)
+	}
+	trimmed := strings.TrimRight(raw, "/")
+	if trimmed == "" {
+		return "", errf("%w: %s", ErrInvalidPath, raw)
+	}
+	if !cleanRelative(trimmed) {
+		return "", errf("%w: %s", ErrInvalidPath, raw)
+	}
+	return trimmed, nil
+}
+
+func validateListStatus(raw string) (string, error) {
+	st := strings.ToLower(strings.TrimSpace(raw))
+	switch st {
+	case "", "all", "open", "active", "draft", "deprecated":
+		return st, nil
+	default:
+		return "", errf("status는 open, active, draft, deprecated, all 중 하나여야 합니다: %s", raw)
+	}
+}
+
+func matchesKnowledgeStatus(doc *Doc, filter string) bool {
+	f := strings.ToLower(strings.TrimSpace(filter))
+	if f == "" || f == "all" {
+		return true
+	}
+	st := strings.ToLower(strings.TrimSpace(doc.Status))
+	if st == "" {
+		st = "active"
+	}
+	if f == "open" {
+		return st == "active" || st == "draft"
+	}
+	return st == f
+}
+
+func hasListFilter(opts ListOptions) bool {
+	st := strings.ToLower(strings.TrimSpace(opts.Status))
+	return (st != "" && st != "all") || len(opts.Types) > 0 || strings.TrimSpace(opts.Trust) != "" || len(opts.Tags) > 0
+}
+
+func includesReservedOKF(opts ListOptions) bool {
+	if len(opts.Types) > 0 || strings.TrimSpace(opts.Trust) != "" || len(opts.Tags) > 0 {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(opts.Status)) {
+	case "", "all", "open", "active":
+		return true
+	default:
+		return false
+	}
+}
+
+func (h Home) ListKnowledge(opts ListOptions) (*KnowledgeList, error) {
+	dir, err := cleanListDir(opts.Dir)
 	if err != nil {
 		return nil, err
 	}
-	docs := []*Doc{}
+	statusFilter, err := validateListStatus(opts.Status)
+	if err != nil {
+		return nil, err
+	}
+	opts.Status = statusFilter
+	scope := opts.Scope
+	if !scope.All && len(scope.Spaces) == 0 {
+		scope = Scope{All: true}
+	}
+	multiScope := !scope.All && len(scope.Spaces) > 1
+	base := knowledgeRoot
+	if !scope.All && len(scope.Spaces) == 1 {
+		sp := scope.Spaces[0]
+		if sp != "" {
+			if err := ValidateWorkspace(sp); err != nil {
+				return nil, err
+			}
+		}
+		base = knowledgeSpaceRoot(sp)
+	}
+	targetDir := base
+	if !multiScope && dir != "" {
+		targetDir = base + "/" + dir
+		if !cleanRelative(targetDir) || !strings.HasPrefix(targetDir, knowledgeRoot+"/") {
+			return nil, errf("%w: %s", ErrInvalidPath, opts.Dir)
+		}
+	}
+	if multiScope {
+		if dir != "" {
+			foundDir := false
+			for _, sp := range scope.Spaces {
+				candidate := knowledgeSpaceRoot(sp) + "/" + dir
+				info, statErr := os.Stat(h.path(candidate))
+				if statErr == nil {
+					if !info.IsDir() {
+						return nil, errf("%w: %s", ErrInvalidPath, candidate)
+					}
+					foundDir = true
+					break
+				}
+				if !os.IsNotExist(statErr) {
+					return nil, statErr
+				}
+			}
+			if !foundDir {
+				return nil, errf("%w: %s", ErrNotFound, dir)
+			}
+		}
+	} else {
+		info, statErr := os.Stat(h.path(targetDir))
+		if os.IsNotExist(statErr) {
+			return nil, errf("%w: %s", ErrNotFound, targetDir)
+		}
+		if statErr != nil {
+			return nil, statErr
+		}
+		if !info.IsDir() {
+			return nil, errf("%w: %s", ErrInvalidPath, targetDir)
+		}
+	}
+	view, err := h.Load(scope)
+	if err != nil {
+		return nil, err
+	}
+	matched := []*Doc{}
 	for _, doc := range view.Docs {
 		if doc.Layer != LayerKnowledge {
+			continue
+		}
+		if multiScope {
+			if dir != "" {
+				prefix := knowledgeSpaceRoot(doc.Space) + "/" + dir + "/"
+				if !strings.HasPrefix(doc.Path, prefix) {
+					continue
+				}
+			}
+		} else if !strings.HasPrefix(doc.Path, targetDir+"/") {
 			continue
 		}
 		if !matchesTypeFilter(doc.Type, opts.Types) {
 			continue
 		}
-		if opts.Status != "" && !strings.EqualFold(doc.Status, opts.Status) {
+		if !matchesKnowledgeStatus(doc, opts.Status) {
 			continue
 		}
 		if !matchesTrustFilter(doc, opts.Trust) {
@@ -666,7 +818,71 @@ func (h Home) ListKnowledge(opts ListOptions) ([]*Doc, error) {
 		if !hasAnyTag(doc.Tags, opts.Tags) {
 			continue
 		}
+		matched = append(matched, doc)
+	}
+	if opts.Recursive || multiScope {
+		listPath := targetDir
+		if multiScope {
+			listPath = knowledgeRoot
+		}
+		return &KnowledgeList{
+			Path:    listPath,
+			Folders: []KnowledgeFolder{},
+			Docs:    matched,
+		}, nil
+	}
+	entries, err := os.ReadDir(h.path(targetDir))
+	if err != nil {
+		return nil, err
+	}
+	folders := []KnowledgeFolder{}
+	docs := []*Doc{}
+	for _, doc := range matched {
+		if path.Dir(doc.Path) == targetDir {
+			docs = append(docs, doc)
+		}
+	}
+	filtered := hasListFilter(opts)
+	includeReserved := includesReservedOKF(opts)
+	for _, entry := range entries {
+		name := entry.Name()
+		if strings.HasPrefix(name, ".") {
+			continue
+		}
+		rel := targetDir + "/" + name
+		if entry.IsDir() {
+			prefix := rel + "/"
+			count := 0
+			for _, doc := range matched {
+				if strings.HasPrefix(doc.Path, prefix) {
+					count++
+				}
+			}
+			if count > 0 || (!filtered && targetDir == knowledgeRoot) {
+				folders = append(folders, KnowledgeFolder{Name: name, Path: rel, Docs: count})
+			}
+			continue
+		}
+		if !includeReserved || !entry.Type().IsRegular() || !isReservedOKF(rel) {
+			continue
+		}
+		raw, err := os.ReadFile(h.path(rel))
+		if err != nil {
+			return nil, err
+		}
+		source := string(raw)
+		if !utf8.ValidString(source) {
+			return nil, errf("UTF-8 문서가 아닙니다: %s", rel)
+		}
+		doc := h.parseDoc(rel, source)
+		doc.Layer = "okf"
 		docs = append(docs, doc)
 	}
-	return docs, nil
+	sort.Slice(folders, func(i, j int) bool { return folders[i].Name < folders[j].Name })
+	sort.Slice(docs, func(i, j int) bool { return docs[i].Path < docs[j].Path })
+	return &KnowledgeList{
+		Path:    targetDir,
+		Folders: folders,
+		Docs:    docs,
+	}, nil
 }

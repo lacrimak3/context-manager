@@ -24,11 +24,11 @@ NODE_PATH="$HOME/.local/lib/node_modules" CTM_BIN=./ctm node scripts/check-web.c
 - `internal/cli`: thin Cobra CLI adapter and text/JSON rendering (`cli.go`, `commands.go`).
 - `internal/core`: all domain logic, validation, search, and Git-backed storage:
   - `home.go`: home discovery, directory layout (`knowledge/`, `specs/`, `tasks/`, `skills/`), locking, scopes, path rules, and structured errors (`ErrNotFound`, `ErrInvalidPath`, `ErrConflict`/`ConflictError`, `ErrDoneBlocked`/`DoneBlockedError`).
-  - `doc.go`: YAML 1.2 frontmatter parsing, permissive OKF v0.3 model, computed trust tiers and demotion, and high-level view loaders (`Overview`, `SpaceView`, `ReadDetail`, `ListDocs`).
-  - `okf.go`: relative Markdown link extraction, `index.md` sync, `log.md` updates, structured concept write/update (`WriteConcept`, `UpdateConcept` with optional `Verify` and `Base`), verify/unverify/deprecate/restore/delete, neighbors, and session start summary.
+  - `doc.go`: YAML 1.2 frontmatter parsing, permissive OKF v0.3 model, computed trust tiers and demotion, and high-level view loaders (`Overview`, `SpaceView`, `ReadDetail`).
+  - `okf.go`: relative Markdown link extraction, `index.md` sync, `log.md` updates, structured concept write/update (`WriteConcept`, `UpdateConcept` with optional `Verify` and `Base`), verify/unverify/deprecate/restore/delete, neighbors, and session start summary (`EntryDoc` from `start.md` + index paths).
   - `optional.go`: `Opt[T]` tri-state optional field type distinguishing omitted vs. explicitly cleared fields in structured updates.
   - `merge.go`: `base` commit 3-way merge across attributes, task sections, and body blocks with `ConflictError` reporting.
-  - `search.go`: zero-dependency in-memory Okapi BM25 search, unified inline query parser (`scope:`, `type:`, `trust:`, `status:`, `tag:`/`#tag`, `include:specs`, `include:tasks`, `include:deprecated`, `match:all` with quote escaping), Korean stem matching, default limit (`DefaultSearchLimit = 20`), total match count, and parsed filter state.
+  - `search.go`: zero-dependency in-memory Okapi BM25 search, unified inline query parser (`scope:`, `type:`, `trust:`, `status:`, `tag:`/`#tag`, `include:specs`, `include:tasks`, `include:deprecated`, `match:all` with quote escaping), Korean stem matching, default limit (`DefaultSearchLimit = 20`), total match count, parsed filter state, and folder-based `ListKnowledge` (`KnowledgeList`, `KnowledgeFolder`, `-R` recursive mode).
   - `validate.go`: OKF v0.3 conformance and drift validation (`okf_version`, subdir `index.md`, `log.md`, timestamps, broken links, `stale_after`, demotion, source drift, index drift, spec item IDs, task dependency graph and spec coverage refs, plus `--drift` quality warnings: `empty_spec_section`, `uncovered_requirement`, `empty_task_section`).
   - `history.go`: Git commit history, diff, revert, and OKF attention report (knowledge `draft` is included in `start`/search but excluded from attention).
   - `migrate.go`: legacy CTM home migration into OKF v0.3 layout (knowledge and tasks).
@@ -50,7 +50,7 @@ All `POST /api/*` requests require the `X-CTM: 1` header (8 MiB body limit) and 
 
 - `/api/overview`: workspace list, counts, and attention summary.
 - `/api/attention-count`: total attention item count for the topbar badge.
-- `/api/space?id=<shared|workspace>`: knowledge, spec, and task items for a space.
+- `/api/space?id=<shared|workspace>&dir=<rel>&status=<filter>`: current folder's direct subfolders and knowledge documents (`ListKnowledge`), plus spec and task items for a space.
 - `/api/doc?path=<rel>`: document metadata, `body`, rendered `html`, read-only `source`, `base` commit, `editable`/`edit_reason`, links, and spec/task details (`task_sections`).
 - `/api/search`: unified search (`q`, `scope`, `type`, `trust`, `tag`, `status`, `deprecated=1`, `specs=1`, `tasks=1`, `all_terms=1`, `limit`); returns results, `total`, and `parsed` filter state.
 - `/api/attention`: attention items, pending skill updates, recent 20 commits, and validation issues.

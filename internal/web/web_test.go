@@ -505,8 +505,8 @@ func TestWebDoneReopenAndDraftAPIs(t *testing.T) {
 	equal(t, search["items"].([]any)[0].(map[string]any)["path"].(string), draftDoc.Path)
 	status, preview := call("GET", "/api/start-preview?scope=demo", "", false)
 	equal(t, status, 200)
-	if !strings.Contains(preview["content"].(string), draftDoc.Path) {
-		t.Fatalf("start preview should include draft knowledge doc:\n%s", preview["content"])
+	if strings.Contains(preview["content"].(string), draftDoc.Path) || !strings.Contains(preview["content"].(string), "ctm -h") {
+		t.Fatalf("start preview should not dump regular docs:\n%s", preview["content"])
 	}
 
 	status, specBlocked := call("POST", "/api/spec-done", fmt.Sprintf(`{"path":%q}`, spec.Path), true)
@@ -548,4 +548,68 @@ func TestWebDoneReopenAndDraftAPIs(t *testing.T) {
 	equal(t, specDoc.Status, "active")
 	equal(t, specDoc.Trust, core.TrustHumanReviewed)
 	equal(t, specDoc.Demoted, false)
+}
+
+func TestWebSpaceFolderAndStartPreview(t *testing.T) {
+	h := testHome(t)
+	_, err := h.WriteConcept("demo", "start.md", core.ConceptInput{
+		Type: core.Some("concept"), Title: core.Some("진입 문서"), Body: core.Some("웹 진입 본문"),
+	})
+	check(t, err)
+	_, err = h.WriteConcept("demo", "arch/auth.md", core.ConceptInput{
+		Type: core.Some("decision"), Title: core.Some("인증 설계"), Body: core.Some("세션 쿠키"),
+	})
+	check(t, err)
+	server := httptest.NewServer(&Web{Home: h})
+	defer server.Close()
+	call := apiCaller(t, server)
+
+	status, rootSpace := call("GET", "/api/space?id=demo&status=open", "", false)
+	equal(t, status, 200)
+	folders := rootSpace["folders"].([]any)
+	equal(t, len(folders), 1)
+	equal(t, folders[0].(map[string]any)["name"].(string), "arch")
+	equal(t, int(folders[0].(map[string]any)["docs"].(float64)), 1)
+	docs := rootSpace["docs"].([]any)
+	equal(t, len(docs), 2)
+	equal(t, docs[0].(map[string]any)["path"].(string), "knowledge/workspaces/demo/index.md")
+	equal(t, docs[0].(map[string]any)["layer"].(string), "okf")
+
+	status, subSpace := call("GET", "/api/space?id=demo&dir=arch&status=open", "", false)
+	equal(t, status, 200)
+	equal(t, subSpace["path"].(string), "knowledge/workspaces/demo/arch")
+	equal(t, len(subSpace["docs"].([]any)), 2)
+
+	status, notFound := call("GET", "/api/space?id=demo&dir=nonexistent", "", false)
+	equal(t, status, 404)
+	equal(t, notFound["code"].(string), "not_found")
+
+	status, badDir := call("GET", "/api/space?id=demo&dir=../specs", "", false)
+	equal(t, status, 400)
+	equal(t, badDir["code"].(string), "failed")
+
+	status, slashDir := call("GET", "/api/space?id=demo&dir=/", "", false)
+	equal(t, status, 400)
+	equal(t, slashDir["code"].(string), "failed")
+
+	status, trailingDir := call("GET", "/api/space?id=demo&dir=arch/&status=open", "", false)
+	equal(t, status, 200)
+	equal(t, trailingDir["dir"].(string), "arch")
+	equal(t, len(trailingDir["docs"].([]any)), 2)
+
+	_, err = h.TaskAdd("taskonly", "작업만 있는 워크스페이스", core.TaskInput{DoneWhen: core.Some([]string{"확인"})})
+	check(t, err)
+	check(t, os.RemoveAll(filepath.Join(h.Dir, "knowledge", "workspaces", "taskonly")))
+	status, taskOnlySpace := call("GET", "/api/space?id=taskonly&status=open", "", false)
+	equal(t, status, 200)
+	equal(t, len(taskOnlySpace["folders"].([]any)), 0)
+	equal(t, len(taskOnlySpace["docs"].([]any)), 0)
+	equal(t, len(taskOnlySpace["tasks"].([]any)), 1)
+
+	status, preview := call("GET", "/api/start-preview?scope=demo", "", false)
+	equal(t, status, 200)
+	content := preview["content"].(string)
+	if !strings.Contains(content, "웹 진입 본문") || !strings.Contains(content, "ctm -h") || strings.Contains(content, "auth.md") {
+		t.Fatalf("unexpected start-preview:\n%s", content)
+	}
 }

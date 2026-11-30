@@ -122,7 +122,7 @@ function seed() {
     assert.deepEqual(await page.locator("#space-filters .filter-chip").allInnerTexts(), ["open", "active", "draft", "deprecated", "all"]);
     assert.deepEqual(await page.locator("#space-list .mark").allInnerTexts(), ["draft", "unverified"]);
     assert.deepEqual(await page.getByRole("tab").allInnerTexts(), ["지식", "스펙", "작업"]);
-    assert.equal(await page.locator("#space-list .file-row").count(), 3);
+    assert.equal(await page.locator("#space-list .file-row").count(), 4);
     await page.locator("#space-filters").getByRole("button", {name: "draft", exact: true}).click();
     await page.locator("#space-list").getByText("초안 운영 문서", {exact: true}).waitFor();
     assert.equal(await page.locator("#space-list .file-row").count(), 1);
@@ -141,11 +141,11 @@ function seed() {
     assert.match(page.url(), /status=draft/);
     await page.locator("#space-filters").getByRole("button", {name: "active", exact: true}).click();
     await page.locator("#space-list").getByText("배포 절차", {exact: true}).waitFor();
-    assert.equal(await page.locator("#space-list .file-row").count(), 2);
+    assert.equal(await page.locator("#space-list .file-row").count(), 3);
     assert.match(page.url(), /status=active/);
     await page.locator("#space-filters").getByRole("button", {name: "all", exact: true}).click();
     await page.locator("#space-list").getByText("구버전 배포 문서", {exact: true}).waitFor();
-    assert.equal(await page.locator("#space-list .file-row").count(), 4);
+    assert.equal(await page.locator("#space-list .file-row").count(), 5);
     await page.locator("#space-filters").getByRole("button", {name: "deprecated", exact: true}).click();
     await page.locator("#space-list").getByText("구버전 배포 문서", {exact: true}).waitFor();
     assert.match(page.url(), /status=deprecated/);
@@ -518,7 +518,8 @@ function seed() {
     await page.locator("#space-more").click();
     await page.locator("#space-menu").getByRole("menuitem", {name: "ctm start 보기", exact: true}).click();
     await page.locator("#help-command").getByText("ctm start --scope demo", {exact: true}).waitFor();
-    await page.locator("#help-text").getByText("검색 정렬 개선", {exact: false}).waitFor();
+    await page.locator("#help-text").getByText("ctm -h", {exact: false}).waitFor();
+    assert.equal((await page.locator("#help-text").innerText()).includes("검색 정렬 개선"), false);
     await page.locator("#help-back").click();
     await page.locator("#space-title").getByText("demo", {exact: true}).waitFor();
 
@@ -589,6 +590,31 @@ function seed() {
       await page.locator("#doc-title").getByText(checkLink.wantTitle, {exact: true}).waitFor();
       assert.equal(new URL(page.url()).searchParams.get("path"), checkLink.wantPath);
     }
+    ctm("write", "--scope", "demo", "start.md", "--type", "concept", "--title", "세션 진입", "--body", "웹 진입 핵심 규칙");
+    ctm("write", "--scope", "demo", "arch/auth.md", "--type", "decision", "--title", "인증 설계", "--body", "세션 쿠키 인증");
+    await page.goto(base);
+    await page.locator("#open-index").click();
+    await page.locator("#doc-content .markdown").waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("path"), "knowledge/index.md");
+    await page.locator("#doc-content .markdown").getByRole("link", {name: "demo", exact: true}).click();
+    await page.locator("#doc-content .markdown").getByRole("link", {name: "arch", exact: true}).waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("path"), "knowledge/workspaces/demo/index.md");
+
+    await page.goto(base + "/?view=space&id=demo");
+    await page.locator("#space-list").getByRole("button", {name: /arch/}).waitFor();
+    assert.match(await page.locator("#space-list").getByRole("button", {name: /arch/}).innerText(), /문서 1/);
+    await page.locator("#space-list").getByRole("button", {name: /arch/}).click();
+    await page.locator("#space-list").getByText("인증 설계", {exact: true}).waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("dir"), "arch");
+    await page.reload();
+    await page.locator("#space-list").getByText("인증 설계", {exact: true}).waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("dir"), "arch");
+    await page.locator("#space-back").click();
+    await page.locator("#space-list").getByText("세션 진입", {exact: true}).waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("dir"), null);
+    await page.locator("#space-more").click();
+    await page.locator("#space-menu").getByRole("menuitem", {name: "ctm start 보기", exact: true}).click();
+    await page.locator("#help-text").getByText("웹 진입 핵심 규칙", {exact: false}).waitFor();
     assert.deepEqual(errors, []);
     console.log("Browser checks passed.");
   } finally {

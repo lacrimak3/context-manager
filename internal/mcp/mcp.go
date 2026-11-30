@@ -51,7 +51,7 @@ func mcpTools() []mcpTool {
 	return []mcpTool{
 		{
 			Name:        "start",
-			Description: "Load workspace tasks and knowledge index summary for session startup.",
+			Description: "Load workspace entry document (start.md) and index paths for session startup.",
 			InputSchema: schema(map[string]any{
 				"scope": prop("string", "Workspace name"),
 			}, "scope"),

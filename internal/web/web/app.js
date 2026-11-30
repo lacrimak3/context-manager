@@ -63,12 +63,6 @@ function spaceFilterOf(tab, raw) {
   const cfg = SPACE_FILTERS[tab] || SPACE_FILTERS.concepts;
   return cfg.options.includes(raw) ? raw : cfg.default;
 }
-function matchesConceptFilter(item, filter) {
-  const st = docStatusOf(item, "active");
-  if (filter === "all") return true;
-  if (filter === "open") return st === "active" || st === "draft";
-  return st === filter;
-}
 function matchesSpecFilter(spec, filter) {
   const st = docStatusOf(spec, "draft");
   if (filter === "all") return true;
@@ -224,7 +218,7 @@ async function openOverview(_, current) {
   } catch (error) { if (current === epoch) $("overview-error").textContent = error.message; }
 }
 
-function renderFilterBar(id, tab, filter, totalCount) {
+function renderFilterBar(id, tab, filter, totalCount, dir = "") {
   const bar = $("space-filters");
   const cfg = SPACE_FILTERS[tab] || SPACE_FILTERS.concepts;
   if (totalCount === 0 && filter === cfg.default) {
@@ -240,7 +234,9 @@ function renderFilterBar(id, tab, filter, totalCount) {
     btn.setAttribute("aria-pressed", String(option === filter));
     btn.addEventListener("click", () => {
       if (option === filter) return;
-      go({view: "space", id, tab, status: option === cfg.default ? "" : option}, true).catch(report);
+      const next = {view: "space", id, tab, status: option === cfg.default ? "" : option};
+      if (tab === "concepts" && dir) next.dir = dir;
+      go(next, true).catch(report);
     });
     return btn;
   }));
@@ -362,20 +358,27 @@ async function openSpace(p, current) {
   $("tab-specs").hidden = isShared;
   $("tab-tasks").hidden = isShared;
   if (isShared && tab !== "concepts") tab = "concepts";
+  const dir = tab === "concepts" ? (p.dir || "").replace(/\/+$/, "") : "";
   const filter = spaceFilterOf(tab, p.status);
   const cfg = SPACE_FILTERS[tab] || SPACE_FILTERS.concepts;
   lastSpaceFilter[p.id + ":" + tab] = filter === cfg.default ? "" : filter;
+  $("space-path").textContent = dir ? spaceLabel(p.id) + " / " + dir.split("/").join(" / ") : "";
+  $("space-back").setAttribute("aria-label", dir ? "상위 폴더" : "지식 목록");
+  $("space-back").setAttribute("title", dir ? "상위 폴더" : "지식 목록");
   selectTab();
   $("space-error").textContent = ""; $("space-list").replaceChildren();
   $("space-list").classList.remove("grouped-list");
   $("space-list").setAttribute("aria-busy", "true");
   try {
-    const space = await api("space", {id: p.id});
+    const space = await api("space", {id: p.id, dir: tab === "concepts" ? dir : "", status: tab === "concepts" ? filter : ""});
     if (current !== epoch) return;
     selectTab();
     const list = $("space-list"), open = path => go({view: "doc", path});
-    const allItems = tab === "specs" ? (space.specs || []) : tab === "tasks" ? (space.tasks || []) : (space.concepts || []);
-    renderFilterBar(p.id, tab, filter, allItems.length);
+    const folders = space.folders || [];
+    const docs = space.docs || [];
+    const allItems = tab === "specs" ? (space.specs || []) : tab === "tasks" ? (space.tasks || []) : [];
+    const filterCount = tab === "concepts" ? 1 : allItems.length;
+    renderFilterBar(p.id, tab, filter, filterCount, dir);
     if (tab === "specs") {
       const filtered = allItems.filter(spec => matchesSpecFilter(spec, filter));
       for (const spec of filtered) {
@@ -409,17 +412,25 @@ async function openSpace(p, current) {
       }
     }
     if (tab === "concepts") {
-      const filtered = allItems.filter(item => matchesConceptFilter(item, filter));
-      for (const item of filtered) {
+      for (const folder of folders) {
+        const nextDir = dir ? dir + "/" + folder.name : folder.name;
+        list.append(row(folder.name, {
+          iconName: "folder",
+          trailing: "문서 " + folder.docs,
+          onClick: () => go({view: "space", id: p.id, tab: "concepts", dir: nextDir, status: filter === cfg.default ? "" : filter})
+        }));
+      }
+      for (const item of docs) {
+        const isOKF = item.layer === "okf";
         list.append(row(item.title, {
-          sub: item.description,
-          marks: trustMarks(item, {draftQuiet: true}),
+          sub: item.description || (isOKF ? item.path.split("/").pop() : ""),
+          marks: isOKF ? [] : trustMarks(item, {draftQuiet: true}),
           trailing: item.type || "",
           excerpt: item.tags?.length ? "#" + item.tags.join(" #") : "",
           onClick: () => open(item.path)
         }));
       }
-      if (!filtered.length) empty(list, allItems.length && filter !== "all" ? filter + " 지식 없음" : "지식 없음");
+      if (!folders.length && !docs.length) empty(list, filter !== "all" ? filter + " 지식 없음" : "지식 없음");
     }
   } catch (error) { if (current === epoch) $("space-error").textContent = error.message; }
   finally { if (current === epoch) $("space-list").setAttribute("aria-busy", "false"); }
@@ -430,8 +441,15 @@ function docHome(path) {
   let home = {};
   if (parts[0] === "specs") home = {view: "space", id: parts[1], tab: "specs"};
   else if (parts[0] === "tasks") home = {view: "space", id: parts[1], tab: "tasks"};
-  else if (parts[0] === "knowledge" && parts[1] === "shared") home = {view: "space", id: "shared", tab: "concepts"};
-  else if (parts[0] === "knowledge" && parts[1] === "workspaces") home = {view: "space", id: parts[2], tab: "concepts"};
+  else if (parts[0] === "knowledge" && parts[1] === "shared") {
+    home = {view: "space", id: "shared", tab: "concepts"};
+    const dir = parts.slice(2, -1).join("/");
+    if (dir) home.dir = dir;
+  } else if (parts[0] === "knowledge" && parts[1] === "workspaces") {
+    home = {view: "space", id: parts[2], tab: "concepts"};
+    const dir = parts.slice(3, -1).join("/");
+    if (dir) home.dir = dir;
+  }
   if (home.id && home.tab) {
     const saved = lastSpaceFilter[home.id + ":" + home.tab];
     if (saved) home.status = saved;
@@ -2019,9 +2037,24 @@ async function runSearch(explicit = false) {
 
 button("attention-open", () => go({view: "attention"}));
 button("skills-update-open", () => { if (library?.source) go({view: "change", skill: library.source}); });
+button("open-index", () => go({view: "doc", path: "knowledge/index.md"}));
 button("open-log", () => go({view: "doc", path: "knowledge/log.md"}));
 button("skills-open", () => go({view: "skills"})); button("help-open", () => go({view: "help"}));
-button("space-back", () => go({})); button("doc-back", () => go(doc ? docHome(doc.path) : docHome(params().path || "")));
+button("space-back", () => {
+  const p = params();
+  const tab = TABS[p.tab] ? p.tab : "concepts";
+  const cleanDir = (p.dir || "").replace(/\/+$/, "");
+  if (tab === "concepts" && cleanDir) {
+    const idx = cleanDir.lastIndexOf("/");
+    const parent = idx >= 0 ? cleanDir.slice(0, idx) : "";
+    const next = {view: "space", id: p.id, tab: "concepts"};
+    if (parent) next.dir = parent;
+    if (p.status) next.status = p.status;
+    return go(next);
+  }
+  return go({});
+});
+button("doc-back", () => go(doc ? docHome(doc.path) : docHome(params().path || "")));
 button("space-more", () => toggleMenu($("space-more"), $("space-menu")));
 button("space-start-open", () => { closeMenu(); const id = params().id; if (id && id !== "shared") go({view: "help", command: "start-preview", scope: id, from: id}); });
 button("change-back", () => go({view: "attention"}));
