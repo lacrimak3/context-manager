@@ -174,10 +174,11 @@ function row(title, {sub = "", subNodes = null, excerpt = "", excerptClass = "",
 }
 
 function params() { return Object.fromEntries(new URL(location.href).searchParams); }
-async function go(next, replace = false) {
+async function go(next, replace = false, hash = "") {
   if (!(await leaveEdit())) return;
   const url = new URL(location.origin + "/");
   for (const [key, value] of Object.entries(next)) if (value) url.searchParams.set(key, value);
+  if (hash) url.hash = hash.startsWith("#") ? hash : "#" + hash;
   history[replace ? "replaceState" : "pushState"]({}, "", url);
   lastUrl = url.href;
   await render();
@@ -188,7 +189,7 @@ function show(id) {
   shownUrl = location.href;
   for (const view of document.querySelectorAll("main > .view")) view.hidden = view.id !== id;
   closeMenu();
-  if (fresh) window.scrollTo(0, 0);
+  if (fresh && !location.hash) window.scrollTo(0, 0);
   return fresh;
 }
 async function render() {
@@ -481,25 +482,69 @@ function showDocConflict(msg, conflicts = []) {
   box.hidden = false;
   reload.focus();
 }
+function normalizeRelParts(parts) {
+  const stack = [];
+  for (const part of parts) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (!stack.length) return null;
+      stack.pop();
+      continue;
+    }
+    if (part.startsWith(".")) return null;
+    stack.push(part);
+  }
+  return stack.length ? stack.join("/") : null;
+}
+function resolveDocHref(base, cleanHref) {
+  let decoded;
+  try { decoded = decodeURIComponent(cleanHref); } catch (_) { return null; }
+  if (decoded.includes("\\")) return null;
+  let target;
+  if (decoded.startsWith("/")) {
+    const joined = normalizeRelParts(decoded.slice(1).split("/"));
+    if (!joined) return null;
+    target = joined.startsWith("knowledge/") || joined.startsWith("specs/") ? joined : "knowledge/" + joined;
+  } else {
+    const baseParts = base ? base.split("/").slice(0, -1) : [];
+    target = normalizeRelParts(baseParts.concat(decoded.split("/")));
+  }
+  if (!target || (!target.startsWith("knowledge/") && !target.startsWith("specs/"))) return null;
+  return target;
+}
+function headingSlug(text) {
+  return String(text || "").trim().toLowerCase().replace(/[^\p{L}\p{N}\s-]/gu, "").replace(/\s+/g, "-");
+}
+function scrollDocHash() {
+  if (!location.hash || location.hash === "#") return;
+  let id;
+  try { id = decodeURIComponent(location.hash.slice(1)); } catch (_) { id = location.hash.slice(1); }
+  if (!id) return;
+  let target = document.getElementById(id);
+  if (!target) {
+    const want = headingSlug(id);
+    for (const h of $("doc-content").querySelectorAll("h1, h2, h3, h4, h5, h6")) {
+      if (h.id === id || headingSlug(h.textContent) === want) {
+        target = h;
+        break;
+      }
+    }
+  }
+  if (target) target.scrollIntoView();
+}
 function linkKnowledgeDocs(body, base) {
   for (const link of body.querySelectorAll("a[href]")) {
     const href = link.getAttribute("href");
     if (/^([a-z][a-z0-9+.-]*:|#)/i.test(href)) continue;
-    let target;
-    try {
-      const cleanHref = href.split("#")[0].split("?")[0];
-      if (!cleanHref) continue;
-      if (cleanHref.startsWith("/")) {
-        const stripped = cleanHref.replace(/^\/+/, "");
-        target = stripped.startsWith("knowledge/") || stripped.startsWith("specs/") ? stripped : "knowledge/" + stripped;
-      } else {
-        target = decodeURIComponent(new URL(cleanHref, "http://okf/" + base).pathname.slice(1));
-      }
-    } catch (_) { continue; }
-    if (!target.startsWith("knowledge/") && !target.startsWith("specs/")) continue;
+    const hashIdx = href.indexOf("#");
+    const hash = hashIdx >= 0 ? href.slice(hashIdx) : "";
+    const cleanHref = (hashIdx >= 0 ? href.slice(0, hashIdx) : href).split("?")[0];
+    if (!cleanHref) continue;
+    const target = resolveDocHref(base, cleanHref);
+    if (!target) continue;
     const next = {view: "doc", path: target};
-    link.href = "/?" + new URLSearchParams(next);
-    link.addEventListener("click", event => { if (event.ctrlKey || event.metaKey || event.shiftKey) return; event.preventDefault(); go(next).catch(report); });
+    link.href = "/?" + new URLSearchParams(next) + hash;
+    link.addEventListener("click", event => { if (event.ctrlKey || event.metaKey || event.shiftKey) return; event.preventDefault(); go(next, false, hash).catch(report); });
   }
 }
 function renderDocStatusSelect(statusText, options, ariaLabel, onChange) {
@@ -725,6 +770,7 @@ async function openDoc(p, current) {
     renderDocView();
     $("doc-raw").textContent = doc.source;
     showDocTab(false);
+    scrollDocHash();
   } catch (error) { if (current === epoch) $("doc-error").textContent = error.code === "not_found" ? "문서 없음" : error.message; }
 }
 function editField(id, labelText, control, wide = false) {

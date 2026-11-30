@@ -568,6 +568,27 @@ function seed() {
       await fits(width + "px doc-edit-task");
       await page.locator("#doc-cancel").click();
     }
+    await page.setViewportSize({width: 1280, height: 900});
+    ctm("write", "--scope", "demo", "link-hub.md", "--type", "concept", "--title", "링크 허브", "--description", "절대 및 상대 링크 검증", "--body", [
+      "[워크스페이스절대](/workspaces/demo/deploy.md)",
+      "[공용절대](/shared/rules.md)",
+      "[지식전체](/knowledge/workspaces/demo/deploy.md)",
+      "[스펙절대](/specs/demo/search-sort/spec.md#요구사항)",
+      "[상대링크](./deploy.md)",
+    ].join("\n\n"));
+    for (const checkLink of [
+      {label: "워크스페이스절대", wantPath: "knowledge/workspaces/demo/deploy.md", wantTitle: "배포 절차"},
+      {label: "공용절대", wantPath: "knowledge/shared/rules.md", wantTitle: "저장소 공통 규칙"},
+      {label: "지식전체", wantPath: "knowledge/workspaces/demo/deploy.md", wantTitle: "배포 절차"},
+      {label: "스펙절대", wantPath: "specs/demo/search-sort/spec.md", wantTitle: "검색 정렬 개선"},
+      {label: "상대링크", wantPath: "knowledge/workspaces/demo/deploy.md", wantTitle: "배포 절차"},
+    ]) {
+      await page.goto(base + "/?view=doc&path=knowledge/workspaces/demo/link-hub.md");
+      await page.locator("#doc-content .markdown").waitFor();
+      await page.locator("#doc-content .markdown").getByRole("link", {name: checkLink.label, exact: true}).click();
+      await page.locator("#doc-title").getByText(checkLink.wantTitle, {exact: true}).waitFor();
+      assert.equal(new URL(page.url()).searchParams.get("path"), checkLink.wantPath);
+    }
     assert.deepEqual(errors, []);
     console.log("Browser checks passed.");
   } finally {

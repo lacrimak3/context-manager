@@ -46,6 +46,7 @@ ctm revert <ID>
     - `human-reviewed`: `human:*` 검증이 최신 `generated.at` 이후에 있음
   - 검증된 문서를 다시 수정하면 `generated.at`이 갱신되어 자동으로 강등(`demoted`)됩니다. 수정과 동시에 확인을 남기려면 `--verify`를 함께 지정합니다.
 - **동시 수정 보호(`--base`)**: `ctm read` 출력에 포함된 기준 커밋(`base`)을 `ctm write`, `ctm spec update`, `ctm task update`의 `--base`에 넘기면, 서로 다른 속성·섹션·본문 구간 수정은 자동 병합되고 같은 항목이 겹칠 때만 충돌로 차단됩니다.
+- **문서 간 링크**: 문서 간 마크다운 링크는 `/`로 시작하는 절대경로를 권장합니다(예: `[제목](/workspaces/<ws>/doc.md)`, `[공용](/shared/rules.md)`, `[스펙](/specs/<ws>/<slug>/spec.md)`, `/knowledge/...`). 기존 상대경로(`./...`, `../...`)도 함께 지원하며, 코드 파일 경로는 마크다운 링크 대신 백틱이나 `--source`에 적습니다.
 - **검색**: `ctm search`는 기본적으로 `knowledge/`의 비폐기 문서만 최대 20건(`--limit`) 검색하며 전체 매칭 건수를 함께 알립니다. 인라인 문법(`scope:`, `type:`, `trust:`, `status:`, `tag:`/`#tag`, `include:specs`, `include:tasks`, `include:deprecated`, `match:all`, 따옴표 이스케이프)을 지원하며 키워드 없이 필터만으로도 검색할 수 있습니다(`type:spec`·`type:task`는 해당 레이어 자동 포함, `status:blocked` 지원).
 - **기존 홈 전환**: 구버전 CTM 홈은 `ctm migrate`로 OKF v0.3 구조로 변환합니다.
 

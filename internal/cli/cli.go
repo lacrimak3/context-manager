@@ -300,7 +300,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 	}
 
 	writeCmd := withScope(&cobra.Command{Use: "write PATH", Short: "지식 문서 작성 또는 수정", Args: cobra.ExactArgs(1),
-		Long:    "지식 문서를 만들거나 고칩니다. 확인된 문서를 수정하면 확인 상태가 풀립니다. 목차와 변경 로그도 함께 갱신됩니다.",
+		Long:    "지식 문서를 만들거나 고칩니다. 확인된 문서를 수정하면 확인 상태가 풀립니다. 목차와 변경 로그도 함께 갱신됩니다.\n\n문서 간 링크는 `/`로 시작하는 절대 경로로 적습니다(예: `[제목](/workspaces/<ws>/doc.md)`, `[공용](/shared/rules.md)`, `[스펙](/specs/<ws>/<slug>/spec.md)` 또는 `search`/`read` 경로 앞에 `/`를 붙인 `/knowledge/...`). 코드 파일 경로는 마크다운 링크 대신 백틱이나 `--source`에 적습니다.",
 		Example: `  ctm write --scope my-workspace staging.md --type runbook --title "Staging DB" --description "staging 초기화 시각" --source "docs/ops.md" --body "매일 03:00에 초기화된다."`}, oneOrShared)
 	wType := writeCmd.Flags().String("type", "", "문서 종류 (기본: concept)")
 	wTitle := writeCmd.Flags().String("title", "", "문서 제목")

@@ -1540,3 +1540,97 @@ func TestValidateDriftEmptySpecTaskWarnings(t *testing.T) {
 		}
 	}
 }
+
+func TestAbsoluteAndRelativeMarkdownLinks(t *testing.T) {
+	h := testHome(t)
+	_, err := h.WriteConcept("demo", "a.md", ConceptInput{
+		Type: Some("concept"), Title: Some("문서 A"), Description: Some("대상 A"), Body: Some("# 문서 A\n\n## 섹션\n본문"),
+	})
+	check(t, err)
+	_, err = h.WriteConcept("demo", "b.md", ConceptInput{
+		Type: Some("concept"), Title: Some("문서 B"), Description: Some("대상 B"), Body: Some("# 문서 B\n본문"),
+	})
+	check(t, err)
+	shared, err := h.WriteConcept("", "rules.md", ConceptInput{
+		Type: Some("policy"), Title: Some("공용 규칙"), Description: Some("공용"), Body: Some("# 공용 규칙\n본문"),
+	})
+	check(t, err)
+	spec, err := h.SpecAdd("demo", "s1", "스펙 1", SpecInput{
+		Description:  Some("스펙 설명"),
+		Requirements: Some([]string{"요구 1"}),
+	})
+	check(t, err)
+
+	body := strings.Join([]string{
+		"- [워크스페이스](/workspaces/demo/a.md#섹션)",
+		"- [공용](/shared/rules.md?v=1)",
+		"- [전체](/knowledge/workspaces/demo/a.md)",
+		"- [스펙](/specs/demo/s1/spec.md#요구사항)",
+		"- [상대](./b.md)",
+		"- [공용상대](../../shared/rules.md)",
+		"- [외부](https://example.com/doc.md)",
+		"- [메일](mailto:test@example.com)",
+		"- [앵커](#local)",
+		"- ![이미지](/workspaces/demo/missing.png)",
+		"- `[인라인](/workspaces/demo/ignored.md)`",
+		"- [탈출](/../specs/demo/s1/spec.md)",
+		"- [숨김](/.hidden/doc.md)",
+		"- [밖](../../../../etc/passwd)",
+		"```md",
+		"[펜스](/workspaces/demo/fenced.md)",
+		"```",
+	}, "\n")
+	hub, err := h.WriteConcept("demo", "hub.md", ConceptInput{
+		Type: Some("concept"), Title: Some("링크 허브"), Description: Some("링크 해석 테스트"), Body: Some(body),
+	})
+	check(t, err)
+
+	wantLinks := []string{
+		"knowledge/shared/rules.md",
+		"knowledge/workspaces/demo/a.md",
+		"knowledge/workspaces/demo/b.md",
+		"specs/demo/s1/spec.md",
+	}
+	equal(t, strings.Join(hub.Links, ","), strings.Join(wantLinks, ","))
+
+	for _, target := range []string{shared.Path, "knowledge/workspaces/demo/a.md", "knowledge/workspaces/demo/b.md", spec.Path} {
+		n, err := h.Neighbors(target, "")
+		check(t, err)
+		found := false
+		for _, bl := range n.Backlinks {
+			if bl.Path == hub.Path {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("expected backlink from %s on %s, got %+v", hub.Path, target, n.Backlinks)
+		}
+	}
+
+	issues, err := h.Validate(Scope{All: true}, false)
+	check(t, err)
+	for _, iss := range issues {
+		if iss.Path == hub.Path && iss.Code == "broken_link" {
+			t.Fatalf("unexpected broken_link on hub: %+v", iss)
+		}
+	}
+
+	bad, err := h.WriteConcept("demo", "bad-link.md", ConceptInput{
+		Type: Some("concept"), Title: Some("잘못된 링크"), Description: Some("앞 슬래시 누락"),
+		Body: Some("누락: [잘못됨](knowledge/workspaces/demo/a.md)"),
+	})
+	check(t, err)
+	issues, err = h.Validate(Scope{All: true}, false)
+	check(t, err)
+	foundBroken := false
+	for _, iss := range issues {
+		if iss.Path == bad.Path && iss.Code == "broken_link" {
+			foundBroken = true
+			break
+		}
+	}
+	if !foundBroken {
+		t.Fatalf("expected broken_link for missing leading slash, got %+v", issues)
+	}
+}

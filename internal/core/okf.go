@@ -82,7 +82,10 @@ func resolveMarkdownTarget(baseDir, raw string) (string, bool) {
 	var joined string
 	if strings.HasPrefix(raw, "/") {
 		joined = path.Clean(strings.TrimPrefix(raw, "/"))
-		if !strings.HasPrefix(joined, knowledgeRoot+"/") {
+		if !cleanRelative(joined) {
+			return "", false
+		}
+		if !strings.HasPrefix(joined, knowledgeRoot+"/") && !strings.HasPrefix(joined, specsRoot+"/") {
 			joined = path.Clean(knowledgeRoot + "/" + joined)
 		}
 	} else {

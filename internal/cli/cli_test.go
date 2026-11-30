@@ -272,3 +272,15 @@ func TestAuthoringGuidesAndSpecStdin(t *testing.T) {
 		t.Fatalf("write --body --file - should be usage error: code=%d stderr=%s", code, stderr)
 	}
 }
+
+func TestHelpIncludesAbsoluteLinkGuidance(t *testing.T) {
+	setup(t)
+	for _, args := range [][]string{{"write", "-h"}, {"spec", "-h"}} {
+		out := ok(t, args...)
+		for _, want := range []string{"/workspaces/", "/shared/", "/specs/", "/knowledge/", "--source"} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("ctm %v missing %q:\n%s", args, want, out)
+			}
+		}
+	}
+}

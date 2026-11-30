@@ -21,7 +21,7 @@ _Avoid_: Project, 프로젝트
 명령이 다루는 워크스페이스와 공용의 집합이다. 조회 명령에 워크스페이스 하나를 주면 공용도 포함한다.
 
 **Concept / 지식 문서**:
-OKF v0.3 규격(`type` 필수)을 따르는 Markdown 지식 파일이다. 상대 링크로 다른 지식 문서와 연결된다.
+OKF v0.3 규격(`type` 필수)을 따르는 Markdown 지식 파일이다. `/` 시작 절대경로(상대경로도 지원) 마크다운 링크로 다른 문서와 연결된다.
 
 **Trust tier / 신뢰 등급**:
 OKF v0.3 규칙(`verified[].at >= generated.at`)으로 계산되는 문서 신뢰 상태다. `unverified`, `machine-confirmed`, `human-reviewed` 세 단계이며, 검증 이후 수정되면 자동 강등(`demoted`)된다.

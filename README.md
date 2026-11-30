@@ -18,10 +18,10 @@ ctm은 코딩 에이전트(Claude Code, Codex, Cursor 등)를 위해 **OKF(Open 
   skills/                    스킬 보관소
 ```
 
-- **OKF v0.3 네이티브 지식 번들**: 모든 지식은 YAML 1.2 프론트매터(`type` 필수, `title`, `description`, `tags`, `sources`, `generated`, `verified`, `status`, `stale_after`, `superseded_by`)를 가진 Markdown 파일이며, 상대 마크다운 링크로 지식 그래프를 이룹니다. 알 수 없는 키와 `x-*` 확장 필드는 그대로 보존됩니다.
+- **OKF v0.3 네이티브 지식 번들**: 모든 지식은 YAML 1.2 프론트매터(`type` 필수, `title`, `description`, `tags`, `sources`, `generated`, `verified`, `status`, `stale_after`, `superseded_by`)를 가진 Markdown 파일이며, `/` 시작 절대경로(상대경로도 지원) 마크다운 링크로 지식 그래프를 이룹니다. 알 수 없는 키와 `x-*` 확장 필드는 그대로 보존됩니다.
 - **신뢰 등급과 자동 강등**: `verified[].at >= generated.at` 규칙에 따라 `unverified` → `machine-confirmed` → `human-reviewed` 등급이 자동 계산됩니다. 검증된 지식이나 승인된 스펙을 에이전트가 수정하면 신뢰 등급이 자동으로 내려가므로, 확인된 내용이 조용히 덮이지 않습니다.
 - **로컬 BM25 검색 + 내장 MCP 서버**: 외부 DB나 임베딩 API 없이 인메모리 BM25로 검색하며, `ctm mcp`로 에이전트에 바로 연결합니다.
-- **규격·드리프트 검사**: `ctm validate --drift`가 YAML·`index.md`·`log.md` 규격, 깨진 상대 링크, `stale_after` 만료, 신뢰 등급 강등, 원본 근거 파일 변경, 스펙 ID·작업 의존성 순환과 깨진 참조를 한 번에 찾습니다.
+- **규격·드리프트 검사**: `ctm validate --drift`가 YAML·`index.md`·`log.md` 규격, 깨진 문서 링크, `stale_after` 만료, 신뢰 등급 강등, 원본 근거 파일 변경, 스펙 ID·작업 의존성 순환과 깨진 참조를 한 번에 찾습니다.
 - **스펙과 작업은 지식과 분리**: 진행 중 변화의 명세(`ctm spec`)와 실행 작업(`ctm task`)은 `knowledge/` 밖에서 OKF v0.3 형식으로 관리하고, 완료 시 참조가 끝나면 자동 정리됩니다. 스킬 보관소(`ctm skill`)도 독립적으로 관리됩니다.
 
 ## 설치
