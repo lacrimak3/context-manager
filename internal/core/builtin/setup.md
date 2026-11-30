@@ -7,8 +7,8 @@
 ```markdown
 ## CTM
 
-세션 간 지식과 작업은 CTM에 있다. 워크스페이스: `<WORKSPACE_ID>`
-- 작업을 시작할 때 `ctm start --scope <WORKSPACE_ID>`를 실행하고, 출력된 사용법을 따른다.
+이 프로젝트의 핵심 문서와 맥락은 CTM(`<WORKSPACE_ID>`)에 있다.
+- **세션 시작 필수**: 첫 요청이 무엇이든 응답하거나 조사하기 전에 `ctm start --scope <WORKSPACE_ID>`를 먼저 실행하고 출력된 안내를 따른다.
 ```
 
 4. MCP를 지원하는 에이전트라면 `ctm mcp`를 등록해 도구를 직접 쓸 수 있다.

@@ -39,5 +39,5 @@ Before creating or changing web layouts, navigation, controls, or UI copy, follo
 
 ## CTM
 
-세션 간 기억과 작업은 CTM에 있다. 워크스페이스: `context-manager`
-- 작업을 시작할 때 `ctm start --scope context-manager`를 실행하고, 출력된 사용법을 따른다.
+이 프로젝트의 핵심 문서와 맥락은 CTM(`context-manager`)에 있다.
+- **세션 시작 필수**: 첫 요청이 무엇이든 응답하거나 조사하기 전에 `ctm start --scope context-manager`를 먼저 실행하고 출력된 안내를 따른다.
