@@ -100,8 +100,12 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 	const queryUsage = "워크스페이스 이름(공용 포함), shared, all 또는 쉼표로 연결한 범위 (기본: CTM_SCOPE, 없으면 all)"
 	const listUsage = "워크스페이스 이름, shared, all 또는 쉼표로 연결한 범위 (기본: CTM_SCOPE, 없으면 all)"
 
-	start := withScope(&cobra.Command{Use: "start", Short: "세션을 시작할 때 읽을 진입 문서와 최소 사용 안내", Args: cobra.NoArgs,
-		Long: "워크스페이스 진입 문서(start.md)와 최소 사용 안내를 보여줍니다."}, one)
+	start := withScope(&cobra.Command{Use: "start", Short: "세션을 시작할 때 읽을 진입 문서와 필수 지침", Args: cobra.NoArgs,
+		Long: "워크스페이스 진입 문서(knowledge/workspaces/<워크스페이스>/start.md)와 필수 지침을 보여줍니다.\n" +
+			"start.md에는 매 세션 바로 참고할 핵심 문서 링크와 한 줄 맥락만 간결하게 적습니다.\n\n" +
+			"예시:\n" +
+			"  - 배포 절차: [서버 배포](/workspaces/<워크스페이스>/deploy.md)\n" +
+			"  - 코딩 규칙: [공용 규칙](/shared/rules.md)"}, one)
 	startJSON := withJSON(start)
 	start.RunE = func(cmd *cobra.Command, _ []string) error {
 		id, err := workspace(cmd)
