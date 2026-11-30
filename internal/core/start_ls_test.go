@@ -61,6 +61,9 @@ func TestStartEntryLifecycle(t *testing.T) {
 	if !strings.Contains(rendered, "반드시 먼저 읽을 규칙이다.") || strings.Contains(rendered, "unverified") {
 		t.Fatalf("start output should include entry body without trust badge:\n%s", rendered)
 	}
+	if strings.Index(rendered, "필수 지침") > strings.Index(rendered, "반드시 먼저 읽을 규칙이다.") {
+		t.Fatalf("start output should place guide before entry body:\n%s", rendered)
+	}
 
 	verified, err := h.VerifyDoc(entry.Path, "", "human:reviewer", "", "검토 완료")
 	check(t, err)

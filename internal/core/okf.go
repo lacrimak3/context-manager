@@ -1190,13 +1190,13 @@ func FormatTaskLine(task Task) string {
 func FormatStart(s *Summary, guide string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "워크스페이스: %s\n", s.Workspace)
+	if trimmed := strings.TrimSpace(guide); trimmed != "" {
+		b.WriteString("\n" + trimmed + "\n")
+	}
 	if s.Entry != nil {
 		if body := strings.TrimSpace(s.Entry.Body); body != "" {
 			b.WriteString("\n" + body + "\n")
 		}
-	}
-	if trimmed := strings.TrimSpace(guide); trimmed != "" {
-		b.WriteString("\n" + trimmed + "\n")
 	}
 	return b.String()
 }
