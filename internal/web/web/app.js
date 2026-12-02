@@ -64,7 +64,7 @@ async function renderMermaidBlocks(root, rerender = false) {
       cleanupMermaidErrorDom(id);
       if (!target.isConnected) continue;
       const box = rerender ? target : el("div", "mermaid-diagram");
-      box.dataset.mermaidSource = source;
+      delete box.dataset.mermaidSource;
       box.classList.add("mermaid-error");
       const note = el("p", "mermaid-error-note", "Mermaid 다이어그램을 렌더링할 수 없어 원본 코드를 표시합니다.");
       const pre = el("pre");
@@ -78,7 +78,7 @@ function rerenderMermaid() {
   if (mermaidThemeApplied === currentMermaidTheme()) return;
   for (const id of ["doc-content", "skill-file-content"]) {
     const root = $(id);
-    if (root && root.querySelector(".mermaid-diagram[data-mermaid-source]")) renderMermaidBlocks(root, true);
+    if (root && !root.closest(".view[hidden]") && root.querySelector(".mermaid-diagram[data-mermaid-source]")) renderMermaidBlocks(root, true);
   }
 }
 const ICONS = {
