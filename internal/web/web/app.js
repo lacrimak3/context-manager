@@ -3,7 +3,13 @@ const $ = id => document.getElementById(id);
 const SVG_NS = "http://www.w3.org/2000/svg";
 const MERMAID_CDN_URL = "https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.min.js";
 const MERMAID_CDN_SRI = "sha384-rbtjAdnIQE/aQJGEgXrVUlMibdfTSa4PQju4HDhN3sR2PmaKFzhEafuePsl9H/9I";
-let mermaidLoader = null, mermaidSeq = 0, mermaidReady = false;
+let mermaidLoader = null, mermaidSeq = 0, mermaidThemeApplied = "";
+function currentMermaidTheme() {
+  const mode = document.documentElement.dataset.theme || "system";
+  if (mode === "dark") return "dark";
+  if (mode === "light") return "default";
+  return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "default";
+}
 function loadMermaid() {
   if (window.mermaid) return Promise.resolve(window.mermaid);
   if (mermaidLoader) return mermaidLoader;
@@ -22,28 +28,63 @@ function loadMermaid() {
   });
   return mermaidLoader;
 }
-async function renderMermaidBlocks(root) {
+function cleanupMermaidErrorDom(id) {
+  for (const orphanId of [id, "d" + id]) {
+    const node = document.getElementById(orphanId);
+    if (node && !node.closest("#doc-content, #skill-file-content")) node.remove();
+  }
+}
+async function renderMermaidBlocks(root, rerender = false) {
   if (!root) return;
-  const targets = Array.from(root.querySelectorAll("pre > code.language-mermaid"));
+  const targets = rerender
+    ? Array.from(root.querySelectorAll(".mermaid-diagram[data-mermaid-source]"))
+    : Array.from(root.querySelectorAll("pre > code.language-mermaid"));
   if (!targets.length) return;
   let mermaid;
   try { mermaid = await loadMermaid(); } catch (_) { return; }
   if (!root.isConnected) return;
-  if (!mermaidReady) {
-    mermaid.initialize({startOnLoad: false, securityLevel: "strict"});
-    mermaidReady = true;
+  const theme = currentMermaidTheme();
+  if (mermaidThemeApplied !== theme) {
+    mermaid.initialize({startOnLoad: false, securityLevel: "strict", theme});
+    mermaidThemeApplied = theme;
   }
   for (const target of targets) {
     if (!target.isConnected) continue;
-    const source = target.textContent || "";
+    const source = rerender ? target.dataset.mermaidSource : (target.textContent || "");
     const id = "ctm-mermaid-" + (++mermaidSeq);
     try {
       const result = await mermaid.render(id, source);
       if (!target.isConnected) continue;
-      const box = el("div", "mermaid-diagram");
+      const box = rerender ? target : el("div", "mermaid-diagram");
+      box.dataset.mermaidSource = source;
+      box.dataset.mermaidTheme = theme;
+      box.classList.remove("mermaid-error");
       box.innerHTML = result.svg;
-      target.parentElement.replaceWith(box);
-    } catch (_) {}
+      if (!rerender) target.parentElement.replaceWith(box);
+    } catch (_) {
+      cleanupMermaidErrorDom(id);
+      if (!target.isConnected) continue;
+      const box = rerender ? target : el("div", "mermaid-diagram");
+      box.dataset.mermaidSource = source;
+      box.dataset.mermaidTheme = theme;
+      box.classList.add("mermaid-error");
+      const note = el("p", "mermaid-error-note", "Mermaid 다이어그램을 렌더링할 수 없어 원본 코드를 표시합니다.");
+      const pre = el("pre");
+      pre.append(el("code", "language-mermaid", source));
+      box.replaceChildren(note, pre);
+      if (!rerender) target.parentElement.replaceWith(box);
+    }
+  }
+}
+function rerenderVisibleMermaid() {
+  const theme = currentMermaidTheme();
+  for (const id of ["doc-content", "skill-file-content"]) {
+    const root = $(id);
+    if (!root || root.hidden) continue;
+    const boxes = root.querySelectorAll(".mermaid-diagram[data-mermaid-source]");
+    if (boxes.length && Array.from(boxes).some(box => box.dataset.mermaidTheme !== theme)) {
+      renderMermaidBlocks(root, true);
+    }
   }
 }
 const ICONS = {
@@ -505,6 +546,7 @@ function showDocTab(source) {
   $("doc-tab-content").classList.toggle("selected", !source); $("doc-tab-content").setAttribute("aria-selected", String(!source));
   $("doc-tab-source").classList.toggle("selected", source); $("doc-tab-source").setAttribute("aria-selected", String(source));
   $("doc-content").hidden = source; $("doc-source").hidden = !source;
+  if (!source) rerenderVisibleMermaid();
   const verifiable = !!doc && (doc.layer === "knowledge" || (doc.layer === "specs" && !!doc.spec));
   const completable = !!doc && (
     (doc.layer === "specs" && !!doc.spec && !isClosedStatus(docStatusOf(doc, "draft"))) ||
@@ -1563,6 +1605,7 @@ function showSkillFileTab(source) {
   $("skill-file-tab-content").classList.toggle("selected", !source); $("skill-file-tab-content").setAttribute("aria-selected", String(!source));
   $("skill-file-tab-source").classList.toggle("selected", source); $("skill-file-tab-source").setAttribute("aria-selected", String(source));
   $("skill-file-content").hidden = source; $("skill-file-source").hidden = !source;
+  if (!source) rerenderVisibleMermaid();
 }
 async function openSkillFile(p, current) {
   show("skill-file-view");
@@ -1794,6 +1837,7 @@ function setTheme(value) {
   $("theme-toggle").replaceChildren(icon(mode === "system" ? "monitor" : mode === "light" ? "sun" : "moon"));
   for (const node of document.querySelectorAll("[data-theme-choice]")) { const active = node.dataset.themeChoice === mode; node.classList.toggle("active", active); node.setAttribute("aria-pressed", String(active)); }
   closeThemeMenu();
+  rerenderVisibleMermaid();
 }
 let searchState = null, searchReqSeq = 0;
 function defaultSearchState(baseScope = "") {
@@ -2171,4 +2215,10 @@ addEventListener("popstate", async () => {
 });
 addEventListener("beforeunload", event => { if (dirty()) event.preventDefault(); });
 try { setTheme(localStorage.getItem("ctm-theme") || "system"); } catch (_) { setTheme("system"); }
+if (window.matchMedia) {
+  const schemeQuery = window.matchMedia("(prefers-color-scheme: dark)");
+  const onSchemeChange = () => { if ((document.documentElement.dataset.theme || "system") === "system") rerenderVisibleMermaid(); };
+  if (schemeQuery.addEventListener) schemeQuery.addEventListener("change", onSchemeChange);
+  else if (schemeQuery.addListener) schemeQuery.addListener(onSchemeChange);
+}
 render().catch(report);

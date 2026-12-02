@@ -615,6 +615,38 @@ function seed() {
     await page.locator("#space-more").click();
     await page.locator("#space-menu").getByRole("menuitem", {name: "ctm start 보기", exact: true}).click();
     await page.locator("#help-text").getByText("웹 진입 핵심 규칙", {exact: false}).waitFor();
+
+    ctm("write", "--scope", "demo", "mermaid-doc.md", "--type", "concept", "--title", "Mermaid 검증", "--description", "Mermaid 렌더링과 오류 폴백 검증", "--body", [
+      "```mermaid",
+      "graph TD",
+      "  Start[시작] --> End[완료]",
+      "```",
+      "",
+      "```mermaid",
+      "graph TD",
+      "  Broken -->",
+      "```",
+    ].join("\n"));
+    await page.goto(base + "/?view=doc&path=knowledge/workspaces/demo/mermaid-doc.md");
+    await page.locator("#doc-content .mermaid-diagram svg").first().waitFor({timeout: 15000});
+    await page.locator("#doc-content .mermaid-diagram.mermaid-error").waitFor({timeout: 15000});
+    assert.match(await page.locator("#doc-content .mermaid-diagram.mermaid-error code").innerText(), /Broken -->/);
+    assert.equal(await page.locator("body > [id^='dctm-mermaid-']").count(), 0);
+    const themeBefore = await page.locator("#doc-content .mermaid-diagram").first().getAttribute("data-mermaid-theme");
+    const nextChoice = themeBefore === "dark" ? "light" : "dark";
+    const expectedTheme = nextChoice === "dark" ? "dark" : "default";
+    await page.locator("#theme-toggle").click();
+    await page.locator(`#theme-menu [data-theme-choice='${nextChoice}']`).click();
+    await page.waitForFunction(
+      want => {
+        const box = document.querySelector("#doc-content .mermaid-diagram");
+        return !!box && box.dataset.mermaidTheme === want && !!box.querySelector("svg");
+      },
+      expectedTheme,
+      {timeout: 15000}
+    );
+    await fits("mermaid doc");
+
     assert.deepEqual(errors, []);
     console.log("Browser checks passed.");
   } finally {
