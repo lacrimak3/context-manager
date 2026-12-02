@@ -1,6 +1,51 @@
 "use strict";
 const $ = id => document.getElementById(id);
 const SVG_NS = "http://www.w3.org/2000/svg";
+const MERMAID_CDN_URL = "https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.min.js";
+const MERMAID_CDN_SRI = "sha384-rbtjAdnIQE/aQJGEgXrVUlMibdfTSa4PQju4HDhN3sR2PmaKFzhEafuePsl9H/9I";
+let mermaidLoader = null, mermaidSeq = 0, mermaidReady = false;
+function loadMermaid() {
+  if (window.mermaid) return Promise.resolve(window.mermaid);
+  if (mermaidLoader) return mermaidLoader;
+  mermaidLoader = new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = MERMAID_CDN_URL;
+    script.integrity = MERMAID_CDN_SRI;
+    script.crossOrigin = "anonymous";
+    script.async = true;
+    script.onload = () => {
+      if (window.mermaid) resolve(window.mermaid);
+      else { mermaidLoader = null; reject(new Error("mermaid unavailable")); }
+    };
+    script.onerror = () => { mermaidLoader = null; script.remove(); reject(new Error("mermaid load failed")); };
+    document.head.append(script);
+  });
+  return mermaidLoader;
+}
+async function renderMermaidBlocks(root) {
+  if (!root) return;
+  const targets = Array.from(root.querySelectorAll("pre > code.language-mermaid"));
+  if (!targets.length) return;
+  let mermaid;
+  try { mermaid = await loadMermaid(); } catch (_) { return; }
+  if (!root.isConnected) return;
+  if (!mermaidReady) {
+    mermaid.initialize({startOnLoad: false, securityLevel: "strict"});
+    mermaidReady = true;
+  }
+  for (const target of targets) {
+    if (!target.isConnected) continue;
+    const source = target.textContent || "";
+    const id = "ctm-mermaid-" + (++mermaidSeq);
+    try {
+      const result = await mermaid.render(id, source);
+      if (!target.isConnected) continue;
+      const box = el("div", "mermaid-diagram");
+      box.innerHTML = result.svg;
+      target.parentElement.replaceWith(box);
+    } catch (_) {}
+  }
+}
 const ICONS = {
   more: ["M5 12h.01", "M12 12h.01", "M19 12h.01"],
   book: ["M4 3h6a3 3 0 0 1 3 3v15a4 4 0 0 0-4-2H4z", "M13 6a3 3 0 0 1 3-3h5v16h-4a4 4 0 0 0-4 2"],
@@ -763,6 +808,7 @@ function renderDocView() {
     nodes.push(graph);
   }
   $("doc-content").replaceChildren(...nodes);
+  renderMermaidBlocks($("doc-content"));
 }
 async function openDoc(p, current) {
   show("doc-view"); doc = null; editing = false; editSources = []; editInitial = "";
@@ -1536,6 +1582,7 @@ async function openSkillFile(p, current) {
     linkSkillFiles(body, file.path);
     $("skill-file-content").replaceChildren(...(meta.children.length ? [meta] : []), body);
     $("skill-file-tabs").hidden = false;
+    renderMermaidBlocks($("skill-file-content"));
   } catch (error) { if (current === epoch) $("skill-file-error").textContent = error.code === "not_found" ? "파일 없음 · 옮겨졌거나 지워짐" : error.message; }
 }
 
