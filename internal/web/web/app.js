@@ -57,7 +57,6 @@ async function renderMermaidBlocks(root, rerender = false) {
       if (!target.isConnected) continue;
       const box = rerender ? target : el("div", "mermaid-diagram");
       box.dataset.mermaidSource = source;
-      box.dataset.mermaidTheme = theme;
       box.classList.remove("mermaid-error");
       box.innerHTML = result.svg;
       if (!rerender) target.parentElement.replaceWith(box);
@@ -66,7 +65,6 @@ async function renderMermaidBlocks(root, rerender = false) {
       if (!target.isConnected) continue;
       const box = rerender ? target : el("div", "mermaid-diagram");
       box.dataset.mermaidSource = source;
-      box.dataset.mermaidTheme = theme;
       box.classList.add("mermaid-error");
       const note = el("p", "mermaid-error-note", "Mermaid 다이어그램을 렌더링할 수 없어 원본 코드를 표시합니다.");
       const pre = el("pre");
@@ -76,15 +74,11 @@ async function renderMermaidBlocks(root, rerender = false) {
     }
   }
 }
-function rerenderVisibleMermaid() {
-  const theme = currentMermaidTheme();
+function rerenderMermaid() {
+  if (mermaidThemeApplied === currentMermaidTheme()) return;
   for (const id of ["doc-content", "skill-file-content"]) {
     const root = $(id);
-    if (!root || root.hidden) continue;
-    const boxes = root.querySelectorAll(".mermaid-diagram[data-mermaid-source]");
-    if (boxes.length && Array.from(boxes).some(box => box.dataset.mermaidTheme !== theme)) {
-      renderMermaidBlocks(root, true);
-    }
+    if (root && root.querySelector(".mermaid-diagram[data-mermaid-source]")) renderMermaidBlocks(root, true);
   }
 }
 const ICONS = {
@@ -546,7 +540,6 @@ function showDocTab(source) {
   $("doc-tab-content").classList.toggle("selected", !source); $("doc-tab-content").setAttribute("aria-selected", String(!source));
   $("doc-tab-source").classList.toggle("selected", source); $("doc-tab-source").setAttribute("aria-selected", String(source));
   $("doc-content").hidden = source; $("doc-source").hidden = !source;
-  if (!source) rerenderVisibleMermaid();
   const verifiable = !!doc && (doc.layer === "knowledge" || (doc.layer === "specs" && !!doc.spec));
   const completable = !!doc && (
     (doc.layer === "specs" && !!doc.spec && !isClosedStatus(docStatusOf(doc, "draft"))) ||
@@ -1605,7 +1598,6 @@ function showSkillFileTab(source) {
   $("skill-file-tab-content").classList.toggle("selected", !source); $("skill-file-tab-content").setAttribute("aria-selected", String(!source));
   $("skill-file-tab-source").classList.toggle("selected", source); $("skill-file-tab-source").setAttribute("aria-selected", String(source));
   $("skill-file-content").hidden = source; $("skill-file-source").hidden = !source;
-  if (!source) rerenderVisibleMermaid();
 }
 async function openSkillFile(p, current) {
   show("skill-file-view");
@@ -1837,7 +1829,7 @@ function setTheme(value) {
   $("theme-toggle").replaceChildren(icon(mode === "system" ? "monitor" : mode === "light" ? "sun" : "moon"));
   for (const node of document.querySelectorAll("[data-theme-choice]")) { const active = node.dataset.themeChoice === mode; node.classList.toggle("active", active); node.setAttribute("aria-pressed", String(active)); }
   closeThemeMenu();
-  rerenderVisibleMermaid();
+  rerenderMermaid();
 }
 let searchState = null, searchReqSeq = 0;
 function defaultSearchState(baseScope = "") {
@@ -2217,7 +2209,7 @@ addEventListener("beforeunload", event => { if (dirty()) event.preventDefault();
 try { setTheme(localStorage.getItem("ctm-theme") || "system"); } catch (_) { setTheme("system"); }
 if (window.matchMedia) {
   const schemeQuery = window.matchMedia("(prefers-color-scheme: dark)");
-  const onSchemeChange = () => { if ((document.documentElement.dataset.theme || "system") === "system") rerenderVisibleMermaid(); };
+  const onSchemeChange = () => { if ((document.documentElement.dataset.theme || "system") === "system") rerenderMermaid(); };
   if (schemeQuery.addEventListener) schemeQuery.addEventListener("change", onSchemeChange);
   else if (schemeQuery.addListener) schemeQuery.addListener(onSchemeChange);
 }

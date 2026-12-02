@@ -632,17 +632,16 @@ function seed() {
     await page.locator("#doc-content .mermaid-diagram.mermaid-error").waitFor({timeout: 15000});
     assert.match(await page.locator("#doc-content .mermaid-diagram.mermaid-error code").innerText(), /Broken -->/);
     assert.equal(await page.locator("body > [id^='dctm-mermaid-']").count(), 0);
-    const themeBefore = await page.locator("#doc-content .mermaid-diagram").first().getAttribute("data-mermaid-theme");
-    const nextChoice = themeBefore === "dark" ? "light" : "dark";
-    const expectedTheme = nextChoice === "dark" ? "dark" : "default";
+    const svgIdBefore = await page.locator("#doc-content .mermaid-diagram svg").first().getAttribute("id");
+    const nextChoice = (await page.evaluate(() => document.documentElement.dataset.theme)) === "dark" ? "light" : "dark";
     await page.locator("#theme-toggle").click();
     await page.locator(`#theme-menu [data-theme-choice='${nextChoice}']`).click();
     await page.waitForFunction(
-      want => {
-        const box = document.querySelector("#doc-content .mermaid-diagram");
-        return !!box && box.dataset.mermaidTheme === want && !!box.querySelector("svg");
+      prevId => {
+        const svg = document.querySelector("#doc-content .mermaid-diagram svg");
+        return !!svg && svg.id !== prevId;
       },
-      expectedTheme,
+      svgIdBefore,
       {timeout: 15000}
     );
     await fits("mermaid doc");
