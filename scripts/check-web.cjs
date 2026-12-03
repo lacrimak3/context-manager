@@ -399,6 +399,24 @@ function seed() {
     await page.locator("#field-items li").first().waitFor({state: "visible"});
     assert.match(await page.locator("#field-items").innerText(), /하위 검증 완료/);
     await page.locator("#field-dialog").getByRole("button", {name: "취소", exact: true}).click();
+
+    await page.locator("#doc-status-select").selectOption("deprecated");
+    await page.waitForFunction(() => document.activeElement?.id === "doc-status-select" && document.activeElement.value === "deprecated" && !document.activeElement.disabled);
+    assert.equal(await page.locator("#doc-done").isVisible(), false);
+    assert.equal(await page.locator(".task-check-input").first().isDisabled(), true);
+    await page.goto(base + "/?view=space&id=demo&tab=tasks");
+    await page.locator("#space-filters .filter-chip").first().waitFor();
+    assert.deepEqual(await page.locator("#space-filters .filter-chip").allInnerTexts(), ["open", "doing", "review", "todo", "blocked", "waiting", "done", "deprecated", "all"]);
+    assert.equal(await page.locator("#space-list").getByText("완료 스펙 하위 작업", {exact: true}).count(), 0);
+    await page.locator("#space-filters").getByRole("button", {name: "deprecated", exact: true}).click();
+    await page.locator("#space-list").getByText("완료 스펙 하위 작업", {exact: true}).waitFor();
+    await page.locator("#space-list").getByText("완료 스펙 하위 작업", {exact: true}).click();
+    await page.locator("#doc-content .markdown").waitFor();
+    await page.locator("#doc-status-select").selectOption("doing");
+    await page.waitForFunction(() => document.activeElement?.id === "doc-status-select" && document.activeElement.value === "doing" && !document.activeElement.disabled);
+    assert.equal(await page.locator("#doc-done").isVisible(), true);
+    assert.equal(await page.locator(".task-check-input").first().isDisabled(), false);
+
     await page.locator(".task-check-input").first().check();
     await page.locator("#doc-content .meta").getByText("1/1", {exact: true}).waitFor();
     assert.equal(await page.locator(".task-check-input").first().isChecked(), true);

@@ -357,8 +357,11 @@ func specsIn(view *View, space string, includeClosed bool) []Spec {
 			spec.Files = files
 		}
 		linked := bySpec[spec.ID]
-		spec.TasksTotal = len(linked)
 		for _, task := range linked {
+			if strings.EqualFold(task.Status, "deprecated") {
+				continue
+			}
+			spec.TasksTotal++
 			if task.Status == "done" {
 				spec.TasksDone++
 			} else {
@@ -867,7 +870,7 @@ func (h Home) SpecDone(space, target string) (SpecDoneResult, error) {
 	linked := tasksIn(view, space, spec.ID, true)
 	hasOpenTasks := false
 	for _, task := range linked {
-		if task.Status != "done" {
+		if !isTaskClosed(task.Status) {
 			hasOpenTasks = true
 			blocking = append(blocking, BlockingItem{Kind: "open_task", ID: task.ID, Status: task.Status, Text: task.Title})
 		}
@@ -937,7 +940,7 @@ func (h Home) SpecRemove(space, target, reason string) (Spec, error) {
 	linked := tasksIn(view, space, spec.ID, true)
 	openTasks := []string{}
 	for _, task := range linked {
-		if task.Status != "done" {
+		if !isTaskClosed(task.Status) {
 			openTasks = append(openTasks, fmt.Sprintf("- %s [%s] %s", task.ID, task.Status, task.Title))
 		}
 	}

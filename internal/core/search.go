@@ -454,6 +454,9 @@ func (h Home) Search(opts SearchOptions) (SearchResult, error) {
 			if !parsed.IncludeTasks {
 				continue
 			}
+			if !parsed.IncludeDeprecated && strings.EqualFold(doc.Status, "deprecated") && !strings.EqualFold(parsed.Status, "deprecated") {
+				continue
+			}
 		case LayerSpecs:
 			if !parsed.IncludeSpecs {
 				continue

@@ -17,11 +17,15 @@ import (
 )
 
 var (
-	taskStatuses      = []string{"todo", "doing", "waiting", "review", "done"}
+	taskStatuses      = []string{"todo", "doing", "waiting", "review", "done", "deprecated"}
 	taskPriorities    = []string{"high", "normal", "low"}
 	checkItemPattern  = regexp.MustCompile(`^-\s+\[([ xX])\]\s+(.*)$`)
 	plainBulletRegexp = regexp.MustCompile(`^-\s+(.*)$`)
 )
+
+func isTaskClosed(status string) bool {
+	return strings.EqualFold(status, "done") || strings.EqualFold(status, "deprecated")
+}
 
 const (
 	sectionGoal    = "목표"
@@ -170,7 +174,7 @@ func (in *TaskInput) validate() error {
 			return errf("작업 완료는 완료 경로를 통해 처리하세요")
 		}
 		if !contains(taskStatuses, in.Status.Value) {
-			return errf("status는 todo, doing, waiting, review 중 하나여야 합니다")
+			return errf("status는 todo, doing, waiting, review, deprecated 중 하나여야 합니다")
 		}
 	}
 	if in.Priority.Set {
@@ -566,7 +570,7 @@ func tasksIn(view *View, space, specFilter string, includeDone bool) []Task {
 		task.OpenDeps = openDeps
 		task.Blocked = len(openDeps) > 0
 		task.Frontier = task.Status == "todo" && !task.Blocked && task.Owner == "" && task.Problem == ""
-		if !includeDone && task.Status == "done" {
+		if !includeDone && isTaskClosed(task.Status) {
 			continue
 		}
 		if specFilter != "" && task.Spec != specFilter {
@@ -587,8 +591,12 @@ func tasksIn(view *View, space, specFilter string, includeDone bool) []Task {
 			return 2
 		case "waiting":
 			return 4
-		default:
+		case "done":
 			return 5
+		case "deprecated":
+			return 6
+		default:
+			return 7
 		}
 	}
 	priority := map[string]int{"high": 0, "normal": 1, "low": 2}
@@ -860,12 +868,15 @@ func (h Home) TaskUpdate(space, target string, in TaskInput) (Task, error) {
 		return h.findTask(docSpace, task.ID)
 	}
 	in = merged
-	reopening := task.Status == "done" && in.Status.Set && in.Status.Value != "done"
-	if task.Status == "done" && !reopening && in.DoneWhen.Set {
+	reopening := isTaskClosed(task.Status) && in.Status.Set && !isTaskClosed(in.Status.Value)
+	if isTaskClosed(task.Status) && !reopening && in.DoneWhen.Set {
 		_, curBody := splitFrontmatter(raw)
 		inRendered := normalizeChecklistSection(checklistText(in.DoneWhen.Value, parseChecklist(curBody)))
 		curRendered := normalizeChecklistSection(section(curBody, sectionDone))
 		if inRendered != curRendered {
+			if strings.EqualFold(task.Status, "deprecated") {
+				return Task{}, errf("폐기된 작업의 완료 조건은 변경할 수 없습니다. 먼저 작업을 다시 열어주세요: %s", task.ID)
+			}
 			return Task{}, errf("완료된 작업의 완료 조건은 변경할 수 없습니다. 먼저 작업을 다시 열어주세요: %s", task.ID)
 		}
 	}
@@ -935,7 +946,10 @@ func (h Home) TaskCheck(space, target string, items []CheckItem, checked bool, b
 	if err != nil {
 		return task, err
 	}
-	if task.Status == "done" {
+	if isTaskClosed(task.Status) {
+		if strings.EqualFold(task.Status, "deprecated") {
+			return Task{}, errf("폐기된 작업의 완료 조건은 변경할 수 없습니다. 먼저 작업을 다시 열어주세요: %s", task.ID)
+		}
 		return Task{}, errf("완료된 작업의 완료 조건은 변경할 수 없습니다. 먼저 작업을 다시 열어주세요: %s", task.ID)
 	}
 	head, body := splitFrontmatter(raw)
@@ -983,6 +997,9 @@ func (h Home) TaskDone(space, target, summary, by string) (TaskDoneResult, error
 	}
 	if task.Status == "done" {
 		return TaskDoneResult{}, errf("이미 완료된 작업입니다: %s", task.ID)
+	}
+	if strings.EqualFold(task.Status, "deprecated") {
+		return TaskDoneResult{}, errf("폐기된 작업은 바로 완료할 수 없습니다. 먼저 작업을 다시 열어주세요: %s", task.ID)
 	}
 	blocking := []BlockingItem{}
 	for _, item := range task.Checks {
@@ -1036,7 +1053,7 @@ func (h Home) TaskDone(space, target, summary, by string) (TaskDoneResult, error
 			if len(specTasks) > 0 {
 				allDone := true
 				for _, t := range specTasks {
-					if t.Status != "done" {
+					if !isTaskClosed(t.Status) {
 						allDone = false
 						break
 					}
@@ -1063,7 +1080,7 @@ func chooseTask(tasks []Task, owner string) TaskChoice {
 	choice := TaskChoice{State: "none", Reason: "이어갈 작업이 없습니다", Candidates: []Task{}}
 	mine := []Task{}
 	for _, task := range tasks {
-		if task.Status == "done" || task.Problem != "" {
+		if isTaskClosed(task.Status) || task.Problem != "" {
 			continue
 		}
 		if owner == "" || task.Owner == "" || task.Owner == owner {

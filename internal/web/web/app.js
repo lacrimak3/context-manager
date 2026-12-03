@@ -117,7 +117,7 @@ const TABS = {concepts: "지식", specs: "스펙", tasks: "작업"};
 const SPACE_FILTERS = {
   concepts: {default: "open", options: ["open", "active", "draft", "deprecated", "all"]},
   specs: {default: "open", options: ["open", "active", "draft", "done", "deprecated", "all"]},
-  tasks: {default: "open", options: ["open", "doing", "review", "todo", "blocked", "waiting", "done", "all"]}
+  tasks: {default: "open", options: ["open", "doing", "review", "todo", "blocked", "waiting", "done", "deprecated", "all"]}
 };
 const SPEC_STATUS_ORDER = {active: 0, draft: 1, done: 2, deprecated: 3};
 const PRIORITIES = {high: "높음", normal: "보통", low: "낮음"};
@@ -152,7 +152,7 @@ function matchesSpecFilter(spec, filter) {
 function matchesTaskFilter(task, filter) {
   const st = taskStatusOf(task);
   if (filter === "all") return true;
-  if (filter === "open") return st !== "done";
+  if (filter === "open") return !isClosedStatus(st);
   return st === filter;
 }
 
@@ -332,7 +332,7 @@ function taskRow(task, open) {
   if (task.problem) {
     excerpt = "확인 필요: " + task.problem;
     excerptClass = "item-warn";
-  } else if (task.status !== "done" && task.blocked && task.open_deps?.length) {
+  } else if (!isClosedStatus(task.status) && task.blocked && task.open_deps?.length) {
     excerpt = "선행 대기: " + task.open_deps.join(", ");
     excerptClass = "item-blocked";
   } else if (task.next) {
@@ -353,7 +353,7 @@ function renderTaskGroups(list, allTasks, filteredTasks, allSpecs, open) {
   const specMap = new Map((allSpecs || []).map(s => [s.id, s]));
   const totalBySpec = new Map();
   for (const t of allTasks || []) {
-    if (!t.spec) continue;
+    if (!t.spec || t.status === "deprecated") continue;
     const rec = totalBySpec.get(t.spec) || {done: 0, total: 0};
     rec.total++;
     if (t.status === "done") rec.done++;
@@ -387,7 +387,7 @@ function renderTaskGroups(list, allTasks, filteredTasks, allSpecs, open) {
   for (const slug of specIDs) {
     const spec = specMap.get(slug);
     const group = el("section", "task-group");
-    const counts = totalBySpec.get(slug) || {done: 0, total: bySpec.get(slug).length};
+    const counts = totalBySpec.get(slug) || {done: 0, total: 0};
     const progress = spec ? spec.tasks_done + "/" + spec.tasks_total : counts.done + "/" + counts.total;
     const head = spec ? el("button", "task-group-head task-group-link") : el("div", "task-group-head");
     if (spec) {
@@ -413,7 +413,7 @@ function renderTaskGroups(list, allTasks, filteredTasks, allSpecs, open) {
     const info = el("span", "task-group-main");
     info.append(el("span", "task-group-title", "단독 작업"));
     const doneCount = (allTasks || []).filter(t => !t.spec && t.status === "done").length;
-    const totalCount = (allTasks || []).filter(t => !t.spec).length;
+    const totalCount = (allTasks || []).filter(t => !t.spec && t.status !== "deprecated").length;
     head.append(info, el("span", "task-group-progress", doneCount + "/" + totalCount));
     const entries = el("div", "entries task-entries");
     entries.setAttribute("role", "list");
@@ -543,7 +543,7 @@ function showDocTab(source) {
   const verifiable = !!doc && (doc.layer === "knowledge" || (doc.layer === "specs" && !!doc.spec));
   const completable = !!doc && (
     (doc.layer === "specs" && !!doc.spec && !isClosedStatus(docStatusOf(doc, "draft"))) ||
-    (doc.layer === "tasks" && !!doc.task && doc.task.status !== "done")
+    (doc.layer === "tasks" && !!doc.task && !isClosedStatus(doc.task.status))
   );
   $("doc-verify").hidden = !verifiable;
   $("doc-done").hidden = !completable;
@@ -670,7 +670,7 @@ function renderDocStatusSelect(statusText, options, ariaLabel, onChange) {
 function enhanceTaskChecklist(body, target) {
   const checks = target.task?.checks || [];
   if (!checks.length) return;
-  const disabled = target.task.status === "done" || !target.editable;
+  const disabled = isClosedStatus(target.task.status) || !target.editable;
   const list = el("ul", "task-checklist");
   for (const item of checks) {
     const li = el("li", "task-check-item");
@@ -756,8 +756,8 @@ function renderDocView() {
       meta.append(el("dt", "", "상태"));
       const statusDD = el("dd", "meta-inline");
       const storedStatus = t.status || "todo";
-      statusDD.append(renderDocStatusSelect(storedStatus, ["todo", "doing", "waiting", "review"], "작업 상태", changeTaskStatus));
-      if (t.blocked && storedStatus !== "done") {
+      statusDD.append(renderDocStatusSelect(storedStatus, ["todo", "doing", "waiting", "review", "deprecated"], "작업 상태", changeTaskStatus));
+      if (t.blocked && !isClosedStatus(storedStatus)) {
         statusDD.append(statusPill("blocked"));
       }
       meta.append(statusDD);

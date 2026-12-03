@@ -598,7 +598,7 @@ func (h Home) Stats() (map[string]SpaceStats, error) {
 		stats := out[doc.Space]
 		switch doc.Layer {
 		case LayerTasks:
-			if !strings.EqualFold(doc.Status, "done") {
+			if !isTaskClosed(doc.Status) {
 				stats.Tasks++
 			}
 		case LayerSpecs:

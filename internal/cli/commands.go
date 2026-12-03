@@ -355,7 +355,7 @@ func (a *app) taskCommand() *cobra.Command {
 			"- 쓰기 밀도: 목표에는 달성 결과·적용 결정(D)·범위 밖을 적고, 완료 조건은 정상·경계·오류 3축의 검증 가능한 항목으로 적습니다. 현재 상황과 다음 행동에만 바로 열 진입 파일 경로, 참고 테스트 패턴, 구체 검증 명령을 적습니다.\n" +
 			"- 이어가기: 사용자의 지시가 우선입니다. 지시가 없거나 이어가라고 했을 때 next로 내 진행 중 작업이나 프론티어(선행 완료·미선점) 작업을 읽고, 맡은 작업은 update --status doing --owner <내 이름>으로 표시합니다. owner가 다른 작업은 건드리지 않습니다.\n" +
 			"- 넘기기: 실제 검증을 통과한 완료 조건만 check로 표시합니다. 멈추기 전에 --current와 --next를 갱신하고, 사용자 입력을 기다리면 --status waiting, 확인을 기다리면 --status review로 둡니다.\n" +
-			"- 끝내기: 모든 완료 조건이 체크돼야 done으로 완료할 수 있습니다(미체크 항목이 있으면 차단). 완료된 작업은 status: done으로 유지되며 기본 목록에서는 숨겨집니다.",
+			"- 끝내기: 모든 완료 조건이 체크돼야 done으로 완료할 수 있습니다(미체크 항목이 있으면 차단). 진행하지 않기로 한 작업은 update --status deprecated로 닫습니다. done·deprecated 작업은 기본 목록에서는 숨겨집니다.",
 		RunE: func(*cobra.Command, []string) error {
 			return fmt.Errorf("task add, update, check, uncheck, list, show, next, done, guide 중 하나를 지정하세요")
 		}}
@@ -372,7 +372,7 @@ func (a *app) taskCommand() *cobra.Command {
 		flags.String("next", "", "다음 행동 (구체 파일 경로·명령 포함)")
 		flags.String("owner", "", "맡은 에이전트 이름")
 		flags.String("priority", "", "high, normal, low")
-		flags.String("status", "", "todo, doing, waiting, review")
+		flags.String("status", "", "todo, doing, waiting, review, deprecated")
 		flags.String("by", "", "작성자 식별자 (기본: agent:ctm)")
 		if update {
 			flags.String("title", "", "작업 제목")
@@ -532,7 +532,7 @@ func (a *app) taskCommand() *cobra.Command {
 	}
 	list := &cobra.Command{Use: "list", Short: "작업 목록", Args: cobra.NoArgs}
 	listSpec := list.Flags().String("spec", "", "특정 스펙의 작업만 보기")
-	listAll := list.Flags().Bool("all", false, "완료된 작업 포함")
+	listAll := list.Flags().Bool("all", false, "완료·폐기된 작업 포함")
 	listJSON := list.Flags().Bool("json", false, "JSON 결과 출력")
 	list.RunE = func(cmd *cobra.Command, _ []string) error {
 		id, err := workspace(cmd)

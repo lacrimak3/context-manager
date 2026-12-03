@@ -116,7 +116,7 @@ func (h Home) Validate(scope Scope, checkDrift bool) ([]ValidationIssue, error) 
 					add(rel, "invalid_timestamp", "error", "generated.at이 ISO 8601 형식이 아닙니다: "+doc.Generated.At)
 				}
 			}
-			if checkDrift && !strings.EqualFold(task.Status, "done") {
+			if checkDrift && !isTaskClosed(task.Status) {
 				missing := []string{}
 				for _, heading := range []string{sectionGoal, sectionDone, sectionNext} {
 					if section(doc.Body, heading) == "" {
@@ -284,10 +284,28 @@ func (h Home) Validate(scope Scope, checkDrift bool) ([]ValidationIssue, error) 
 	}
 
 	if checkDrift {
+		for _, tasks := range tasksBySpace {
+			statusByID := map[string]string{}
+			for _, task := range tasks {
+				if task.ID != "" {
+					statusByID[task.ID] = task.Status
+				}
+			}
+			for _, task := range tasks {
+				if isTaskClosed(task.Status) {
+					continue
+				}
+				for _, dep := range task.DependsOn {
+					if strings.EqualFold(statusByID[dep], "deprecated") {
+						add(task.Path, "deprecated_dependency", "warning", "폐기(deprecated)된 선행 작업을 참조합니다: "+dep)
+					}
+				}
+			}
+		}
 		for space, specs := range activeSpecsBySpace {
 			coveredBySpec := map[string]map[string]bool{}
 			for _, task := range tasksBySpace[space] {
-				if task.Spec == "" {
+				if task.Spec == "" || strings.EqualFold(task.Status, "deprecated") {
 					continue
 				}
 				if coveredBySpec[task.Spec] == nil {

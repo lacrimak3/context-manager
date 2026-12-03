@@ -136,7 +136,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 	searchTypes := search.Flags().StringSlice("type", nil, "문서 종류 필터 (예: concept, decision, runbook)")
 	searchTrust := search.Flags().String("trust", "", "확인 상태 필터: human-reviewed, machine-confirmed, unverified, verified, demoted, stale")
 	searchTags := search.Flags().StringSlice("tag", nil, "태그 필터")
-	searchStatus := search.Flags().String("status", "", "상태 필터 (지식·스펙: active, draft, deprecated / 작업: todo, doing, waiting, review, blocked, done)")
+	searchStatus := search.Flags().String("status", "", "상태 필터 (지식·스펙: active, draft, deprecated / 작업: todo, doing, waiting, review, blocked, done, deprecated)")
 	searchDeprecated := search.Flags().Bool("include-deprecated", false, "폐기(deprecated) 문서 포함")
 	searchSpecs := search.Flags().Bool("include-specs", false, "스펙 문서도 함께 검색")
 	searchTasks := search.Flags().Bool("include-tasks", false, "작업 문서도 함께 검색")
