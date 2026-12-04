@@ -65,4 +65,11 @@ func TestWorkspaceTreeSpecTasksAndRawSave(t *testing.T) {
 	if !strings.Contains(diff, "+수정된 본문") {
 		t.Fatalf("expected diff to contain updated line, got:\n%s", diff)
 	}
+
+	folderPath, err := h.CreateFolder("demo", "notes/sub")
+	check(t, err)
+	equal(t, folderPath, "knowledge/workspaces/demo/notes/sub")
+	if !exists(h, "knowledge/workspaces/demo/notes/sub/index.md") {
+		t.Fatal("expected index.md inside newly created folder")
+	}
 }

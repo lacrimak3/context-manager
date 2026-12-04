@@ -153,12 +153,12 @@ export const CommandPalette: React.FC<{
 export const CreateModal: React.FC<{
   open: boolean;
   space: string;
-  kind: "doc" | "spec" | "task";
+  kind: "doc" | "folder" | "spec" | "task";
   defaultFolder?: string;
   defaultSpecId?: string;
   specs: SpecGroup[];
   onClose: () => void;
-  onCreated: (path: string) => void;
+  onCreated: (path: string, isFolder?: boolean) => void;
 }> = ({ open, space, kind, defaultFolder, defaultSpecId, specs, onClose, onCreated }) => {
   const [title, setTitle] = useState("");
   const [relPath, setRelPath] = useState("");
@@ -178,13 +178,22 @@ export const CreateModal: React.FC<{
 
   if (!open) return null;
 
-  const label = kind === "spec" ? "새 스펙" : kind === "task" ? "새 작업" : "새 지식 문서";
+  const label = kind === "folder" ? "새 폴더" : kind === "spec" ? "새 스펙" : kind === "task" ? "새 작업" : "새 지식 문서";
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitting(true);
     setError("");
     try {
+      if (kind === "folder") {
+        const res = await apiPost<{ path: string }>("folder-create", {
+          space,
+          path: relPath.trim(),
+        });
+        onCreated(res.path, true);
+        onClose();
+        return;
+      }
       const res = await apiPost<{ path: string }>("doc-create", {
         space,
         kind,
@@ -194,7 +203,7 @@ export const CreateModal: React.FC<{
         body: body.trim(),
         by: "human",
       });
-      onCreated(res.path);
+      onCreated(res.path, false);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : "생성에 실패했습니다");
@@ -220,18 +229,35 @@ export const CreateModal: React.FC<{
         {error && <div className="p-2.5 rounded-lg bg-red-50 dark:bg-red-950/30 text-xs text-red-600">{error}</div>}
 
         <div className="space-y-3 text-xs">
-          <div>
-            <label className="block font-medium text-zinc-600 dark:text-zinc-300 mb-1">제목</label>
-            <input
-              type="text"
-              required
-              autoFocus
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder={kind === "spec" ? "스펙 제목" : kind === "task" ? "작업 제목" : "문서 제목"}
-              className="w-full px-3 py-2 rounded-lg bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
-            />
-          </div>
+          {kind === "folder" ? (
+            <div>
+              <label className="block font-medium text-zinc-600 dark:text-zinc-300 mb-1">
+                폴더 경로 (예: arch 또는 arch/backend)
+              </label>
+              <input
+                type="text"
+                required
+                autoFocus
+                value={relPath}
+                onChange={(e) => setRelPath(e.target.value)}
+                placeholder="새 폴더 이름"
+                className="w-full px-3 py-2 rounded-lg font-mono bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+              />
+            </div>
+          ) : (
+            <div>
+              <label className="block font-medium text-zinc-600 dark:text-zinc-300 mb-1">제목</label>
+              <input
+                type="text"
+                required
+                autoFocus
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder={kind === "spec" ? "스펙 제목" : kind === "task" ? "작업 제목" : "문서 제목"}
+                className="w-full px-3 py-2 rounded-lg bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+              />
+            </div>
+          )}
 
           {kind === "doc" && (
             <div>
@@ -278,17 +304,19 @@ export const CreateModal: React.FC<{
             </div>
           )}
 
-          <div>
-            <label className="block font-medium text-zinc-600 dark:text-zinc-300 mb-1">
-              {kind === "spec" ? "의도 (선택)" : kind === "task" ? "목표 (선택)" : "내용 (선택)"}
-            </label>
-            <textarea
-              rows={3}
-              value={body}
-              onChange={(e) => setBody(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
-            />
-          </div>
+          {kind !== "folder" && (
+            <div>
+              <label className="block font-medium text-zinc-600 dark:text-zinc-300 mb-1">
+                {kind === "spec" ? "의도 (선택)" : kind === "task" ? "목표 (선택)" : "내용 (선택)"}
+              </label>
+              <textarea
+                rows={3}
+                value={body}
+                onChange={(e) => setBody(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+              />
+            </div>
+          )}
         </div>
 
         <div className="flex justify-end gap-2 pt-1">

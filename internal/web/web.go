@@ -187,6 +187,23 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 			return nil, err
 		}
 		return object{"path": doc.Path, "title": doc.Title, "layer": doc.Layer}, nil
+	case operation == "folder-create" && post:
+		var request struct {
+			Space string `json:"space"`
+			Path  string `json:"path"`
+		}
+		if err := decode(&request); err != nil {
+			return nil, err
+		}
+		space := strings.TrimSpace(request.Space)
+		if space == "shared" {
+			space = ""
+		}
+		created, err := h.CreateFolder(space, request.Path)
+		if err != nil {
+			return nil, err
+		}
+		return object{"path": created}, nil
 	case operation == "doc-history" && !post:
 		entries, err := h.History("", get("path"), 50)
 		if err != nil {

@@ -308,3 +308,37 @@ func (h Home) CreateDoc(space, kind, relPath, title, specID, body, by string) (*
 		})
 	}
 }
+
+func (h Home) CreateFolder(space, relDir string) (string, error) {
+	if space != "" {
+		if err := ValidateWorkspace(space); err != nil {
+			return "", err
+		}
+	}
+	cleaned := strings.Trim(strings.TrimSpace(filepath.ToSlash(relDir)), "/")
+	if cleaned == "" || !cleanRelative(cleaned) {
+		return "", errf("폴더 경로를 확인하세요: %s", relDir)
+	}
+	if err := h.ensureSpace(space); err != nil {
+		return "", err
+	}
+	unlock, err := h.Lock()
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+	targetRel := knowledgeSpaceRoot(space) + "/" + cleaned
+	if err := os.MkdirAll(h.path(targetRel), 0755); err != nil {
+		return "", err
+	}
+	indexRel := targetRel + "/index.md"
+	if _, err := os.Stat(h.path(indexRel)); os.IsNotExist(err) {
+		if err := writeFile(h.path(indexRel), renderDirIndex(path.Base(cleaned), nil, nil)); err != nil {
+			return "", err
+		}
+	}
+	if err := h.commit("폴더 생성: "+cleaned, indexRel); err != nil {
+		return "", err
+	}
+	return targetRel, nil
+}

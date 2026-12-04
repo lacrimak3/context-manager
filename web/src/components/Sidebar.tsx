@@ -10,6 +10,7 @@ import {
   FileText,
   Folder,
   FolderOpen,
+  FolderPlus,
   HelpCircle,
   Inbox,
   Layers,
@@ -39,7 +40,7 @@ interface SidebarProps {
   onSelectDoc: (path: string) => void;
   onSelectView: (view: NavView) => void;
   onOpenSearch: () => void;
-  onOpenCreate: (kind: "doc" | "spec" | "task", opts?: { folder?: string; specId?: string }) => void;
+  onOpenCreate: (kind: "doc" | "folder" | "spec" | "task", opts?: { folder?: string; specId?: string }) => void;
   onCycleTheme: () => void;
   onCloseMobile?: () => void;
 }
@@ -181,7 +182,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       return (
         <div key={node.path}>
           <div
-            className="group flex items-center gap-1 pr-1.5 py-1 rounded-md text-[13px] text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800/70 cursor-pointer select-none"
+            className="flex items-center gap-1 pr-1 py-1 rounded-md text-[13px] text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800/70 cursor-pointer select-none"
             style={{ paddingLeft: `${padLeft}px` }}
             onClick={() => toggleFolder(node.path)}
           >
@@ -197,19 +198,29 @@ export const Sidebar: React.FC<SidebarProps> = ({
             )}
             <span className="truncate flex-1 font-medium">{node.name}</span>
             {typeof node.doc_count === "number" && (
-              <span className="text-[11px] text-zinc-400 dark:text-zinc-500 tabular-nums group-hover:hidden">
+              <span className="text-[11px] text-zinc-400 dark:text-zinc-500 tabular-nums shrink-0">
                 {node.doc_count}
               </span>
             )}
             <button
               type="button"
-              title="이 폴더에 문서 추가"
+              aria-label="이 폴더에 하위 폴더 추가"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenCreate("folder", { folder: relFolder });
+              }}
+              className="flex items-center justify-center w-5 h-5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 shrink-0"
+            >
+              <FolderPlus className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
               aria-label="이 폴더에 문서 추가"
               onClick={(e) => {
                 e.stopPropagation();
                 onOpenCreate("doc", { folder: relFolder });
               }}
-              className="hidden group-hover:flex items-center justify-center w-5 h-5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-500"
+              className="flex items-center justify-center w-5 h-5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 shrink-0"
             >
               <Plus className="w-3 h-3" />
             </button>
@@ -223,6 +234,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
     const isActive = activeView === "doc" && activeDocPath === node.path;
     const isDeprecated = node.status === "deprecated";
+    const bareName = node.name.replace(/\.(md|markdown)$/i, "");
+    const showTitle = Boolean(node.title && node.title !== node.name && node.title !== bareName);
     return (
       <a
         key={node.path}
@@ -236,13 +249,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
         }`}
       >
         <FileText className={`w-3.5 h-3.5 shrink-0 ${isActive ? "text-indigo-500" : "text-zinc-400 dark:text-zinc-500"}`} />
-        <span className={`truncate flex-1 ${isDeprecated ? "line-through opacity-60" : ""}`}>
-          {node.title || node.name}
+        <span className={`truncate shrink-0 max-w-[65%] ${isDeprecated ? "line-through opacity-60" : ""}`}>
+          {node.name}
         </span>
+        {showTitle && (
+          <span className="truncate flex-1 min-w-0 text-[11px] text-zinc-400 dark:text-zinc-500 text-right">
+            {node.title}
+          </span>
+        )}
         {(node.demoted || node.status === "draft") && (
           <span
             className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusDotColor(node.status, node.demoted, node.trust)}`}
-            title={node.demoted ? "재확인 필요" : node.status}
           />
         )}
       </a>
@@ -258,7 +275,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     return (
       <div key={sp.id}>
         <div
-          className={`group flex items-center gap-1 pl-2 pr-1.5 py-1 rounded-md text-[13px] transition-colors ${
+          className={`flex items-center gap-1 pl-2 pr-1 py-1 rounded-md text-[13px] transition-colors ${
             isSpecActive
               ? "bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300 font-medium"
               : "text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800/70"
@@ -283,19 +300,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </span>
           </a>
           {totalTasks > 0 && (
-            <span className="text-[11px] px-1.5 py-0.2 rounded-full bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400 tabular-nums shrink-0 group-hover:hidden">
+            <span className="text-[11px] px-1.5 py-0.2 rounded-full bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400 tabular-nums shrink-0">
               {doneTasks}/{totalTasks}
             </span>
           )}
           <button
             type="button"
-            title="이 스펙에 작업 추가"
             aria-label="이 스펙에 작업 추가"
             onClick={(e) => {
               e.stopPropagation();
               onOpenCreate("task", { specId: sp.id });
             }}
-            className="hidden group-hover:flex items-center justify-center w-5 h-5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-500 shrink-0"
+            className="flex items-center justify-center w-5 h-5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 shrink-0"
           >
             <Plus className="w-3 h-3" />
           </button>
@@ -426,15 +442,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <BookOpen className="w-3 h-3" />
                   <span>지식</span>
                 </button>
-                <button
-                  type="button"
-                  title="새 지식 문서"
-                  aria-label="새 지식 문서"
-                  onClick={() => onOpenCreate("doc")}
-                  className="p-0.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                </button>
+                <div className="flex items-center gap-0.5">
+                  <button
+                    type="button"
+                    aria-label="새 폴더"
+                    onClick={() => onOpenCreate("folder")}
+                    className="p-0.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500"
+                  >
+                    <FolderPlus className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="새 지식 문서"
+                    onClick={() => onOpenCreate("doc")}
+                    className="p-0.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
               {showKnowledge && (
                 <div className="space-y-0.5">

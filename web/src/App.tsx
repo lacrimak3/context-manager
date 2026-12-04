@@ -88,7 +88,7 @@ export const App: React.FC = () => {
   const [searchOpen, setSearchOpen] = useState(false);
   const [createState, setCreateState] = useState<{
     open: boolean;
-    kind: "doc" | "spec" | "task";
+    kind: "doc" | "folder" | "spec" | "task";
     folder?: string;
     specId?: string;
   }>({ open: false, kind: "doc" });
@@ -255,7 +255,7 @@ export const App: React.FC = () => {
     onSelectDoc: handleSelectDoc,
     onSelectView: handleSelectView,
     onOpenSearch: () => setSearchOpen(true),
-    onOpenCreate: (kind: "doc" | "spec" | "task", opts?: { folder?: string; specId?: string }) => {
+    onOpenCreate: (kind: "doc" | "folder" | "spec" | "task", opts?: { folder?: string; specId?: string }) => {
       setCreateState({ open: true, kind, folder: opts?.folder, specId: opts?.specId });
     },
     onCycleTheme: handleCycleTheme,
@@ -374,10 +374,12 @@ export const App: React.FC = () => {
         defaultSpecId={createState.specId}
         specs={tree?.specs || []}
         onClose={() => setCreateState((s) => ({ ...s, open: false }))}
-        onCreated={(newPath) => {
+        onCreated={(newPath, isFolder) => {
           showToast("생성했습니다");
           refreshAll();
-          handleSelectDoc(newPath);
+          if (!isFolder) {
+            handleSelectDoc(newPath);
+          }
         }}
       />
 
