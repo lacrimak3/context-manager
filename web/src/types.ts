@@ -105,6 +105,7 @@ export interface DocDetail {
   type: string;
   title: string;
   description?: string;
+  resource?: string;
   status: string;
   trust: string;
   demoted?: boolean;
@@ -115,6 +116,7 @@ export interface DocDetail {
   tags?: string[];
   generated?: ActorTime;
   verified?: ActorTime[];
+  sources?: { id?: string; title?: string; resource?: string; last_modified?: string; author?: string }[];
   outgoing?: Neighbor[];
   backlinks?: Neighbor[];
   meta?: Record<string, unknown>;
@@ -128,6 +130,7 @@ export interface DocDetail {
   spec_tasks?: Task[];
   task?: Task;
   spec_path?: string;
+  dep_tasks?: { id: string; title: string; status: string; path?: string }[];
 }
 
 export interface CommitEntry {

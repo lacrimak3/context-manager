@@ -75,12 +75,14 @@ function formatMetaValue(val: unknown): string {
         if (item && typeof item === "object") {
           const rec = item as Record<string, unknown>;
           if (rec.by && rec.at) return `${rec.by} (${rec.at})`;
-          if (rec.resource) return String(rec.resource);
+          if (rec.resource || rec.title || rec.id) {
+            return [rec.title, rec.resource || rec.id].filter(Boolean).join(" — ");
+          }
           return JSON.stringify(rec);
         }
         return String(item);
       })
-      .join(", ");
+      .join("\n");
   }
   if (typeof val === "object") {
     const rec = val as Record<string, unknown>;
@@ -106,7 +108,7 @@ export const DocView: React.FC<DocViewProps> = ({
   const [verifyOnSave, setVerifyOnSave] = useState(true);
   const [splitPreview, setSplitPreview] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [copiedValue, setCopiedValue] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
   const [historyEntries, setHistoryEntries] = useState<CommitEntry[]>([]);
   const [selectedCommit, setSelectedCommit] = useState<string>("");
@@ -218,7 +220,7 @@ export const DocView: React.FC<DocViewProps> = ({
 
   const frontmatterRows = useMemo(() => {
     if (!doc?.meta) return [];
-    const order = ["type", "status", "title", "description", "tags", "x-spec", "x-covers", "x-depends-on", "x-priority", "x-owner", "generated", "verified", "sources", "stale_after", "superseded_by"];
+    const order = ["type", "status", "title", "description", "tags", "sources", "resource", "stale_after", "superseded_by", "x-id", "x-spec", "x-covers", "x-depends-on", "x-priority", "x-owner", "generated", "verified"];
     const entries = Object.entries(doc.meta).filter(([, v]) => {
       const s = formatMetaValue(v);
       return s !== "";
@@ -233,6 +235,38 @@ export const DocView: React.FC<DocViewProps> = ({
     });
     return entries.map(([k, v]) => ({ key: k, value: formatMetaValue(v) }));
   }, [doc?.meta]);
+
+  const copyValue = (text: string) => {
+    if (!text) return;
+    void navigator.clipboard?.writeText(text);
+    setCopiedValue(text);
+    onToast("복사됨");
+    setTimeout(() => setCopiedValue((cur) => (cur === text ? "" : cur)), 1500);
+  };
+
+  const handleStatusChange = async (nextStatus: string) => {
+    if (!doc) return;
+    setError("");
+    try {
+      if (doc.layer === "specs") {
+        await apiPost("spec-status", { path: doc.path, status: nextStatus });
+      } else if (doc.layer === "tasks") {
+        await apiPost("task-update", { path: doc.path, status: nextStatus, by: "human" });
+      } else if (doc.layer === "knowledge") {
+        if (nextStatus === "deprecated") {
+          await apiPost("doc-deprecate", { path: doc.path });
+        } else if (doc.status === "deprecated" && nextStatus === "active") {
+          await apiPost("doc-restore", { path: doc.path });
+        } else {
+          await apiPost("concept-update", { path: doc.path, status: nextStatus, by: "human" });
+        }
+      }
+      await loadDoc();
+      onRefreshTree();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "상태 변경에 실패했습니다");
+    }
+  };
 
   const handleProseClick = async (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;
@@ -368,13 +402,6 @@ export const DocView: React.FC<DocViewProps> = ({
     }
   };
 
-  const copyPath = () => {
-    if (!doc) return;
-    void navigator.clipboard?.writeText(doc.path);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
-  };
-
   if (loading && !doc) {
     return <div className="p-8 text-sm text-[var(--tertiary)]">불러오는 중</div>;
   }
@@ -386,21 +413,40 @@ export const DocView: React.FC<DocViewProps> = ({
   const canEdit = doc.path !== "knowledge/index.md" && !doc.path.endsWith("/index.md") && doc.path !== "knowledge/log.md";
   const isSpecOrTask = doc.layer === "specs" || doc.layer === "tasks";
   const isDirty = draft !== (doc.source || "");
+  const isKnowledge = doc.layer === "knowledge";
+  const isCanonicalSpec = doc.layer === "specs" && !!doc.spec;
+  const isTask = doc.layer === "tasks";
+  const docId = isCanonicalSpec ? doc.spec?.id : isTask ? doc.task?.id : "";
+  const trustLabel = doc.demoted
+    ? "재확인 필요"
+    : doc.trust === "human-reviewed"
+    ? "human-reviewed"
+    : doc.trust === "machine-confirmed"
+    ? "machine-confirmed"
+    : "unverified";
+  const copyChip = (value: string, label: string) => (
+    <button
+      type="button"
+      onClick={() => copyValue(value)}
+      title="클릭하여 복사"
+      aria-label={`${label} 복사: ${value}`}
+      className="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 font-mono text-[11.5px] text-zinc-700 dark:text-zinc-200 transition-colors max-w-full"
+    >
+      <span className="truncate">{value}</span>
+      {copiedValue === value ? (
+        <Check className="w-3 h-3 text-emerald-500 shrink-0" />
+      ) : (
+        <Copy className="w-3 h-3 text-zinc-400 shrink-0" />
+      )}
+    </button>
+  );
 
   return (
     <div className="flex flex-col h-full">
       <div className="sticky top-0 z-10 bg-white/90 dark:bg-zinc-950/90 backdrop-blur border-b border-zinc-200 dark:border-zinc-800 px-5 py-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 min-w-0">
-            <span className="text-xs font-mono text-zinc-500 dark:text-zinc-400 truncate">{doc.path}</span>
-            <button
-              type="button"
-              onClick={copyPath}
-              title="경로 복사"
-              className="p-1 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-400 shrink-0"
-            >
-              {copied ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
-            </button>
+            <h1 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 truncate">{doc.title || doc.path}</h1>
           </div>
 
           <div className="flex items-center gap-1.5">
@@ -517,16 +563,109 @@ export const DocView: React.FC<DocViewProps> = ({
       {tab === "read" && (
         <div className="flex-1 overflow-y-auto thin-scroll">
           <div className="max-w-3xl mx-auto px-6 py-6">
+            <div className="mb-4 pb-3 border-b border-[var(--border)] flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
+              {docId && (
+                <div className="inline-flex items-center gap-1.5 min-w-0">
+                  <span className="text-[var(--tertiary)]">ID</span>
+                  {copyChip(docId, "ID")}
+                </div>
+              )}
+              <div className="inline-flex items-center gap-1.5 min-w-0 max-w-full">
+                <span className="text-[var(--tertiary)] shrink-0">경로</span>
+                {copyChip(doc.path, "경로")}
+              </div>
+              {(isKnowledge || isCanonicalSpec) && (
+                <div className="inline-flex items-center gap-1.5">
+                  <span className="text-[var(--tertiary)]">신뢰</span>
+                  <span
+                    className={
+                      doc.demoted
+                        ? "text-amber-600 dark:text-amber-400 font-medium"
+                        : doc.trust === "human-reviewed"
+                        ? "text-emerald-600 dark:text-emerald-400 font-medium"
+                        : "text-[var(--secondary)]"
+                    }
+                  >
+                    {trustLabel}
+                    {doc.stale ? " · stale" : ""}
+                  </span>
+                </div>
+              )}
+              {(isKnowledge || isCanonicalSpec || isTask) && (
+                <div className="inline-flex items-center gap-1.5">
+                  <span className="text-[var(--tertiary)]">상태</span>
+                  {doc.status === "done" ? (
+                    <span className="text-[var(--secondary)] font-medium">done</span>
+                  ) : (
+                    <select
+                      aria-label="문서 상태"
+                      value={doc.status || (isTask ? "todo" : isKnowledge ? "active" : "draft")}
+                      onChange={(e) => handleStatusChange(e.target.value)}
+                      className="text-xs bg-zinc-100 dark:bg-zinc-800 rounded px-2 py-0.5 text-[var(--text)] focus:outline-none"
+                    >
+                      {(isTask ? ["todo", "doing", "waiting", "review", "deprecated"] : ["draft", "active", "deprecated"]).map((opt) => (
+                        <option key={opt} value={opt}>
+                          {opt}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  {isTask && doc.task?.blocked && doc.status !== "done" && doc.status !== "deprecated" && (
+                    <span className="text-[11px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                      blocked
+                    </span>
+                  )}
+                </div>
+              )}
+              {isCanonicalSpec && !!doc.spec?.tasks_total && (
+                <div className="inline-flex items-center gap-1.5 text-[var(--secondary)] tabular-nums">
+                  <span className="text-[var(--tertiary)]">작업</span>
+                  <span>
+                    {doc.spec.tasks_done}/{doc.spec.tasks_total}
+                  </span>
+                </div>
+              )}
+              {isTask && doc.dep_tasks && doc.dep_tasks.length > 0 && (
+                <div className="inline-flex items-center gap-1.5 flex-wrap">
+                  <span className="text-[var(--tertiary)]">선행</span>
+                  {doc.dep_tasks.map((dep) =>
+                    dep.path ? (
+                      <button
+                        key={dep.id}
+                        type="button"
+                        onClick={() => onSelectDoc(dep.path!)}
+                        className="text-[var(--blue)] hover:underline"
+                      >
+                        {dep.id} ({dep.status})
+                      </button>
+                    ) : (
+                      <span key={dep.id} className="text-[var(--secondary)]">
+                        {dep.id} ({dep.status})
+                      </span>
+                    ),
+                  )}
+                </div>
+              )}
+            </div>
+
             {frontmatterRows.length > 0 && (
               <dl className="mb-6 pb-4 border-b border-[var(--border)] grid grid-cols-[110px_1fr] gap-y-1.5 gap-x-3 text-xs">
                 {frontmatterRows.map((row) => (
                   <React.Fragment key={row.key}>
                     <dt className="font-mono text-[var(--tertiary)] truncate">{row.key}</dt>
-                    <dd className="text-[var(--secondary)] break-words">
+                    <dd className="text-[var(--secondary)] break-words whitespace-pre-line">
                       {row.key === "x-spec" && doc.spec_path ? (
                         <button
                           type="button"
                           onClick={() => onSelectDoc(doc.spec_path!)}
+                          className="text-[var(--blue)] hover:underline"
+                        >
+                          {row.value}
+                        </button>
+                      ) : row.key === "superseded_by" && doc.superseded_target ? (
+                        <button
+                          type="button"
+                          onClick={() => onSelectDoc(doc.superseded_target!)}
                           className="text-[var(--blue)] hover:underline"
                         >
                           {row.value}
