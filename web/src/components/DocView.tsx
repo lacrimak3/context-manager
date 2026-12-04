@@ -7,10 +7,6 @@ import {
   CheckCircle2,
   Columns2,
   Copy,
-  Edit3,
-  Eye,
-  History,
-  Link2,
   MoreHorizontal,
   Plus,
   RotateCcw,
@@ -35,8 +31,11 @@ type DocTab = "read" | "edit" | "history";
 
 function resolveRelativeLink(currentPath: string, href: string): string | null {
   if (!href || href.startsWith("#") || /^[a-z]+:/i.test(href)) return null;
-  const clean = href.split("#")[0].split("?")[0];
+  let clean = href.split("#")[0].split("?")[0];
   if (!clean) return null;
+  try {
+    clean = decodeURIComponent(clean);
+  } catch {}
   if (clean.startsWith("/")) {
     const trimmed = clean.replace(/^\/+/, "");
     if (trimmed.startsWith("knowledge/") || trimmed.startsWith("specs/") || trimmed.startsWith("tasks/")) {
@@ -62,6 +61,33 @@ function formatTime(unixSec: number): string {
     hour: "2-digit",
     minute: "2-digit",
   });
+}
+
+function formatMetaValue(val: unknown): string {
+  if (val === null || val === undefined) return "";
+  if (typeof val === "string" || typeof val === "number" || typeof val === "boolean") {
+    return String(val);
+  }
+  if (Array.isArray(val)) {
+    return val
+      .map((item) => {
+        if (typeof item === "string" || typeof item === "number") return String(item);
+        if (item && typeof item === "object") {
+          const rec = item as Record<string, unknown>;
+          if (rec.by && rec.at) return `${rec.by} (${rec.at})`;
+          if (rec.resource) return String(rec.resource);
+          return JSON.stringify(rec);
+        }
+        return String(item);
+      })
+      .join(", ");
+  }
+  if (typeof val === "object") {
+    const rec = val as Record<string, unknown>;
+    if (rec.by && rec.at) return `${rec.by} (${rec.at})`;
+    return JSON.stringify(rec);
+  }
+  return String(val);
 }
 
 export const DocView: React.FC<DocViewProps> = ({
@@ -189,6 +215,24 @@ export const DocView: React.FC<DocViewProps> = ({
     const stripped = draft.replace(/^---\n[\s\S]*?\n---\n?/, "");
     return marked.parse(stripped, { async: false }) as string;
   }, [draft, splitPreview]);
+
+  const frontmatterRows = useMemo(() => {
+    if (!doc?.meta) return [];
+    const order = ["type", "status", "title", "description", "tags", "x-spec", "x-covers", "x-depends-on", "x-priority", "x-owner", "generated", "verified", "sources", "stale_after", "superseded_by"];
+    const entries = Object.entries(doc.meta).filter(([, v]) => {
+      const s = formatMetaValue(v);
+      return s !== "";
+    });
+    entries.sort(([a], [b]) => {
+      const ia = order.indexOf(a);
+      const ib = order.indexOf(b);
+      if (ia !== -1 || ib !== -1) {
+        return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
+      }
+      return a.localeCompare(b);
+    });
+    return entries.map(([k, v]) => ({ key: k, value: formatMetaValue(v) }));
+  }, [doc?.meta]);
 
   const handleProseClick = async (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;
@@ -332,16 +376,10 @@ export const DocView: React.FC<DocViewProps> = ({
   };
 
   if (loading && !doc) {
-    return <div className="p-8 text-sm text-zinc-400">문서를 불러오는 중...</div>;
+    return <div className="p-8 text-sm text-[var(--tertiary)]">불러오는 중</div>;
   }
   if (!doc) {
-    return (
-      <div className="p-8 max-w-2xl mx-auto">
-        <div className="rounded-xl border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/30 p-4 text-sm text-red-700 dark:text-red-300">
-          {error || "문서를 찾을 수 없습니다"}
-        </div>
-      </div>
-    );
+    return <div className="p-8 max-w-2xl mx-auto text-sm text-[var(--danger)]">{error || "문서 없음"}</div>;
   }
 
   const canVerify = (doc.layer === "knowledge" || doc.layer === "specs") && doc.trust !== "human-reviewed";
@@ -351,67 +389,26 @@ export const DocView: React.FC<DocViewProps> = ({
 
   return (
     <div className="flex flex-col h-full">
-      <div className="sticky top-0 z-10 bg-white/90 dark:bg-zinc-950/90 backdrop-blur border-b border-zinc-200 dark:border-zinc-800 px-5 py-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="sticky top-0 z-10 bg-[var(--bg)] border-b border-[var(--border)] px-6">
+        <div className="max-w-3xl mx-auto flex flex-wrap items-center justify-between gap-2 pt-3">
           <div className="flex items-center gap-1.5 min-w-0">
-            <span className="text-xs font-mono text-zinc-500 dark:text-zinc-400 truncate">{doc.path}</span>
+            <span className="text-xs font-mono text-[var(--tertiary)] truncate">{doc.path}</span>
             <button
               type="button"
               onClick={copyPath}
               title="경로 복사"
-              className="p-1 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-400 shrink-0"
+              className="p-1 rounded hover:bg-[var(--hover)] text-[var(--tertiary)] shrink-0"
             >
               {copied ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
             </button>
           </div>
 
           <div className="flex items-center gap-1.5">
-            <div className="inline-flex items-center p-0.5 rounded-lg bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 mr-1">
-              <button
-                type="button"
-                onClick={() => setTab("read")}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
-                  tab === "read"
-                    ? "bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-2xs"
-                    : "text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200"
-                }`}
-              >
-                <Eye className="w-3.5 h-3.5" />
-                <span>보기</span>
-              </button>
-              {canEdit && (
-                <button
-                  type="button"
-                  onClick={() => setTab("edit")}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
-                    tab === "edit"
-                      ? "bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-2xs"
-                      : "text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200"
-                  }`}
-                >
-                  <Edit3 className="w-3.5 h-3.5" />
-                  <span>편집</span>
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setTab("history")}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
-                  tab === "history"
-                    ? "bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-2xs"
-                    : "text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200"
-                }`}
-              >
-                <History className="w-3.5 h-3.5" />
-                <span>이력</span>
-              </button>
-            </div>
-
             {canVerify && (
               <button
                 type="button"
                 onClick={handleVerify}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-300 dark:hover:bg-emerald-500/25 transition-colors"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold text-[var(--secondary)] hover:bg-[var(--hover)] hover:text-[var(--text)]"
               >
                 <ShieldCheck className="w-3.5 h-3.5" />
                 <span>확인 표시</span>
@@ -422,10 +419,10 @@ export const DocView: React.FC<DocViewProps> = ({
               <button
                 type="button"
                 onClick={handleDoneOrReopen}
-                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold transition-opacity ${
                   doc.status === "done"
-                    ? "bg-zinc-100 text-zinc-700 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-200"
-                    : "bg-indigo-600 text-white hover:bg-indigo-700"
+                    ? "text-[var(--secondary)] hover:bg-[var(--hover)]"
+                    : "bg-[var(--blue)] text-white hover:opacity-90"
                 }`}
               >
                 <CheckCircle2 className="w-3.5 h-3.5" />
@@ -438,26 +435,26 @@ export const DocView: React.FC<DocViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setMenuOpen((v) => !v)}
-                  className="p-1.5 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-500"
+                  className="p-1.5 rounded-lg hover:bg-[var(--hover)] text-[var(--secondary)]"
                   aria-label="더보기"
                 >
                   <MoreHorizontal className="w-4 h-4" />
                 </button>
                 {menuOpen && (
-                  <div className="absolute right-0 mt-1 w-40 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 shadow-lg py-1 z-20 text-xs">
+                  <div className="absolute right-0 mt-1 w-36 rounded-xl bg-[var(--surface)] border border-[var(--border)] shadow-lg py-1 z-20 text-xs">
                     <button
                       type="button"
                       onClick={handleDeprecateOrRestore}
-                      className="w-full flex items-center gap-2 px-3 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                      className="w-full flex items-center gap-2 px-3 py-2 text-left hover:bg-[var(--hover)]"
                     >
                       <Archive className="w-3.5 h-3.5" />
                       <span>{doc.status === "deprecated" ? "복구" : "폐기"}</span>
                     </button>
-                    <div className="my-1 border-t border-zinc-100 dark:border-zinc-800" />
+                    <div className="my-1 border-t border-[var(--border)]" />
                     <button
                       type="button"
                       onClick={handleDelete}
-                      className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
+                      className="w-full flex items-center gap-2 px-3 py-2 text-left text-[var(--danger)] hover:bg-[var(--hover)]"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                       <span>문서 삭제</span>
@@ -468,58 +465,80 @@ export const DocView: React.FC<DocViewProps> = ({
             )}
           </div>
         </div>
+
+        <div className="max-w-3xl mx-auto flex items-center gap-5 mt-1">
+          <button
+            type="button"
+            onClick={() => setTab("read")}
+            className={`py-2.5 text-[13px] font-semibold border-b-2 transition-colors ${
+              tab === "read"
+                ? "border-[var(--blue)] text-[var(--blue)]"
+                : "border-transparent text-[var(--secondary)] hover:text-[var(--text)]"
+            }`}
+          >
+            보기
+          </button>
+          {canEdit && (
+            <button
+              type="button"
+              onClick={() => setTab("edit")}
+              className={`py-2.5 text-[13px] font-semibold border-b-2 transition-colors ${
+                tab === "edit"
+                  ? "border-[var(--blue)] text-[var(--blue)]"
+                  : "border-transparent text-[var(--secondary)] hover:text-[var(--text)]"
+              }`}
+            >
+              편집
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setTab("history")}
+            className={`py-2.5 text-[13px] font-semibold border-b-2 transition-colors ${
+              tab === "history"
+                ? "border-[var(--blue)] text-[var(--blue)]"
+                : "border-transparent text-[var(--secondary)] hover:text-[var(--text)]"
+            }`}
+          >
+            이력
+          </button>
+        </div>
       </div>
 
       {error && (
-        <div className="mx-5 mt-3 rounded-lg border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/30 px-3.5 py-2.5 text-xs text-red-700 dark:text-red-300 flex items-start gap-2 whitespace-pre-wrap">
-          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-          <span>{error}</span>
+        <div className="max-w-3xl mx-auto w-full px-6 pt-3">
+          <div className="rounded-lg bg-red-50 dark:bg-red-950/30 px-3.5 py-2.5 text-xs text-[var(--danger)] flex items-start gap-2 whitespace-pre-wrap">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{error}</span>
+          </div>
         </div>
       )}
 
       {tab === "read" && (
         <div className="flex-1 overflow-y-auto thin-scroll">
-          <div className="max-w-3xl mx-auto px-6 py-7">
-            <div className="flex flex-wrap items-center gap-1.5 mb-4 text-[11.5px]">
-              {doc.type && (
-                <span className="px-2 py-0.5 rounded-md bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 font-medium">
-                  {doc.type}
-                </span>
-              )}
-              {doc.status && (
-                <span className="px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 font-medium">
-                  {doc.status}
-                </span>
-              )}
-              {doc.trust && (
-                <span
-                  className={`px-2 py-0.5 rounded-md font-medium ${
-                    doc.demoted
-                      ? "bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300"
-                      : doc.trust === "human-reviewed"
-                      ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300"
-                      : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400"
-                  }`}
-                >
-                  {doc.demoted ? "재확인 필요" : doc.trust}
-                </span>
-              )}
-              {doc.spec_path && doc.task?.spec && (
-                <button
-                  type="button"
-                  onClick={() => onSelectDoc(doc.spec_path!)}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200"
-                >
-                  <Link2 className="w-3 h-3" />
-                  <span>스펙: {doc.task.spec}</span>
-                </button>
-              )}
-              {doc.tags?.map((tag) => (
-                <span key={tag} className="px-2 py-0.5 rounded-md bg-zinc-100 dark:bg-zinc-800/70 text-zinc-500">
-                  #{tag}
-                </span>
-              ))}
-            </div>
+          <div className="max-w-3xl mx-auto px-6 py-6">
+            {frontmatterRows.length > 0 && (
+              <dl className="mb-6 pb-4 border-b border-[var(--border)] grid grid-cols-[110px_1fr] gap-y-1.5 gap-x-3 text-xs">
+                {frontmatterRows.map((row) => (
+                  <React.Fragment key={row.key}>
+                    <dt className="font-mono text-[var(--tertiary)] truncate">{row.key}</dt>
+                    <dd className="text-[var(--secondary)] break-words">
+                      {row.key === "x-spec" && doc.spec_path ? (
+                        <button
+                          type="button"
+                          onClick={() => onSelectDoc(doc.spec_path!)}
+                          className="text-[var(--blue)] hover:underline"
+                        >
+                          {row.value}
+                        </button>
+                      ) : (
+                        row.value
+                      )}
+                    </dd>
+                  </React.Fragment>
+                ))}
+              </dl>
+            )}
 
             <div
               ref={proseRef}
@@ -529,35 +548,35 @@ export const DocView: React.FC<DocViewProps> = ({
             />
 
             {doc.spec && (
-              <div className="mt-8 pt-6 border-t border-zinc-200 dark:border-zinc-800">
-                <div className="flex items-center justify-between mb-3">
-                  <h2 className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">
+              <div className="mt-8 pt-6 border-t border-[var(--border)]">
+                <div className="flex items-center justify-between mb-2">
+                  <h2 className="text-sm font-semibold">
                     하위 작업 ({doc.spec_tasks?.filter((t) => t.status === "done").length || 0}/{doc.spec_tasks?.length || 0})
                   </h2>
                   <button
                     type="button"
                     onClick={() => onOpenCreate("task", { specId: doc.spec!.id })}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-500/15"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-semibold text-[var(--blue)] hover:bg-[var(--selected)]"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>작업 추가</span>
                   </button>
                 </div>
                 {doc.spec_tasks && doc.spec_tasks.length > 0 ? (
-                  <div className="border border-zinc-200 dark:border-zinc-800 rounded-lg divide-y divide-zinc-200 dark:divide-zinc-800">
+                  <div className="divide-y divide-[var(--border)]">
                     {doc.spec_tasks.map((t) => (
                       <button
                         key={t.path}
                         type="button"
                         onClick={() => onSelectDoc(t.path)}
-                        className="w-full flex items-center gap-2.5 px-3 py-2 text-left text-xs hover:bg-zinc-50 dark:hover:bg-zinc-900/60"
+                        className="w-full flex items-center gap-2.5 py-2.5 px-1 text-left text-[13px] hover:bg-[var(--hover)] rounded-lg"
                       >
                         <TaskStatusIcon status={t.status} />
-                        <span className={`flex-1 truncate font-medium ${t.status === "done" ? "line-through text-zinc-400" : ""}`}>
+                        <span className={`flex-1 truncate ${t.status === "done" ? "line-through text-[var(--tertiary)]" : ""}`}>
                           {t.title || t.id}
                         </span>
                         {t.check_total > 0 && (
-                          <span className="text-zinc-400 tabular-nums">
+                          <span className="text-xs text-[var(--tertiary)] tabular-nums">
                             {t.check_done}/{t.check_total}
                           </span>
                         )}
@@ -565,23 +584,23 @@ export const DocView: React.FC<DocViewProps> = ({
                     ))}
                   </div>
                 ) : (
-                  <p className="text-xs text-zinc-400">연결된 작업이 없습니다.</p>
+                  <p className="text-xs text-[var(--tertiary)] py-2">작업 없음</p>
                 )}
               </div>
             )}
 
             {((doc.outgoing && doc.outgoing.length > 0) || (doc.backlinks && doc.backlinks.length > 0)) && (
-              <div className="mt-8 pt-6 border-t border-zinc-200 dark:border-zinc-800 grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+              <div className="mt-8 pt-6 border-t border-[var(--border)] grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
                 {doc.outgoing && doc.outgoing.length > 0 && (
                   <div>
-                    <h3 className="font-semibold text-zinc-500 dark:text-zinc-400 mb-2">연결된 문서</h3>
+                    <h3 className="font-semibold text-[var(--tertiary)] mb-2">연결된 문서</h3>
                     <div className="space-y-1">
                       {doc.outgoing.map((n) => (
                         <button
                           key={n.path}
                           type="button"
                           onClick={() => onSelectDoc(n.path)}
-                          className="block w-full text-left truncate text-indigo-600 dark:text-indigo-400 hover:underline"
+                          className="block w-full text-left truncate text-[var(--blue)] hover:underline"
                         >
                           {n.title || n.path}
                         </button>
@@ -591,14 +610,14 @@ export const DocView: React.FC<DocViewProps> = ({
                 )}
                 {doc.backlinks && doc.backlinks.length > 0 && (
                   <div>
-                    <h3 className="font-semibold text-zinc-500 dark:text-zinc-400 mb-2">이 문서를 참조하는 문서</h3>
+                    <h3 className="font-semibold text-[var(--tertiary)] mb-2">참조하는 문서</h3>
                     <div className="space-y-1">
                       {doc.backlinks.map((n) => (
                         <button
                           key={n.path}
                           type="button"
                           onClick={() => onSelectDoc(n.path)}
-                          className="block w-full text-left truncate text-indigo-600 dark:text-indigo-400 hover:underline"
+                          className="block w-full text-left truncate text-[var(--blue)] hover:underline"
                         >
                           {n.title || n.path}
                         </button>
@@ -614,42 +633,42 @@ export const DocView: React.FC<DocViewProps> = ({
 
       {tab === "edit" && (
         <div className="flex-1 flex flex-col min-h-0">
-          <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-2 border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900/50 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-6 py-2 border-b border-[var(--border)] bg-[var(--surface-soft)] text-xs">
             <div className="flex items-center gap-3">
               <button
                 type="button"
                 onClick={() => setSplitPreview((v) => !v)}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border transition-colors ${
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg transition-colors ${
                   splitPreview
-                    ? "bg-indigo-50 border-indigo-200 text-indigo-700 dark:bg-indigo-500/15 dark:border-indigo-500/30 dark:text-indigo-300"
-                    : "bg-white dark:bg-zinc-800 border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300"
+                    ? "bg-[var(--selected)] text-[var(--blue)] font-medium"
+                    : "text-[var(--secondary)] hover:bg-[var(--hover)]"
                 }`}
               >
                 <Columns2 className="w-3.5 h-3.5" />
                 <span>분할 미리보기</span>
               </button>
               {(doc.layer === "knowledge" || doc.layer === "specs") && (
-                <label className="inline-flex items-center gap-1.5 text-zinc-600 dark:text-zinc-300 cursor-pointer">
+                <label className="inline-flex items-center gap-1.5 text-[var(--secondary)] cursor-pointer">
                   <input
                     type="checkbox"
                     checked={verifyOnSave}
                     onChange={(e) => setVerifyOnSave(e.target.checked)}
-                    className="rounded accent-indigo-600"
+                    className="rounded accent-[var(--blue)]"
                   />
                   <span>저장 후 확인 표시</span>
                 </label>
               )}
             </div>
             <div className="flex items-center gap-2">
-              <span className="text-zinc-400 hidden sm:inline">⌘S 저장</span>
+              <span className="text-[var(--tertiary)] hidden sm:inline">⌘S</span>
               <button
                 type="button"
                 disabled={saving || !isDirty}
                 onClick={handleSave}
-                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md font-medium bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white transition-colors"
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg font-semibold bg-[var(--blue)] hover:opacity-90 disabled:opacity-35 text-white"
               >
                 <Save className="w-3.5 h-3.5" />
-                <span>{saving ? "저장 중..." : "저장"}</span>
+                <span>{saving ? "저장 중" : "저장"}</span>
               </button>
             </div>
           </div>
@@ -658,10 +677,10 @@ export const DocView: React.FC<DocViewProps> = ({
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               spellCheck={false}
-              className="w-full h-full resize-none p-5 font-mono text-[13px] leading-relaxed bg-white dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 focus:outline-none border-r border-zinc-200 dark:border-zinc-800"
+              className="w-full h-full resize-none p-6 font-mono text-[13px] leading-relaxed bg-[var(--bg)] text-[var(--text)] focus:outline-none border-r border-[var(--border)]"
             />
             {splitPreview && (
-              <div className="h-full overflow-y-auto thin-scroll p-6 bg-zinc-50/40 dark:bg-zinc-900/30">
+              <div className="h-full overflow-y-auto thin-scroll p-6 bg-[var(--surface-soft)]">
                 <div className="ctm-prose max-w-2xl mx-auto" dangerouslySetInnerHTML={{ __html: previewHtml }} />
               </div>
             )}
@@ -670,26 +689,24 @@ export const DocView: React.FC<DocViewProps> = ({
       )}
 
       {tab === "history" && (
-        <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[260px_1fr]">
-          <div className="border-r border-zinc-200 dark:border-zinc-800 overflow-y-auto thin-scroll divide-y divide-zinc-100 dark:divide-zinc-800/70">
+        <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[240px_1fr]">
+          <div className="border-r border-[var(--border)] overflow-y-auto thin-scroll divide-y divide-[var(--border)]">
             {loadingHistory ? (
-              <div className="p-4 text-xs text-zinc-400">이력을 불러오는 중...</div>
+              <div className="p-4 text-xs text-[var(--tertiary)]">불러오는 중</div>
             ) : historyEntries.length === 0 ? (
-              <div className="p-4 text-xs text-zinc-400">기록된 변경 이력이 없습니다</div>
+              <div className="p-4 text-xs text-[var(--tertiary)]">이력 없음</div>
             ) : (
               historyEntries.map((entry) => (
                 <button
                   key={entry.id}
                   type="button"
                   onClick={() => setSelectedCommit(entry.id)}
-                  className={`w-full text-left px-3.5 py-2.5 transition-colors ${
-                    selectedCommit === entry.id
-                      ? "bg-indigo-50 dark:bg-indigo-500/15"
-                      : "hover:bg-zinc-50 dark:hover:bg-zinc-900/60"
+                  className={`w-full text-left px-4 py-2.5 transition-colors ${
+                    selectedCommit === entry.id ? "bg-[var(--selected)]" : "hover:bg-[var(--hover)]"
                   }`}
                 >
-                  <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100 truncate">{entry.subject}</div>
-                  <div className="text-[11px] text-zinc-400 mt-0.5 flex items-center justify-between">
+                  <div className="text-xs font-medium truncate">{entry.subject}</div>
+                  <div className="text-[11px] text-[var(--tertiary)] mt-0.5 flex items-center justify-between">
                     <span>{formatTime(entry.at)}</span>
                     <span className="font-mono">{entry.id.slice(0, 7)}</span>
                   </div>
@@ -700,26 +717,26 @@ export const DocView: React.FC<DocViewProps> = ({
           <div className="overflow-y-auto thin-scroll p-5">
             {selectedCommit && (
               <div className="flex items-center justify-between mb-3">
-                <span className="text-xs font-mono text-zinc-500">{selectedCommit.slice(0, 10)}</span>
+                <span className="text-xs font-mono text-[var(--tertiary)]">{selectedCommit.slice(0, 10)}</span>
                 <button
                   type="button"
                   onClick={() => handleRevert(selectedCommit)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium text-[var(--secondary)] hover:bg-[var(--hover)]"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  <span>이 변경 되돌리기</span>
+                  <span>되돌리기</span>
                 </button>
               </div>
             )}
-            <pre className="text-xs font-mono leading-relaxed p-4 rounded-lg bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 overflow-x-auto">
-              {(diffText || "변경 내용이 없습니다").split("\n").map((line, i) => {
+            <pre className="text-xs font-mono leading-relaxed p-4 rounded-lg bg-[var(--surface-soft)] overflow-x-auto">
+              {(diffText || "변경 없음").split("\n").map((line, i) => {
                 const cls = line.startsWith("+") && !line.startsWith("+++")
                   ? "text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 block px-1 -mx-1"
                   : line.startsWith("-") && !line.startsWith("---")
                   ? "text-red-700 dark:text-red-400 bg-red-500/10 block px-1 -mx-1"
                   : line.startsWith("@@")
-                  ? "text-indigo-600 dark:text-indigo-400 block"
-                  : "text-zinc-600 dark:text-zinc-400 block";
+                  ? "text-[var(--blue)] block"
+                  : "text-[var(--secondary)] block";
                 return (
                   <span key={i} className={cls}>
                     {line || " "}

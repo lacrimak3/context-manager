@@ -1,10 +1,42 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
+:root {
+  color-scheme: light;
+  --bg: #ffffff;
+  --surface: #ffffff;
+  --surface-soft: #f9fafb;
+  --hover: #f2f4f6;
+  --selected: #edf4ff;
+  --text: #191f28;
+  --secondary: #6b7684;
+  --tertiary: #8b95a1;
+  --border: #e5e8eb;
+  --blue: #3182f6;
+  --danger: #c72b32;
+}
+
+.dark {
+  color-scheme: dark;
+  --bg: #17191e;
+  --surface: #1c2026;
+  --surface-soft: #1e2229;
+  --hover: #2a303a;
+  --selected: #1e3652;
+  --text: #f1f3f5;
+  --secondary: #b0b8c1;
+  --tertiary: #8c96a3;
+  --border: #2e343e;
+  --blue: #71aaff;
+  --danger: #ff9696;
+}
+
 @layer base {
   html, body, #root {
     height: 100%;
     margin: 0;
+    background: var(--bg);
+    color: var(--text);
     font-family: -apple-system, BlinkMacSystemFont, "Pretendard Variable", "Pretendard", "Segoe UI", Roboto, "Noto Sans KR", sans-serif;
   }
 }
@@ -24,10 +56,7 @@
   letter-spacing: -0.02em;
   margin: 0 0 1rem;
   padding-bottom: 0.5rem;
-  border-bottom: 1px solid #e4e4e7;
-}
-.dark .ctm-prose h1 {
-  border-bottom-color: #27272a;
+  border-bottom: 1px solid var(--border);
 }
 .ctm-prose h2 {
   font-size: 1.25rem;
@@ -58,17 +87,14 @@
 }
 .ctm-prose li > input[type="checkbox"] {
   margin-right: 0.5rem;
-  accent-color: #4f46e5;
+  accent-color: var(--blue);
   cursor: pointer;
   transform: translateY(1px);
 }
 .ctm-prose a {
-  color: #4f46e5;
+  color: var(--blue);
   text-decoration: underline;
   text-underline-offset: 2px;
-}
-.dark .ctm-prose a {
-  color: #818cf8;
 }
 .ctm-prose code {
   font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;

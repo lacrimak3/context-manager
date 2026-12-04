@@ -117,6 +117,7 @@ export interface DocDetail {
   verified?: ActorTime[];
   outgoing?: Neighbor[];
   backlinks?: Neighbor[];
+  meta?: Record<string, unknown>;
   body: string;
   html: string;
   source: string;
