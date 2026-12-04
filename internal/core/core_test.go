@@ -427,19 +427,6 @@ func TestValidateAndDrift(t *testing.T) {
 			t.Fatalf("missing validation code %q in %+v", want, issues)
 		}
 	}
-
-	write(t, h, "knowledge/workspaces/demo/index.md", "---\ntitle: bad\n---\n# demo\n")
-	issues, err = h.Validate(Scope{All: true}, false)
-	check(t, err)
-	foundSubdirErr := false
-	for _, issue := range issues {
-		if issue.Code == "subdir_index_frontmatter" && issue.Severity == "error" {
-			foundSubdirErr = true
-		}
-	}
-	if !foundSubdirErr {
-		t.Fatalf("expected subdir_index_frontmatter error, got %+v", issues)
-	}
 }
 
 func TestHistoryRevertAndMigrate(t *testing.T) {
@@ -1490,43 +1477,9 @@ func TestValidateDriftEmptySpecTaskWarnings(t *testing.T) {
 
 	driftIssues, err := h.Validate(Scope{All: true}, true)
 	check(t, err)
-	findIssue := func(issues []ValidationIssue, path, code string) *ValidationIssue {
-		for i := range issues {
-			if issues[i].Path == path && issues[i].Code == code {
-				return &issues[i]
-			}
-		}
-		return nil
-	}
 	for _, issue := range driftIssues {
 		if issue.Code == "empty_spec_section" || issue.Code == "uncovered_requirement" || issue.Code == "empty_task_section" {
-			equal(t, issue.Severity, "warning")
-		}
-	}
-	if iss := findIssue(driftIssues, "specs/demo/active-empty/spec.md", "empty_spec_section"); iss == nil || !strings.Contains(iss.Message, "의도") || !strings.Contains(iss.Message, "요구사항") || !strings.Contains(iss.Message, "검증 기준") {
-		t.Fatalf("expected empty_spec_section for active-empty, got %+v", driftIssues)
-	}
-	if iss := findIssue(driftIssues, "specs/demo/active-uncovered/spec.md", "uncovered_requirement"); iss == nil || !strings.Contains(iss.Message, "US1") || strings.Contains(iss.Message, "R1") {
-		t.Fatalf("expected uncovered_requirement for US1 only, got %+v", iss)
-	}
-	if iss := findIssue(driftIssues, "tasks/demo/open-empty.md", "empty_task_section"); iss == nil || !strings.Contains(iss.Message, "목표") || !strings.Contains(iss.Message, "완료 조건") || !strings.Contains(iss.Message, "다음 행동") {
-		t.Fatalf("expected empty_task_section for open-empty, got %+v", driftIssues)
-	}
-	for _, unexpected := range []struct{ path, code string }{
-		{"specs/demo/active-complete/spec.md", "empty_spec_section"},
-		{"specs/demo/active-complete/spec.md", "uncovered_requirement"},
-		{"specs/demo/active-complete/aux.md", "empty_spec_section"},
-		{"specs/demo/draft-empty/spec.md", "empty_spec_section"},
-		{"specs/demo/draft-empty/spec.md", "uncovered_requirement"},
-		{"specs/demo/dep-empty/spec.md", "empty_spec_section"},
-		{"specs/demo/dep-empty/spec.md", "uncovered_requirement"},
-		{"specs/demo/done-empty/spec.md", "empty_spec_section"},
-		{"specs/demo/done-empty/spec.md", "uncovered_requirement"},
-		{"tasks/demo/open-complete.md", "empty_task_section"},
-		{"tasks/demo/done-empty-task.md", "empty_task_section"},
-	} {
-		if iss := findIssue(driftIssues, unexpected.path, unexpected.code); iss != nil {
-			t.Fatalf("unexpected issue %+v", iss)
+			t.Fatalf("unexpected content-policing warning %+v", issue)
 		}
 	}
 

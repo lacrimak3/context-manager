@@ -1,11 +1,9 @@
 package core
 
 import (
-	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -17,8 +15,6 @@ type ValidationIssue struct {
 	Severity string `json:"severity"`
 	Message  string `json:"message"`
 }
-
-var logDateHeading = regexp.MustCompile(`^## (\d{4}-\d{2}-\d{2})$`)
 
 func (h Home) Validate(scope Scope, checkDrift bool) ([]ValidationIssue, error) {
 	issues := []ValidationIssue{}
@@ -39,54 +35,6 @@ func (h Home) Validate(scope Scope, checkDrift bool) ([]ValidationIssue, error) 
 			add(rootIndex, "missing_okf_version", "warning", "루트 index.md에 okf_version이 없습니다")
 		}
 	}
-
-	logPath := knowledgeRoot + "/log.md"
-	if raw, err := os.ReadFile(h.path(logPath)); err == nil {
-		prevDate := ""
-		for _, line := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
-			trimmed := strings.TrimSpace(line)
-			if strings.HasPrefix(trimmed, "## ") {
-				match := logDateHeading.FindStringSubmatch(trimmed)
-				if match == nil {
-					add(logPath, "invalid_log_heading", "error", "log.md 날짜 제목은 '## YYYY-MM-DD' 형식이어야 합니다: "+trimmed)
-					continue
-				}
-				if prevDate != "" && match[1] > prevDate {
-					add(logPath, "log_order", "error", "log.md는 최신 날짜가 위에 와야 합니다: "+match[1]+" > "+prevDate)
-				}
-				prevDate = match[1]
-			}
-		}
-	}
-
-	base := h.path(knowledgeRoot)
-	_ = filepath.WalkDir(base, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		if p != base && strings.HasPrefix(d.Name(), ".") {
-			if d.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if d.IsDir() || !isMarkdown(d.Name()) {
-			return nil
-		}
-		rel, err := filepath.Rel(h.Dir, p)
-		if err != nil {
-			return nil
-		}
-		rel = filepath.ToSlash(rel)
-		if d.Name() == "index.md" && rel != rootIndex {
-			if raw, err := os.ReadFile(p); err == nil {
-				if head, _ := splitFrontmatter(string(raw)); strings.TrimSpace(head) != "" {
-					add(rel, "subdir_index_frontmatter", "error", "하위 폴더 index.md에는 상단 속성(YAML)을 둘 수 없습니다")
-				}
-			}
-		}
-		return nil
-	})
 
 	paths, err := h.walkDocs()
 	if err != nil {
@@ -116,17 +64,6 @@ func (h Home) Validate(scope Scope, checkDrift bool) ([]ValidationIssue, error) 
 					add(rel, "invalid_timestamp", "error", "generated.at이 ISO 8601 형식이 아닙니다: "+doc.Generated.At)
 				}
 			}
-			if checkDrift && !isTaskClosed(task.Status) {
-				missing := []string{}
-				for _, heading := range []string{sectionGoal, sectionDone, sectionNext} {
-					if section(doc.Body, heading) == "" {
-						missing = append(missing, heading)
-					}
-				}
-				if len(missing) > 0 {
-					add(rel, "empty_task_section", "warning", "비어 있는 작업 섹션: "+strings.Join(missing, ", "))
-				}
-			}
 			continue
 		}
 		if layer == LayerSpecs {
@@ -149,15 +86,6 @@ func (h Home) Validate(scope Scope, checkDrift bool) ([]ValidationIssue, error) 
 				specItemsBySpace[space][spec.ID] = idSet
 				if checkDrift && strings.EqualFold(spec.Status, "active") {
 					activeSpecsBySpace[space] = append(activeSpecsBySpace[space], spec)
-					missing := []string{}
-					for _, heading := range []string{sectionIntent, sectionRequirements, sectionVerification} {
-						if section(doc.Body, heading) == "" {
-							missing = append(missing, heading)
-						}
-					}
-					if len(missing) > 0 {
-						add(rel, "empty_spec_section", "warning", "비어 있는 스펙 섹션: "+strings.Join(missing, ", "))
-					}
 				}
 			}
 			if doc.Generated != nil && doc.Generated.At != "" {
@@ -302,32 +230,7 @@ func (h Home) Validate(scope Scope, checkDrift bool) ([]ValidationIssue, error) 
 				}
 			}
 		}
-		for space, specs := range activeSpecsBySpace {
-			coveredBySpec := map[string]map[string]bool{}
-			for _, task := range tasksBySpace[space] {
-				if task.Spec == "" || strings.EqualFold(task.Status, "deprecated") {
-					continue
-				}
-				if coveredBySpec[task.Spec] == nil {
-					coveredBySpec[task.Spec] = map[string]bool{}
-				}
-				for _, cov := range task.Covers {
-					coveredBySpec[task.Spec][cov] = true
-				}
-			}
-			for _, spec := range specs {
-				covered := coveredBySpec[spec.ID]
-				uncovered := []string{}
-				for _, item := range spec.Items {
-					if (item.Kind == "R" || item.Kind == "US") && !covered[item.ID] {
-						uncovered = append(uncovered, item.ID)
-					}
-				}
-				if len(uncovered) > 0 {
-					add(spec.Path, "uncovered_requirement", "warning", "작업에 배정되지 않은 요구사항: "+strings.Join(uncovered, ", "))
-				}
-			}
-		}
+		_ = activeSpecsBySpace
 		desired, err := h.buildIndexes()
 		if err != nil {
 			return nil, err

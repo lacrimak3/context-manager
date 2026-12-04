@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -497,9 +498,17 @@ func firstNonEmpty(values ...string) string {
 
 func taskOf(doc *Doc) Task {
 	id := firstNonEmpty(metaText(doc.Meta, "x-id"), metaText(doc.Meta, "id"))
+	if id == "" && taskSpecSlugFromPath(doc.Path) != "" {
+		id = strings.TrimSuffix(path.Base(doc.Path), path.Ext(doc.Path))
+	}
 	priority := firstNonEmpty(metaText(doc.Meta, "x-priority"), metaText(doc.Meta, "priority"), "normal")
 	owner := firstNonEmpty(metaText(doc.Meta, "x-owner"), metaText(doc.Meta, "owner"))
 	spec := firstNonEmpty(metaText(doc.Meta, "x-spec"), metaText(doc.Meta, "spec"))
+	if spec == "" {
+		if _, explicitEmpty := doc.Meta["x-spec"]; !explicitEmpty {
+			spec = taskSpecSlugFromPath(doc.Path)
+		}
+	}
 	covers := metaStrings(doc.Meta, "x-covers")
 	deps := metaStrings(doc.Meta, "x-depends-on")
 	updated := metaText(doc.Meta, "updated")
@@ -650,6 +659,11 @@ func (h Home) resolveTaskForEdit(space, target string) (string, Task, string, er
 		}
 		raw, err := os.ReadFile(h.path(rel))
 		if os.IsNotExist(err) {
+			if found, findErr := h.findTask(docSpace, strings.TrimSuffix(path.Base(rel), path.Ext(rel))); findErr == nil {
+				if raw2, readErr := os.ReadFile(h.path(found.Path)); readErr == nil {
+					return docSpace, found, string(raw2), nil
+				}
+			}
 			return "", Task{}, "", errf("%w: 작업 %s", ErrNotFound, rel)
 		}
 		if err != nil {
@@ -795,28 +809,36 @@ func (h Home) TaskAdd(space, title string, in TaskInput) (Task, error) {
 		return Task{}, err
 	}
 	defer unlock()
+	existingIDs := map[string]bool{}
+	if existingTasks, err := h.TasksFiltered(space, "", true); err == nil {
+		for _, t := range existingTasks {
+			if t.ID != "" {
+				existingIDs[t.ID] = true
+			}
+		}
+	}
+	specID := ""
+	if in.Spec.Set {
+		specID = in.Spec.Value
+	}
 	id := ""
 	if in.ID.Set && strings.TrimSpace(in.ID.Value) != "" {
 		id = strings.TrimSpace(in.ID.Value)
 		if err := ValidateTaskID(id); err != nil {
 			return Task{}, err
 		}
-		if _, err := os.Stat(h.path(taskSpaceRoot(space) + "/" + id + ".md")); err == nil {
+		if existingIDs[id] {
 			return Task{}, errf("이미 존재하는 작업 ID입니다: %s", id)
 		}
 	} else {
 		base := slugifyTaskID(title)
 		id = base
 		for n := 2; ; n++ {
-			if _, err := os.Stat(h.path(taskSpaceRoot(space) + "/" + id + ".md")); os.IsNotExist(err) {
+			if !existingIDs[id] {
 				break
 			}
 			id = fmt.Sprintf("%s-%d", base, n)
 		}
-	}
-	specID := ""
-	if in.Spec.Set {
-		specID = in.Spec.Value
 	}
 	var covers, deps []string
 	if in.Covers.Set {
@@ -829,6 +851,9 @@ func (h Home) TaskAdd(space, title string, in TaskInput) (Task, error) {
 		return Task{}, err
 	}
 	rel := taskSpaceRoot(space) + "/" + id + ".md"
+	if specID != "" {
+		rel = specTasksDir(space, specID) + "/" + id + ".md"
+	}
 	base := header([2]string{"type", "task"}, [2]string{"title", title}, [2]string{"status", "todo"}, [2]string{"x-id", id}, [2]string{"x-priority", "normal"}) +
 		"\n# " + title + "\n\n## " + sectionGoal + "\n\n## " + sectionDone + "\n\n## " + sectionCurrent + "\n\n## " + sectionNext + "\n"
 	source, err := applyTask(base, in, time.Now().UTC())
@@ -918,6 +943,17 @@ func (h Home) TaskUpdate(space, target string, in TaskInput) (Task, error) {
 	}
 	if err := writeFile(h.path(task.Path), source); err != nil {
 		return task, err
+	}
+	if in.Spec.Set && specID == "" && taskSpecSlugFromPath(task.Path) != "" {
+		if detached, updErr := updateFrontmatter(source, func(mapping *yaml.Node) error {
+			setMappingNode(mapping, "x-spec", stringNode(""))
+			return nil
+		}); updErr == nil {
+			source = detached
+			if err := writeFile(h.path(task.Path), source); err != nil {
+				return task, err
+			}
+		}
 	}
 	if reopenParentSpec {
 		if err := writeFile(h.path(matchedSpec.Path), specSource); err != nil {

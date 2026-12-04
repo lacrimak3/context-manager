@@ -523,6 +523,16 @@ func (h Home) resolvePath(target, space string) (string, error) {
 			taskSpaceRoot(space)+"/"+target,
 			taskSpaceRoot(space)+"/"+target+".md",
 		)
+		if entries, err := os.ReadDir(h.path(specSpaceRoot(space))); err == nil {
+			for _, entry := range entries {
+				if entry.IsDir() && ValidateSpecID(entry.Name()) == nil {
+					candidates = append(candidates,
+						specTasksDir(space, entry.Name())+"/"+target,
+						specTasksDir(space, entry.Name())+"/"+target+".md",
+					)
+				}
+			}
+		}
 	}
 	fallback := ""
 	for _, candidate := range candidates {

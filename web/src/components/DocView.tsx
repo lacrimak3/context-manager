@@ -1,0 +1,735 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { marked } from "marked";
+import {
+  AlertTriangle,
+  Archive,
+  Check,
+  CheckCircle2,
+  Columns2,
+  Copy,
+  Edit3,
+  Eye,
+  History,
+  Link2,
+  MoreHorizontal,
+  Plus,
+  RotateCcw,
+  Save,
+  ShieldCheck,
+  Trash2,
+} from "lucide-react";
+import { apiGet, apiPost, ApiError } from "../api";
+import type { CommitEntry, DocDetail } from "../types";
+import { TaskStatusIcon } from "./Sidebar";
+
+interface DocViewProps {
+  path: string;
+  onSelectDoc: (path: string) => void;
+  onRefreshTree: () => void;
+  onDeleted: () => void;
+  onOpenCreate: (kind: "doc" | "spec" | "task", opts?: { specId?: string }) => void;
+  onToast: (msg: string) => void;
+}
+
+type DocTab = "read" | "edit" | "history";
+
+function resolveRelativeLink(currentPath: string, href: string): string | null {
+  if (!href || href.startsWith("#") || /^[a-z]+:/i.test(href)) return null;
+  const clean = href.split("#")[0].split("?")[0];
+  if (!clean) return null;
+  if (clean.startsWith("/")) {
+    const trimmed = clean.replace(/^\/+/, "");
+    if (trimmed.startsWith("knowledge/") || trimmed.startsWith("specs/") || trimmed.startsWith("tasks/")) {
+      return trimmed;
+    }
+    return "knowledge/" + trimmed;
+  }
+  const parts = currentPath.split("/").slice(0, -1);
+  for (const seg of clean.split("/")) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") parts.pop();
+    else parts.push(seg);
+  }
+  return parts.join("/");
+}
+
+function formatTime(unixSec: number): string {
+  const d = new Date(unixSec * 1000);
+  return d.toLocaleString("ko-KR", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+export const DocView: React.FC<DocViewProps> = ({
+  path,
+  onSelectDoc,
+  onRefreshTree,
+  onDeleted,
+  onOpenCreate,
+  onToast,
+}) => {
+  const [doc, setDoc] = useState<DocDetail | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [tab, setTab] = useState<DocTab>("read");
+  const [draft, setDraft] = useState("");
+  const [verifyOnSave, setVerifyOnSave] = useState(true);
+  const [splitPreview, setSplitPreview] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [historyEntries, setHistoryEntries] = useState<CommitEntry[]>([]);
+  const [selectedCommit, setSelectedCommit] = useState<string>("");
+  const [diffText, setDiffText] = useState("");
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const proseRef = useRef<HTMLDivElement>(null);
+
+  const loadDoc = async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const data = await apiGet<DocDetail>("doc", { path });
+      setDoc(data);
+      setDraft(data.source || "");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "문서를 불러올 수 없습니다");
+      setDoc(null);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    setTab("read");
+    setMenuOpen(false);
+    setHistoryEntries([]);
+    setSelectedCommit("");
+    setDiffText("");
+    void loadDoc();
+  }, [path]);
+
+  useEffect(() => {
+    if (tab !== "history" || !doc) return;
+    let cancelled = false;
+    setLoadingHistory(true);
+    apiGet<{ entries: CommitEntry[] }>("doc-history", { path: doc.path })
+      .then((res) => {
+        if (cancelled) return;
+        const list = res.entries || [];
+        setHistoryEntries(list);
+        if (list.length > 0) {
+          setSelectedCommit(list[0].id);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLoadingHistory(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tab, doc?.path]);
+
+  useEffect(() => {
+    if (tab !== "history" || !doc || !selectedCommit) return;
+    let cancelled = false;
+    apiGet<{ diff: string }>("doc-diff", { path: doc.path, id: selectedCommit })
+      .then((res) => {
+        if (!cancelled) setDiffText(res.diff || "");
+      })
+      .catch(() => {
+        if (!cancelled) setDiffText("");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tab, doc?.path, selectedCommit]);
+
+  const handleSave = async () => {
+    if (!doc || saving) return;
+    setSaving(true);
+    setError("");
+    try {
+      await apiPost("doc-save", {
+        path: doc.path,
+        content: draft,
+        base: doc.base,
+        by: "human",
+        verify: verifyOnSave,
+      });
+      onToast("저장했습니다");
+      await loadDoc();
+      onRefreshTree();
+      setTab("read");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "저장에 실패했습니다");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  useEffect(() => {
+    if (tab !== "edit") return;
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        void handleSave();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  const previewHtml = useMemo(() => {
+    if (!splitPreview) return "";
+    const stripped = draft.replace(/^---\n[\s\S]*?\n---\n?/, "");
+    return marked.parse(stripped, { async: false }) as string;
+  }, [draft, splitPreview]);
+
+  const handleProseClick = async (e: React.MouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement;
+    if (target.tagName === "INPUT" && (target as HTMLInputElement).type === "checkbox" && doc?.task) {
+      const box = target as HTMLInputElement;
+      const boxes = Array.from(proseRef.current?.querySelectorAll('input[type="checkbox"]') || []);
+      const idx = boxes.indexOf(box);
+      if (idx >= 0) {
+        try {
+          await apiPost("task-check", {
+            path: doc.path,
+            items: [{ index: idx + 1 }],
+            checked: box.checked,
+            by: "human",
+          });
+          await loadDoc();
+          onRefreshTree();
+        } catch (err) {
+          box.checked = !box.checked;
+          setError(err instanceof Error ? err.message : "체크 변경에 실패했습니다");
+        }
+      }
+      return;
+    }
+    const anchor = target.closest("a");
+    if (anchor && doc) {
+      const href = anchor.getAttribute("href") || "";
+      const resolved = resolveRelativeLink(doc.path, href);
+      if (resolved) {
+        e.preventDefault();
+        onSelectDoc(resolved);
+      }
+    }
+  };
+
+  const handleVerify = async () => {
+    if (!doc) return;
+    try {
+      await apiPost("doc-verify", { path: doc.path, by: "human" });
+      onToast("확인 표시했습니다");
+      await loadDoc();
+      onRefreshTree();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "확인 표시에 실패했습니다");
+    }
+  };
+
+  const handleDoneOrReopen = async () => {
+    if (!doc) return;
+    setError("");
+    try {
+      if (doc.layer === "specs") {
+        if (doc.status === "done") {
+          await apiPost("spec-status", { path: doc.path, status: "active" });
+          onToast("스펙을 다시 열었습니다");
+        } else {
+          await apiPost("spec-done", { path: doc.path });
+          onToast("스펙을 완료했습니다");
+        }
+      } else if (doc.layer === "tasks") {
+        if (doc.status === "done") {
+          await apiPost("task-update", { path: doc.path, status: "todo", by: "human" });
+          onToast("작업을 다시 열었습니다");
+        } else {
+          await apiPost("task-done", { path: doc.path, by: "human" });
+          onToast("작업을 완료했습니다");
+        }
+      }
+      await loadDoc();
+      onRefreshTree();
+    } catch (err) {
+      if (err instanceof ApiError && err.items && err.items.length > 0) {
+        setError(err.message);
+      } else {
+        setError(err instanceof Error ? err.message : "상태 변경에 실패했습니다");
+      }
+    }
+  };
+
+  const handleDeprecateOrRestore = async () => {
+    if (!doc) return;
+    setMenuOpen(false);
+    try {
+      if (doc.status === "deprecated") {
+        if (doc.layer === "specs") {
+          await apiPost("spec-status", { path: doc.path, status: "active" });
+        } else if (doc.layer === "tasks") {
+          await apiPost("task-update", { path: doc.path, status: "todo", by: "human" });
+        } else {
+          await apiPost("doc-restore", { path: doc.path });
+        }
+        onToast("복구했습니다");
+      } else {
+        if (doc.layer === "specs") {
+          await apiPost("spec-status", { path: doc.path, status: "deprecated" });
+        } else if (doc.layer === "tasks") {
+          await apiPost("task-update", { path: doc.path, status: "deprecated", by: "human" });
+        } else {
+          await apiPost("doc-deprecate", { path: doc.path });
+        }
+        onToast("폐기했습니다");
+      }
+      await loadDoc();
+      onRefreshTree();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "처리에 실패했습니다");
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!doc) return;
+    setMenuOpen(false);
+    if (!window.confirm(`"${doc.title}" 문서를 삭제할까요? (Git 이력에는 남습니다)`)) return;
+    try {
+      await apiPost("doc-delete", { path: doc.path });
+      onToast("문서를 삭제했습니다");
+      onRefreshTree();
+      onDeleted();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "삭제에 실패했습니다");
+    }
+  };
+
+  const handleRevert = async (commitId: string) => {
+    if (!window.confirm("이 변경을 되돌릴까요?")) return;
+    try {
+      await apiPost("history-revert", { id: commitId });
+      onToast("변경 이력을 되돌렸습니다");
+      await loadDoc();
+      onRefreshTree();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "되돌리기에 실패했습니다");
+    }
+  };
+
+  const copyPath = () => {
+    if (!doc) return;
+    void navigator.clipboard?.writeText(doc.path);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
+  };
+
+  if (loading && !doc) {
+    return <div className="p-8 text-sm text-zinc-400">문서를 불러오는 중...</div>;
+  }
+  if (!doc) {
+    return (
+      <div className="p-8 max-w-2xl mx-auto">
+        <div className="rounded-xl border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/30 p-4 text-sm text-red-700 dark:text-red-300">
+          {error || "문서를 찾을 수 없습니다"}
+        </div>
+      </div>
+    );
+  }
+
+  const canVerify = (doc.layer === "knowledge" || doc.layer === "specs") && doc.trust !== "human-reviewed";
+  const canEdit = doc.path !== "knowledge/index.md" && !doc.path.endsWith("/index.md") && doc.path !== "knowledge/log.md";
+  const isSpecOrTask = doc.layer === "specs" || doc.layer === "tasks";
+  const isDirty = draft !== (doc.source || "");
+
+  return (
+    <div className="flex flex-col h-full">
+      <div className="sticky top-0 z-10 bg-white/90 dark:bg-zinc-950/90 backdrop-blur border-b border-zinc-200 dark:border-zinc-800 px-5 py-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="text-xs font-mono text-zinc-500 dark:text-zinc-400 truncate">{doc.path}</span>
+            <button
+              type="button"
+              onClick={copyPath}
+              title="경로 복사"
+              className="p-1 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-400 shrink-0"
+            >
+              {copied ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <div className="inline-flex items-center p-0.5 rounded-lg bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 mr-1">
+              <button
+                type="button"
+                onClick={() => setTab("read")}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
+                  tab === "read"
+                    ? "bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-2xs"
+                    : "text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200"
+                }`}
+              >
+                <Eye className="w-3.5 h-3.5" />
+                <span>보기</span>
+              </button>
+              {canEdit && (
+                <button
+                  type="button"
+                  onClick={() => setTab("edit")}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
+                    tab === "edit"
+                      ? "bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-2xs"
+                      : "text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200"
+                  }`}
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                  <span>편집</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setTab("history")}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
+                  tab === "history"
+                    ? "bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-2xs"
+                    : "text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200"
+                }`}
+              >
+                <History className="w-3.5 h-3.5" />
+                <span>이력</span>
+              </button>
+            </div>
+
+            {canVerify && (
+              <button
+                type="button"
+                onClick={handleVerify}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-300 dark:hover:bg-emerald-500/25 transition-colors"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>확인 표시</span>
+              </button>
+            )}
+
+            {isSpecOrTask && (
+              <button
+                type="button"
+                onClick={handleDoneOrReopen}
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                  doc.status === "done"
+                    ? "bg-zinc-100 text-zinc-700 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-200"
+                    : "bg-indigo-600 text-white hover:bg-indigo-700"
+                }`}
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>{doc.status === "done" ? "재오픈" : "완료"}</span>
+              </button>
+            )}
+
+            {canEdit && (
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setMenuOpen((v) => !v)}
+                  className="p-1.5 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-500"
+                  aria-label="더보기"
+                >
+                  <MoreHorizontal className="w-4 h-4" />
+                </button>
+                {menuOpen && (
+                  <div className="absolute right-0 mt-1 w-40 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 shadow-lg py-1 z-20 text-xs">
+                    <button
+                      type="button"
+                      onClick={handleDeprecateOrRestore}
+                      className="w-full flex items-center gap-2 px-3 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                    >
+                      <Archive className="w-3.5 h-3.5" />
+                      <span>{doc.status === "deprecated" ? "복구" : "폐기"}</span>
+                    </button>
+                    <div className="my-1 border-t border-zinc-100 dark:border-zinc-800" />
+                    <button
+                      type="button"
+                      onClick={handleDelete}
+                      className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>문서 삭제</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {error && (
+        <div className="mx-5 mt-3 rounded-lg border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/30 px-3.5 py-2.5 text-xs text-red-700 dark:text-red-300 flex items-start gap-2 whitespace-pre-wrap">
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+          <span>{error}</span>
+        </div>
+      )}
+
+      {tab === "read" && (
+        <div className="flex-1 overflow-y-auto thin-scroll">
+          <div className="max-w-3xl mx-auto px-6 py-7">
+            <div className="flex flex-wrap items-center gap-1.5 mb-4 text-[11.5px]">
+              {doc.type && (
+                <span className="px-2 py-0.5 rounded-md bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 font-medium">
+                  {doc.type}
+                </span>
+              )}
+              {doc.status && (
+                <span className="px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 font-medium">
+                  {doc.status}
+                </span>
+              )}
+              {doc.trust && (
+                <span
+                  className={`px-2 py-0.5 rounded-md font-medium ${
+                    doc.demoted
+                      ? "bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300"
+                      : doc.trust === "human-reviewed"
+                      ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300"
+                      : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400"
+                  }`}
+                >
+                  {doc.demoted ? "재확인 필요" : doc.trust}
+                </span>
+              )}
+              {doc.spec_path && doc.task?.spec && (
+                <button
+                  type="button"
+                  onClick={() => onSelectDoc(doc.spec_path!)}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200"
+                >
+                  <Link2 className="w-3 h-3" />
+                  <span>스펙: {doc.task.spec}</span>
+                </button>
+              )}
+              {doc.tags?.map((tag) => (
+                <span key={tag} className="px-2 py-0.5 rounded-md bg-zinc-100 dark:bg-zinc-800/70 text-zinc-500">
+                  #{tag}
+                </span>
+              ))}
+            </div>
+
+            <div
+              ref={proseRef}
+              onClick={handleProseClick}
+              className="ctm-prose"
+              dangerouslySetInnerHTML={{ __html: doc.html }}
+            />
+
+            {doc.spec && (
+              <div className="mt-8 pt-6 border-t border-zinc-200 dark:border-zinc-800">
+                <div className="flex items-center justify-between mb-3">
+                  <h2 className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">
+                    하위 작업 ({doc.spec_tasks?.filter((t) => t.status === "done").length || 0}/{doc.spec_tasks?.length || 0})
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => onOpenCreate("task", { specId: doc.spec!.id })}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-500/15"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>작업 추가</span>
+                  </button>
+                </div>
+                {doc.spec_tasks && doc.spec_tasks.length > 0 ? (
+                  <div className="border border-zinc-200 dark:border-zinc-800 rounded-lg divide-y divide-zinc-200 dark:divide-zinc-800">
+                    {doc.spec_tasks.map((t) => (
+                      <button
+                        key={t.path}
+                        type="button"
+                        onClick={() => onSelectDoc(t.path)}
+                        className="w-full flex items-center gap-2.5 px-3 py-2 text-left text-xs hover:bg-zinc-50 dark:hover:bg-zinc-900/60"
+                      >
+                        <TaskStatusIcon status={t.status} />
+                        <span className={`flex-1 truncate font-medium ${t.status === "done" ? "line-through text-zinc-400" : ""}`}>
+                          {t.title || t.id}
+                        </span>
+                        {t.check_total > 0 && (
+                          <span className="text-zinc-400 tabular-nums">
+                            {t.check_done}/{t.check_total}
+                          </span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-xs text-zinc-400">연결된 작업이 없습니다.</p>
+                )}
+              </div>
+            )}
+
+            {((doc.outgoing && doc.outgoing.length > 0) || (doc.backlinks && doc.backlinks.length > 0)) && (
+              <div className="mt-8 pt-6 border-t border-zinc-200 dark:border-zinc-800 grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+                {doc.outgoing && doc.outgoing.length > 0 && (
+                  <div>
+                    <h3 className="font-semibold text-zinc-500 dark:text-zinc-400 mb-2">연결된 문서</h3>
+                    <div className="space-y-1">
+                      {doc.outgoing.map((n) => (
+                        <button
+                          key={n.path}
+                          type="button"
+                          onClick={() => onSelectDoc(n.path)}
+                          className="block w-full text-left truncate text-indigo-600 dark:text-indigo-400 hover:underline"
+                        >
+                          {n.title || n.path}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {doc.backlinks && doc.backlinks.length > 0 && (
+                  <div>
+                    <h3 className="font-semibold text-zinc-500 dark:text-zinc-400 mb-2">이 문서를 참조하는 문서</h3>
+                    <div className="space-y-1">
+                      {doc.backlinks.map((n) => (
+                        <button
+                          key={n.path}
+                          type="button"
+                          onClick={() => onSelectDoc(n.path)}
+                          className="block w-full text-left truncate text-indigo-600 dark:text-indigo-400 hover:underline"
+                        >
+                          {n.title || n.path}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {tab === "edit" && (
+        <div className="flex-1 flex flex-col min-h-0">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-2 border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900/50 text-xs">
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setSplitPreview((v) => !v)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border transition-colors ${
+                  splitPreview
+                    ? "bg-indigo-50 border-indigo-200 text-indigo-700 dark:bg-indigo-500/15 dark:border-indigo-500/30 dark:text-indigo-300"
+                    : "bg-white dark:bg-zinc-800 border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300"
+                }`}
+              >
+                <Columns2 className="w-3.5 h-3.5" />
+                <span>분할 미리보기</span>
+              </button>
+              {(doc.layer === "knowledge" || doc.layer === "specs") && (
+                <label className="inline-flex items-center gap-1.5 text-zinc-600 dark:text-zinc-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={verifyOnSave}
+                    onChange={(e) => setVerifyOnSave(e.target.checked)}
+                    className="rounded accent-indigo-600"
+                  />
+                  <span>저장 후 확인 표시</span>
+                </label>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="text-zinc-400 hidden sm:inline">⌘S 저장</span>
+              <button
+                type="button"
+                disabled={saving || !isDirty}
+                onClick={handleSave}
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md font-medium bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white transition-colors"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>{saving ? "저장 중..." : "저장"}</span>
+              </button>
+            </div>
+          </div>
+          <div className={`flex-1 min-h-0 grid ${splitPreview ? "grid-cols-1 lg:grid-cols-2" : "grid-cols-1"}`}>
+            <textarea
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              spellCheck={false}
+              className="w-full h-full resize-none p-5 font-mono text-[13px] leading-relaxed bg-white dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 focus:outline-none border-r border-zinc-200 dark:border-zinc-800"
+            />
+            {splitPreview && (
+              <div className="h-full overflow-y-auto thin-scroll p-6 bg-zinc-50/40 dark:bg-zinc-900/30">
+                <div className="ctm-prose max-w-2xl mx-auto" dangerouslySetInnerHTML={{ __html: previewHtml }} />
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {tab === "history" && (
+        <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[260px_1fr]">
+          <div className="border-r border-zinc-200 dark:border-zinc-800 overflow-y-auto thin-scroll divide-y divide-zinc-100 dark:divide-zinc-800/70">
+            {loadingHistory ? (
+              <div className="p-4 text-xs text-zinc-400">이력을 불러오는 중...</div>
+            ) : historyEntries.length === 0 ? (
+              <div className="p-4 text-xs text-zinc-400">기록된 변경 이력이 없습니다</div>
+            ) : (
+              historyEntries.map((entry) => (
+                <button
+                  key={entry.id}
+                  type="button"
+                  onClick={() => setSelectedCommit(entry.id)}
+                  className={`w-full text-left px-3.5 py-2.5 transition-colors ${
+                    selectedCommit === entry.id
+                      ? "bg-indigo-50 dark:bg-indigo-500/15"
+                      : "hover:bg-zinc-50 dark:hover:bg-zinc-900/60"
+                  }`}
+                >
+                  <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100 truncate">{entry.subject}</div>
+                  <div className="text-[11px] text-zinc-400 mt-0.5 flex items-center justify-between">
+                    <span>{formatTime(entry.at)}</span>
+                    <span className="font-mono">{entry.id.slice(0, 7)}</span>
+                  </div>
+                </button>
+              ))
+            )}
+          </div>
+          <div className="overflow-y-auto thin-scroll p-5">
+            {selectedCommit && (
+              <div className="flex items-center justify-between mb-3">
+                <span className="text-xs font-mono text-zinc-500">{selectedCommit.slice(0, 10)}</span>
+                <button
+                  type="button"
+                  onClick={() => handleRevert(selectedCommit)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>이 변경 되돌리기</span>
+                </button>
+              </div>
+            )}
+            <pre className="text-xs font-mono leading-relaxed p-4 rounded-lg bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 overflow-x-auto">
+              {(diffText || "변경 내용이 없습니다").split("\n").map((line, i) => {
+                const cls = line.startsWith("+") && !line.startsWith("+++")
+                  ? "text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 block px-1 -mx-1"
+                  : line.startsWith("-") && !line.startsWith("---")
+                  ? "text-red-700 dark:text-red-400 bg-red-500/10 block px-1 -mx-1"
+                  : line.startsWith("@@")
+                  ? "text-indigo-600 dark:text-indigo-400 block"
+                  : "text-zinc-600 dark:text-zinc-400 block";
+                return (
+                  <span key={i} className={cls}>
+                    {line || " "}
+                  </span>
+                );
+              })}
+            </pre>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

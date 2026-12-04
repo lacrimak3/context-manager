@@ -787,18 +787,28 @@ func (h Home) SpecResolveQuestion(space, target, qid, answer, by string) (Spec, 
 
 func (h Home) removeSpecUnlocked(space, slug string) (commitPaths []string, err error) {
 	dirRel := specDir(space, slug)
+	tasksDirRel := specTasksDir(space, slug)
 	commitPaths = []string{}
+	hasSubTasks := false
 	_ = filepath.WalkDir(h.path(dirRel), func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil || d.IsDir() {
 			return nil
 		}
 		if rel, relErr := filepath.Rel(h.Dir, p); relErr == nil {
-			commitPaths = append(commitPaths, filepath.ToSlash(rel))
+			slashed := filepath.ToSlash(rel)
+			if strings.HasPrefix(slashed, tasksDirRel+"/") {
+				hasSubTasks = true
+				return nil
+			}
+			commitPaths = append(commitPaths, slashed)
+			_ = os.Remove(p)
 		}
 		return nil
 	})
-	if err = os.RemoveAll(h.path(dirRel)); err != nil {
-		return nil, err
+	if !hasSubTasks {
+		if err = os.RemoveAll(h.path(dirRel)); err != nil {
+			return nil, err
+		}
 	}
 	view, err := h.Load(Scope{Spaces: []string{space}})
 	if err != nil {
@@ -810,7 +820,11 @@ func (h Home) removeSpecUnlocked(space, slug string) (commitPaths []string, err 
 			return nil, readErr
 		}
 		detached, updErr := updateFrontmatter(string(raw), func(mapping *yaml.Node) error {
-			removeMappingKey(mapping, "x-spec")
+			if taskSpecSlugFromPath(task.Path) != "" {
+				setMappingNode(mapping, "x-spec", stringNode(""))
+			} else {
+				removeMappingKey(mapping, "x-spec")
+			}
 			removeMappingKey(mapping, "spec")
 			removeMappingKey(mapping, "x-covers")
 			return nil

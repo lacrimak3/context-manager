@@ -193,17 +193,11 @@ func TestTaskDeprecatedSpecAndDependencyIntegration(t *testing.T) {
 
 	driftIssues, err := h.Validate(Scope{Spaces: []string{"demo"}}, true)
 	check(t, err)
-	foundUncovered, foundDepWarn := false, false
+	foundDepWarn := false
 	for _, iss := range driftIssues {
-		if iss.Path == spec.Path && iss.Code == "uncovered_requirement" && strings.Contains(iss.Message, "R2") {
-			foundUncovered = true
-		}
 		if iss.Path == taskC.Path && iss.Code == "deprecated_dependency" && strings.Contains(iss.Message, taskB.ID) {
 			foundDepWarn = true
 		}
-	}
-	if !foundUncovered {
-		t.Fatalf("expected uncovered_requirement for R2 when task-b is deprecated: %+v", driftIssues)
 	}
 	if !foundDepWarn {
 		t.Fatalf("expected deprecated_dependency warning on task-c: %+v", driftIssues)

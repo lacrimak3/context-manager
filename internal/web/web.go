@@ -143,6 +143,62 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 	switch {
 	case operation == "overview" && !post:
 		return h.Overview()
+	case operation == "tree" && !post:
+		space, err := core.ParseSpace(get("id"))
+		if err != nil {
+			return nil, err
+		}
+		return h.WorkspaceTree(space)
+	case operation == "doc-save" && post:
+		var request struct {
+			Path    string `json:"path"`
+			Content string `json:"content"`
+			Base    string `json:"base"`
+			By      string `json:"by"`
+			Verify  bool   `json:"verify"`
+		}
+		if err := decode(&request); err != nil {
+			return nil, err
+		}
+		doc, err := h.SaveRawDoc(request.Path, request.Content, request.Base, request.By, request.Verify)
+		if err != nil {
+			return nil, err
+		}
+		return object{"path": doc.Path, "status": doc.Status, "trust": doc.Trust, "demoted": doc.Demoted, "base": doc.Base}, nil
+	case operation == "doc-create" && post:
+		var request struct {
+			Space string `json:"space"`
+			Kind  string `json:"kind"`
+			Path  string `json:"path"`
+			Title string `json:"title"`
+			Spec  string `json:"spec"`
+			Body  string `json:"body"`
+			By    string `json:"by"`
+		}
+		if err := decode(&request); err != nil {
+			return nil, err
+		}
+		space := strings.TrimSpace(request.Space)
+		if space == "shared" {
+			space = ""
+		}
+		doc, err := h.CreateDoc(space, request.Kind, request.Path, request.Title, request.Spec, request.Body, request.By)
+		if err != nil {
+			return nil, err
+		}
+		return object{"path": doc.Path, "title": doc.Title, "layer": doc.Layer}, nil
+	case operation == "doc-history" && !post:
+		entries, err := h.History("", get("path"), 50)
+		if err != nil {
+			return nil, err
+		}
+		return object{"entries": entries}, nil
+	case operation == "doc-diff" && !post:
+		entry, diff, err := h.DocCommitDiff(get("path"), get("id"))
+		if err != nil {
+			return nil, err
+		}
+		return object{"entry": entry, "diff": diff}, nil
 	case operation == "attention-count" && !post:
 		report, err := h.Attention(core.Scope{All: true})
 		if err != nil {

@@ -1,2 +1,4 @@
 /ctm
 /.test-home/
+web/node_modules/
+web/dist/

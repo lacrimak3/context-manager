@@ -1,0 +1,149 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  html, body, #root {
+    height: 100%;
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Pretendard Variable", "Pretendard", "Segoe UI", Roboto, "Noto Sans KR", sans-serif;
+  }
+}
+
+.ctm-prose {
+  color: inherit;
+  font-size: 0.9375rem;
+  line-height: 1.72;
+  word-break: break-word;
+}
+.ctm-prose > :first-child {
+  margin-top: 0;
+}
+.ctm-prose h1 {
+  font-size: 1.65rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin: 0 0 1rem;
+  padding-bottom: 0.5rem;
+  border-bottom: 1px solid #e4e4e7;
+}
+.dark .ctm-prose h1 {
+  border-bottom-color: #27272a;
+}
+.ctm-prose h2 {
+  font-size: 1.25rem;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  margin: 1.75rem 0 0.75rem;
+}
+.ctm-prose h3 {
+  font-size: 1.05rem;
+  font-weight: 600;
+  margin: 1.35rem 0 0.5rem;
+}
+.ctm-prose p {
+  margin: 0.75rem 0;
+}
+.ctm-prose ul, .ctm-prose ol {
+  margin: 0.75rem 0;
+  padding-left: 1.5rem;
+}
+.ctm-prose ul {
+  list-style-type: disc;
+}
+.ctm-prose ol {
+  list-style-type: decimal;
+}
+.ctm-prose li {
+  margin: 0.3rem 0;
+}
+.ctm-prose li > input[type="checkbox"] {
+  margin-right: 0.5rem;
+  accent-color: #4f46e5;
+  cursor: pointer;
+  transform: translateY(1px);
+}
+.ctm-prose a {
+  color: #4f46e5;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.dark .ctm-prose a {
+  color: #818cf8;
+}
+.ctm-prose code {
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 0.84em;
+  padding: 0.15em 0.38em;
+  border-radius: 0.3rem;
+  background: rgba(113, 113, 122, 0.12);
+}
+.ctm-prose pre {
+  margin: 1rem 0;
+  padding: 0.875rem 1rem;
+  border-radius: 0.5rem;
+  overflow-x: auto;
+  background: #f4f4f5;
+  border: 1px solid #e4e4e7;
+  font-size: 0.825rem;
+  line-height: 1.55;
+}
+.dark .ctm-prose pre {
+  background: #18181b;
+  border-color: #27272a;
+}
+.ctm-prose pre code {
+  background: transparent;
+  padding: 0;
+  font-size: inherit;
+}
+.ctm-prose blockquote {
+  margin: 1rem 0;
+  padding: 0.25rem 0 0.25rem 1rem;
+  border-left: 3px solid #a1a1aa;
+  color: #52525b;
+}
+.dark .ctm-prose blockquote {
+  border-left-color: #52525b;
+  color: #a1a1aa;
+}
+.ctm-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1rem 0;
+  font-size: 0.875rem;
+}
+.ctm-prose th, .ctm-prose td {
+  border: 1px solid #e4e4e7;
+  padding: 0.5rem 0.75rem;
+  text-align: left;
+}
+.dark .ctm-prose th, .dark .ctm-prose td {
+  border-color: #27272a;
+}
+.ctm-prose th {
+  background: #f4f4f5;
+  font-weight: 600;
+}
+.dark .ctm-prose th {
+  background: #18181b;
+}
+.ctm-prose hr {
+  border: none;
+  border-top: 1px solid #e4e4e7;
+  margin: 1.5rem 0;
+}
+.dark .ctm-prose hr {
+  border-top-color: #27272a;
+}
+
+.thin-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.thin-scroll::-webkit-scrollbar-thumb {
+  background: rgba(113, 113, 122, 0.25);
+  border-radius: 9999px;
+}
+.thin-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(113, 113, 122, 0.45);
+}

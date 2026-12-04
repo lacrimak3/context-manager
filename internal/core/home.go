@@ -266,6 +266,18 @@ func specDocPath(space, slug string) string {
 	return specDir(space, slug) + "/spec.md"
 }
 
+func specTasksDir(space, slug string) string {
+	return specDir(space, slug) + "/" + tasksRoot
+}
+
+func taskSpecSlugFromPath(rel string) string {
+	parts := strings.Split(rel, "/")
+	if len(parts) >= 5 && parts[0] == specsRoot && ValidateWorkspace(parts[1]) == nil && ValidateSpecID(parts[2]) == nil && parts[3] == tasksRoot {
+		return parts[2]
+	}
+	return ""
+}
+
 func taskSpaceRoot(space string) string {
 	return tasksRoot + "/" + space
 }
@@ -392,6 +404,8 @@ func locate(rel string) (space, layer, rest string, ok bool) {
 			return "", "", "", false
 		}
 		return parts[2], LayerKnowledge, strings.Join(parts[3:], "/"), true
+	case len(parts) >= 5 && parts[0] == specsRoot && ValidateWorkspace(parts[1]) == nil && ValidateSpecID(parts[2]) == nil && parts[3] == tasksRoot:
+		return parts[1], LayerTasks, strings.Join(parts[4:], "/"), true
 	case len(parts) >= 4 && parts[0] == specsRoot && ValidateWorkspace(parts[1]) == nil && ValidateSpecID(parts[2]) == nil:
 		return parts[1], LayerSpecs, strings.Join(parts[2:], "/"), true
 	case len(parts) >= 3 && parts[0] == tasksRoot && ValidateWorkspace(parts[1]) == nil:

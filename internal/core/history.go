@@ -79,6 +79,27 @@ func (h Home) CommitDiff(id string) (*CommitEntry, string, error) {
 	return nil, "", errf("%w: 이력 %s", ErrNotFound, id)
 }
 
+func (h Home) DocCommitDiff(rel, id string) (*CommitEntry, string, error) {
+	if !commitIDPattern.MatchString(id) {
+		return nil, "", errf("이력 ID를 확인하세요: %s", id)
+	}
+	resolved, err := h.resolvePath(rel, "")
+	if err != nil {
+		return nil, "", err
+	}
+	entries, err := h.History("", resolved, 200)
+	if err != nil {
+		return nil, "", err
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.ID, id) {
+			diff, err := h.git(nil, "show", "--no-color", "--no-ext-diff", "--no-renames", "--format=", entry.ID, "--", resolved)
+			return &entry, diff, err
+		}
+	}
+	return nil, "", errf("%w: 이력 %s", ErrNotFound, id)
+}
+
 func (h Home) RevertCommit(id string) (*CommitEntry, error) {
 	if !commitIDPattern.MatchString(id) {
 		return nil, errf("이력 ID를 확인하세요: %s", id)
