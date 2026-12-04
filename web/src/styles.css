@@ -5,38 +5,36 @@
   color-scheme: light;
   --bg: #ffffff;
   --surface: #ffffff;
-  --surface-soft: #f9fafb;
-  --hover: #f2f4f6;
-  --selected: #edf4ff;
-  --text: #191f28;
-  --secondary: #6b7684;
-  --tertiary: #8b95a1;
-  --border: #e5e8eb;
-  --blue: #3182f6;
-  --danger: #c72b32;
+  --surface-soft: #fafafa;
+  --hover: #f4f4f5;
+  --selected: #eef2ff;
+  --text: #18181b;
+  --secondary: #52525b;
+  --tertiary: #a1a1aa;
+  --border: #e4e4e7;
+  --blue: #4f46e5;
+  --danger: #dc2626;
 }
 
 .dark {
   color-scheme: dark;
-  --bg: #17191e;
-  --surface: #1c2026;
-  --surface-soft: #1e2229;
-  --hover: #2a303a;
-  --selected: #1e3652;
-  --text: #f1f3f5;
-  --secondary: #b0b8c1;
-  --tertiary: #8c96a3;
-  --border: #2e343e;
-  --blue: #71aaff;
-  --danger: #ff9696;
+  --bg: #09090b;
+  --surface: #18181b;
+  --surface-soft: #18181b;
+  --hover: #27272a;
+  --selected: rgba(99, 102, 241, 0.15);
+  --text: #f4f4f5;
+  --secondary: #a1a1aa;
+  --tertiary: #71717a;
+  --border: #27272a;
+  --blue: #818cf8;
+  --danger: #f87171;
 }
 
 @layer base {
   html, body, #root {
     height: 100%;
     margin: 0;
-    background: var(--bg);
-    color: var(--text);
     font-family: -apple-system, BlinkMacSystemFont, "Pretendard Variable", "Pretendard", "Segoe UI", Roboto, "Noto Sans KR", sans-serif;
   }
 }
@@ -56,7 +54,10 @@
   letter-spacing: -0.02em;
   margin: 0 0 1rem;
   padding-bottom: 0.5rem;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid #e4e4e7;
+}
+.dark .ctm-prose h1 {
+  border-bottom-color: #27272a;
 }
 .ctm-prose h2 {
   font-size: 1.25rem;
@@ -87,14 +88,17 @@
 }
 .ctm-prose li > input[type="checkbox"] {
   margin-right: 0.5rem;
-  accent-color: var(--blue);
+  accent-color: #4f46e5;
   cursor: pointer;
   transform: translateY(1px);
 }
 .ctm-prose a {
-  color: var(--blue);
+  color: #4f46e5;
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+.dark .ctm-prose a {
+  color: #818cf8;
 }
 .ctm-prose code {
   font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;

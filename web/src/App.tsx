@@ -1,17 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import {
-  BookOpen,
-  CheckSquare,
-  Layers,
-  Menu,
-  Monitor,
-  Moon,
-  PanelLeftClose,
-  PanelLeftOpen,
-  Search,
-  Sun,
-  X,
-} from "lucide-react";
+import { Menu, PanelLeftClose, PanelLeftOpen, X } from "lucide-react";
 import { apiGet } from "./api";
 import { DocView } from "./components/DocView";
 import { CommandPalette, CreateModal } from "./components/Modals";
@@ -96,7 +84,7 @@ export const App: React.FC = () => {
   const [loadingTree, setLoadingTree] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [sidebarWidth, setSidebarWidth] = useState(268);
+  const [sidebarWidth, setSidebarWidth] = useState(280);
   const [searchOpen, setSearchOpen] = useState(false);
   const [createState, setCreateState] = useState<{
     open: boolean;
@@ -208,7 +196,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
       if (!draggingRef.current) return;
-      const next = Math.min(420, Math.max(220, e.clientX));
+      const next = Math.min(440, Math.max(220, e.clientX));
       setSidebarWidth(next);
     };
     const onUp = () => {
@@ -238,7 +226,7 @@ export const App: React.FC = () => {
     } else if (view === "specs") {
       navigate({ view: "specs", ws: route.ws, doc: "" });
     } else {
-      navigate({ view, ws: "", doc: "" });
+      navigate({ view, ws: route.ws, doc: "" });
     }
   };
 
@@ -254,9 +242,6 @@ export const App: React.FC = () => {
     if (route.ws) void loadTree(route.ws);
   }, [loadOverview, loadTree, route.ws]);
 
-  const showWorkspaceSidebar = Boolean(route.ws) && (route.view === "doc" || route.view === "specs");
-  const ThemeIcon = theme === "dark" ? Moon : theme === "light" ? Sun : Monitor;
-
   const sidebarProps = {
     spaces: overview.spaces,
     activeSpace: route.ws,
@@ -264,153 +249,79 @@ export const App: React.FC = () => {
     loadingTree,
     activeView: route.view,
     activeDocPath: route.doc,
+    attentionCount: overview.attention,
+    theme,
     onSelectSpace: handleSelectSpace,
     onSelectDoc: handleSelectDoc,
     onSelectView: handleSelectView,
+    onOpenSearch: () => setSearchOpen(true),
     onOpenCreate: (kind: "doc" | "spec" | "task", opts?: { folder?: string; specId?: string }) => {
       setCreateState({ open: true, kind, folder: opts?.folder, specId: opts?.specId });
     },
+    onCycleTheme: handleCycleTheme,
   };
 
   return (
-    <div className="h-full flex flex-col overflow-hidden bg-[var(--bg)] text-[var(--text)]">
-      <header className="h-14 shrink-0 border-b border-[var(--border)] bg-[var(--surface)] px-4 flex items-center justify-between gap-2 z-20">
-        <div className="flex items-center gap-2 min-w-0">
-          {showWorkspaceSidebar && (
-            <>
-              <button
-                type="button"
-                onClick={() => setMobileMenuOpen(true)}
-                className="md:hidden p-2 rounded-lg text-[var(--secondary)] hover:bg-[var(--hover)]"
-                aria-label="사이드바 열기"
-              >
-                <Menu className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setSidebarOpen((v) => !v)}
-                className="hidden md:inline-flex p-2 rounded-lg text-[var(--secondary)] hover:bg-[var(--hover)]"
-                aria-label={sidebarOpen ? "사이드바 숨기기" : "사이드바 보이기"}
-                title={sidebarOpen ? "사이드바 숨기기" : "사이드바 보이기"}
-              >
-                {sidebarOpen ? <PanelLeftClose className="w-4 h-4" /> : <PanelLeftOpen className="w-4 h-4" />}
-              </button>
-            </>
-          )}
+    <div className="h-full flex overflow-hidden bg-white dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100">
+      {sidebarOpen && (
+        <div className="hidden md:flex shrink-0 relative" style={{ width: `${sidebarWidth}px` }}>
+          <div className="w-full h-full">
+            <Sidebar {...sidebarProps} />
+          </div>
+          <div
+            onMouseDown={() => {
+              draggingRef.current = true;
+              document.body.style.cursor = "col-resize";
+            }}
+            className="w-1 cursor-col-resize hover:bg-indigo-500/40 active:bg-indigo-500/60 transition-colors absolute right-0 top-0 bottom-0"
+            title="사이드바 너비 조절"
+          />
+        </div>
+      )}
+
+      {mobileMenuOpen && (
+        <div className="fixed inset-0 z-40 md:hidden flex">
+          <div className="w-72 max-w-[85vw] h-full shadow-2xl">
+            <Sidebar {...sidebarProps} onCloseMobile={() => setMobileMenuOpen(false)} />
+          </div>
+          <div className="flex-1 bg-black/40" onClick={() => setMobileMenuOpen(false)}>
+            <button
+              type="button"
+              aria-label="메뉴 닫기"
+              onClick={() => setMobileMenuOpen(false)}
+              className="m-3 p-2 rounded-lg bg-white/90 dark:bg-zinc-900/90 text-zinc-700 dark:text-zinc-200"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
+        <div className="flex items-center gap-2 px-3 py-2 border-b border-zinc-200 dark:border-zinc-800 md:hidden">
           <button
             type="button"
-            onClick={() => handleSelectView("overview")}
-            className="inline-flex items-center gap-2 px-1 py-1 rounded-lg hover:bg-[var(--hover)]"
+            onClick={() => setMobileMenuOpen(true)}
+            className="p-1.5 rounded-md hover:bg-zinc-100 dark:hover:bg-zinc-800"
+            aria-label="사이드바 열기"
           >
-            <span className="w-6 h-6 rounded-lg bg-[var(--blue)] text-white text-sm font-extrabold flex items-center justify-center">
-              C
-            </span>
-            <span className="font-bold text-[15px] tracking-tight">CTM</span>
+            <Menu className="w-4 h-4" />
           </button>
+          <span className="text-sm font-semibold truncate">{route.ws || "CTM"}</span>
         </div>
 
-        <div className="flex items-center gap-1">
+        <main className="flex-1 min-h-0 overflow-y-auto thin-scroll relative">
           <button
             type="button"
-            onClick={() => setSearchOpen(true)}
-            className="p-2.5 rounded-xl text-[var(--secondary)] hover:bg-[var(--hover)] hover:text-[var(--text)]"
-            title="검색 (⌘K)"
-            aria-label="검색"
+            onClick={() => setSidebarOpen((v) => !v)}
+            title={sidebarOpen ? "사이드바 숨기기" : "사이드바 보이기"}
+            aria-label={sidebarOpen ? "사이드바 숨기기" : "사이드바 보이기"}
+            className="hidden md:flex items-center justify-center fixed bottom-3 left-3 z-20 w-7 h-7 rounded-md bg-white/90 dark:bg-zinc-900/90 border border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200 shadow-xs"
+            style={{ left: sidebarOpen ? `${sidebarWidth + 10}px` : "10px" }}
           >
-            <Search className="w-[18px] h-[18px]" />
+            {sidebarOpen ? <PanelLeftClose className="w-3.5 h-3.5" /> : <PanelLeftOpen className="w-3.5 h-3.5" />}
           </button>
-          <button
-            type="button"
-            onClick={() => handleSelectView("attention")}
-            className={`relative p-2.5 rounded-xl transition-colors ${
-              route.view === "attention"
-                ? "bg-[var(--selected)] text-[var(--blue)]"
-                : "text-[var(--secondary)] hover:bg-[var(--hover)] hover:text-[var(--text)]"
-            }`}
-            title="확인"
-            aria-label="확인"
-          >
-            <CheckSquare className="w-[18px] h-[18px]" />
-            {overview.attention > 0 && (
-              <span className="absolute top-1.5 right-1 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
-                {overview.attention}
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => handleSelectView("skills")}
-            className={`p-2.5 rounded-xl transition-colors ${
-              route.view === "skills"
-                ? "bg-[var(--selected)] text-[var(--blue)]"
-                : "text-[var(--secondary)] hover:bg-[var(--hover)] hover:text-[var(--text)]"
-            }`}
-            title="스킬"
-            aria-label="스킬"
-          >
-            <Layers className="w-[18px] h-[18px]" />
-          </button>
-          <button
-            type="button"
-            onClick={handleCycleTheme}
-            className="p-2.5 rounded-xl text-[var(--secondary)] hover:bg-[var(--hover)] hover:text-[var(--text)]"
-            title={`테마: ${theme}`}
-            aria-label="테마 전환"
-          >
-            <ThemeIcon className="w-[18px] h-[18px]" />
-          </button>
-          <button
-            type="button"
-            onClick={() => handleSelectView("help")}
-            className={`p-2.5 rounded-xl transition-colors ${
-              route.view === "help"
-                ? "bg-[var(--selected)] text-[var(--blue)]"
-                : "text-[var(--secondary)] hover:bg-[var(--hover)] hover:text-[var(--text)]"
-            }`}
-            title="도움말"
-            aria-label="도움말"
-          >
-            <BookOpen className="w-[18px] h-[18px]" />
-          </button>
-        </div>
-      </header>
 
-      <div className="flex-1 flex min-h-0 overflow-hidden">
-        {showWorkspaceSidebar && sidebarOpen && (
-          <div className="hidden md:flex shrink-0 relative" style={{ width: `${sidebarWidth}px` }}>
-            <div className="w-full h-full">
-              <Sidebar {...sidebarProps} />
-            </div>
-            <div
-              onMouseDown={() => {
-                draggingRef.current = true;
-                document.body.style.cursor = "col-resize";
-              }}
-              className="w-1 cursor-col-resize hover:bg-[var(--blue)]/40 transition-colors absolute right-0 top-0 bottom-0"
-              title="사이드바 너비 조절"
-            />
-          </div>
-        )}
-
-        {showWorkspaceSidebar && mobileMenuOpen && (
-          <div className="fixed inset-0 z-40 md:hidden flex">
-            <div className="w-72 max-w-[85vw] h-full shadow-2xl">
-              <Sidebar {...sidebarProps} onCloseMobile={() => setMobileMenuOpen(false)} />
-            </div>
-            <div className="flex-1 bg-black/40" onClick={() => setMobileMenuOpen(false)}>
-              <button
-                type="button"
-                aria-label="메뉴 닫기"
-                onClick={() => setMobileMenuOpen(false)}
-                className="m-3 p-2 rounded-lg bg-[var(--surface)] text-[var(--text)]"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-        )}
-
-        <main className="flex-1 min-w-0 h-full overflow-y-auto thin-scroll">
           {route.view === "doc" && route.doc ? (
             <DocView
               path={route.doc}
@@ -435,7 +346,7 @@ export const App: React.FC = () => {
           ) : route.view === "help" ? (
             <HelpView />
           ) : route.view === "doc" && route.ws && !route.doc ? (
-            <div className="p-8 text-sm text-[var(--tertiary)]">
+            <div className="p-8 text-sm text-zinc-400">
               {loadingTree ? "불러오는 중" : "문서 없음"}
             </div>
           ) : (

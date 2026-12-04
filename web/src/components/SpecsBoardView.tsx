@@ -41,21 +41,21 @@ export const SpecsBoardView: React.FC<SpecsBoardViewProps> = ({ tree, onSelectDo
   const collapseAll = () => setExpanded({});
 
   return (
-    <div className="max-w-3xl mx-auto px-6 py-7">
+    <div className="max-w-4xl mx-auto px-6 py-7">
       <div className="flex items-center justify-between gap-3 mb-5">
-        <h1 className="text-2xl font-bold tracking-tight">스펙 · 작업</h1>
+        <h1 className="text-xl font-bold tracking-tight">스펙 & 작업</h1>
         <button
           type="button"
           onClick={() => onOpenCreate("spec")}
-          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[13px] font-semibold bg-[var(--blue)] text-white hover:opacity-90 transition-opacity"
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-indigo-600 hover:bg-indigo-700 text-white transition-colors"
         >
           <Plus className="w-3.5 h-3.5" />
           <span>새 스펙</span>
         </button>
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] mb-1">
-        <div className="flex items-center gap-5">
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+        <div className="inline-flex items-center p-0.5 rounded-lg bg-zinc-100 dark:bg-zinc-900">
           {(
             [
               ["open", "진행 중"],
@@ -68,10 +68,10 @@ export const SpecsBoardView: React.FC<SpecsBoardViewProps> = ({ tree, onSelectDo
               key={key}
               type="button"
               onClick={() => setFilter(key)}
-              className={`pb-2.5 text-[13px] font-semibold border-b-2 transition-colors ${
+              className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
                 filter === key
-                  ? "border-[var(--blue)] text-[var(--blue)]"
-                  : "border-transparent text-[var(--secondary)] hover:text-[var(--text)]"
+                  ? "bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-2xs"
+                  : "text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200"
               }`}
             >
               {label}
@@ -79,21 +79,21 @@ export const SpecsBoardView: React.FC<SpecsBoardViewProps> = ({ tree, onSelectDo
           ))}
         </div>
 
-        <div className="flex items-center gap-2 pb-2">
+        <div className="flex items-center gap-2">
           <div className="relative">
-            <Search className="w-3.5 h-3.5 text-[var(--tertiary)] absolute left-2 top-1/2 -translate-y-1/2" />
+            <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
             <input
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="필터"
-              className="w-36 pl-7 pr-2 py-1 text-xs rounded-lg bg-[var(--surface-soft)] focus:outline-none"
+              className="w-40 pl-8 pr-2.5 py-1.5 text-xs rounded-lg bg-zinc-100/80 dark:bg-zinc-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
             />
           </div>
           <button
             type="button"
             onClick={Object.values(expanded).some(Boolean) ? collapseAll : expandAll}
-            className="text-xs text-[var(--secondary)] hover:text-[var(--text)] whitespace-nowrap px-2 py-1 rounded-lg hover:bg-[var(--hover)]"
+            className="text-xs text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200 whitespace-nowrap px-2 py-1"
           >
             {Object.values(expanded).some(Boolean) ? "모두 접기" : "모두 펼치기"}
           </button>
@@ -101,9 +101,9 @@ export const SpecsBoardView: React.FC<SpecsBoardViewProps> = ({ tree, onSelectDo
       </div>
 
       {filtered.length === 0 ? (
-        <div className="py-14 text-center text-sm text-[var(--secondary)]">스펙 없음</div>
+        <div className="py-14 text-center text-sm text-zinc-400">스펙 없음</div>
       ) : (
-        <div className="divide-y divide-[var(--border)]">
+        <div className="border-t border-zinc-200 dark:border-zinc-800 divide-y divide-zinc-200 dark:divide-zinc-800">
           {filtered.map((grp: SpecGroup) => {
             const sp = grp.spec;
             const isOpen = !!expanded[sp.id];
@@ -111,11 +111,11 @@ export const SpecsBoardView: React.FC<SpecsBoardViewProps> = ({ tree, onSelectDo
             const totalCount = grp.tasks.length;
             return (
               <div key={sp.id}>
-                <div className="flex items-center gap-2 py-3 px-1 hover:bg-[var(--hover)] rounded-lg transition-colors">
+                <div className="flex items-center gap-2 py-2.5 px-1 hover:bg-zinc-50 dark:hover:bg-zinc-800/40 rounded-lg transition-colors">
                   <button
                     type="button"
                     onClick={() => toggle(sp.id)}
-                    className="p-1 rounded hover:bg-[var(--border)] text-[var(--tertiary)]"
+                    className="p-1 rounded hover:bg-zinc-200/70 dark:hover:bg-zinc-700/70 text-zinc-400"
                     aria-label={isOpen ? "접기" : "펼치기"}
                   >
                     {isOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
@@ -125,27 +125,27 @@ export const SpecsBoardView: React.FC<SpecsBoardViewProps> = ({ tree, onSelectDo
                       <button
                         type="button"
                         onClick={() => onSelectDoc(sp.path)}
-                        className="text-[14px] font-semibold text-[var(--text)] hover:text-[var(--blue)] truncate text-left"
+                        className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 hover:text-indigo-600 dark:hover:text-indigo-400 truncate text-left"
                       >
                         {sp.title || sp.id}
                       </button>
-                      <span className="text-xs text-[var(--tertiary)] shrink-0">{sp.status}</span>
+                      <span className="text-xs text-zinc-400 shrink-0">{sp.status}</span>
                       {sp.demoted && <span className="text-xs text-amber-600 dark:text-amber-400 shrink-0">재확인</span>}
                     </div>
                     {sp.description && (
-                      <p className="text-xs text-[var(--secondary)] truncate mt-0.5">{sp.description}</p>
+                      <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate mt-0.5">{sp.description}</p>
                     )}
                   </div>
                   <div className="flex items-center gap-2.5 shrink-0">
                     {totalCount > 0 && (
-                      <span className="text-xs text-[var(--tertiary)] tabular-nums">
+                      <span className="text-xs text-zinc-400 tabular-nums">
                         {doneCount}/{totalCount}
                       </span>
                     )}
                     <button
                       type="button"
                       onClick={() => onOpenCreate("task", { specId: sp.id })}
-                      className="p-1 rounded-md text-[var(--tertiary)] hover:text-[var(--blue)] hover:bg-[var(--selected)]"
+                      className="p-1 rounded-md text-zinc-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-500/15"
                       title="하위 작업 추가"
                     >
                       <Plus className="w-3.5 h-3.5" />
@@ -156,12 +156,12 @@ export const SpecsBoardView: React.FC<SpecsBoardViewProps> = ({ tree, onSelectDo
                 {isOpen && (
                   <div className="pl-9 pr-2 pb-2 space-y-0.5">
                     {grp.tasks.length === 0 ? (
-                      <div className="py-1.5 text-xs text-[var(--tertiary)] flex items-center justify-between">
+                      <div className="py-1.5 text-xs text-zinc-400 flex items-center justify-between">
                         <span>작업 없음</span>
                         <button
                           type="button"
                           onClick={() => onOpenCreate("task", { specId: sp.id })}
-                          className="text-[var(--blue)] hover:underline font-medium"
+                          className="text-indigo-600 dark:text-indigo-400 hover:underline font-medium"
                         >
                           + 추가
                         </button>
@@ -172,14 +172,14 @@ export const SpecsBoardView: React.FC<SpecsBoardViewProps> = ({ tree, onSelectDo
                           key={task.path}
                           type="button"
                           onClick={() => onSelectDoc(task.path)}
-                          className="w-full flex items-center gap-2.5 py-1.5 px-2 rounded-lg text-left hover:bg-[var(--hover)] transition-colors"
+                          className="w-full flex items-center gap-2.5 py-1.5 px-2 rounded-md text-left hover:bg-zinc-100 dark:hover:bg-zinc-800/60 transition-colors"
                         >
                           <TaskStatusIcon status={task.status} className="w-4 h-4 shrink-0" />
-                          <span className={`text-[13px] flex-1 truncate ${task.status === "done" || task.status === "deprecated" ? "line-through text-[var(--tertiary)]" : ""}`}>
+                          <span className={`text-[13px] flex-1 truncate ${task.status === "done" || task.status === "deprecated" ? "line-through text-zinc-400" : ""}`}>
                             {task.title || task.id}
                           </span>
                           {task.check_total > 0 && (
-                            <span className="text-xs text-[var(--tertiary)] tabular-nums">
+                            <span className="text-xs text-zinc-400 tabular-nums">
                               {task.check_done}/{task.check_total}
                             </span>
                           )}
