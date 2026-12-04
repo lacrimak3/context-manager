@@ -170,6 +170,36 @@ function message(label) {
   $("status").textContent = label;
   if (label) statusTimer = setTimeout(() => { $("status").textContent = ""; }, 3000);
 }
+async function copyText(text) {
+  if (!text) return;
+  let copied = false;
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    } catch (_) {}
+  }
+  if (!copied) {
+    const area = el("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.append(area);
+    area.select();
+    try { copied = document.execCommand("copy"); } catch (_) {}
+    area.remove();
+  }
+  message(copied ? "복사됨" : "복사 실패");
+}
+function copyChip(value, label) {
+  const btn = el("button", "slug-id copy-chip", value);
+  btn.type = "button";
+  btn.title = "클릭하여 복사";
+  btn.setAttribute("aria-label", label + " 복사: " + value);
+  btn.addEventListener("click", () => { copyText(value).catch(report); });
+  return btn;
+}
 function report(error) { message(error?.message || "요청 실패"); }
 async function api(operation, params = {}, body = null) {
   const query = new URLSearchParams();
@@ -703,13 +733,18 @@ function renderDocView() {
   const isKnowledge = doc.layer === "knowledge", isSpec = doc.layer === "specs", isCanonicalSpec = isSpec && !!doc.spec, isTask = doc.layer === "tasks";
   const meta = el("dl", "meta");
   const addMeta = (label, value) => { if (value) meta.append(el("dt", "", label), el("dd", "", value)); };
+  const addCopyMeta = (label, value) => {
+    if (!value) return;
+    meta.append(el("dt", "", label));
+    const dd = el("dd");
+    dd.append(copyChip(value, label));
+    meta.append(dd);
+  };
   if (isKnowledge || isCanonicalSpec) {
     if (isCanonicalSpec && doc.spec?.id) {
-      meta.append(el("dt", "", "ID"));
-      const dd = el("dd");
-      dd.append(el("code", "slug-id", doc.spec.id));
-      meta.append(dd);
+      addCopyMeta("ID", doc.spec.id);
     }
+    addCopyMeta("경로", doc.path);
     addMeta("종류", doc.type);
     const latest = doc.verified?.length ? doc.verified[doc.verified.length - 1] : null;
     const trustParts = [trustStatusOf(doc)];
@@ -746,6 +781,7 @@ function renderDocView() {
     if (doc.generated) addMeta("작성", [doc.generated.by, doc.generated.at ? String(doc.generated.at).slice(0, 10) : ""].filter(Boolean).join(" · "));
     if (doc.sources?.length) addMeta("근거", doc.sources.map(s => s.resource || s.title || s.id).filter(Boolean).join("\n"));
   } else if (isSpec) {
+    addCopyMeta("경로", doc.path);
     addMeta("종류", doc.type);
     addMeta("설명", doc.description);
     if (doc.generated) addMeta("작성", [doc.generated.by, doc.generated.at ? String(doc.generated.at).slice(0, 10) : ""].filter(Boolean).join(" · "));
@@ -753,6 +789,8 @@ function renderDocView() {
   } else if (isTask) {
     const t = doc.task;
     if (t) {
+      addCopyMeta("ID", t.id);
+      addCopyMeta("경로", doc.path);
       meta.append(el("dt", "", "상태"));
       const statusDD = el("dd", "meta-inline");
       const storedStatus = t.status || "todo";
@@ -794,7 +832,11 @@ function renderDocView() {
         meta.append(dd);
       }
       if (doc.generated) addMeta("작성", [doc.generated.by, doc.generated.at ? String(doc.generated.at).slice(0, 10) : ""].filter(Boolean).join(" · "));
+    } else {
+      addCopyMeta("경로", doc.path);
     }
+  } else if (doc.path) {
+    addCopyMeta("경로", doc.path);
   }
   const body = el("div", "markdown"); body.innerHTML = doc.html;
   if (isKnowledge || isSpec || doc.layer === "okf") linkKnowledgeDocs(body, doc.path);

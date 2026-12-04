@@ -351,6 +351,9 @@ body.search-open { overflow: hidden; }
 .meta-select-wrap:hover .meta-select-chevron { color: var(--secondary); }
 .meta-link { min-height: 28px; padding: 2px 0; font-size: 12px; }
 .slug-id { display: inline-block; font: 12px/1.5 ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace; padding: 1px 6px; border-radius: 5px; background: var(--surface); border: 1px solid var(--border); color: var(--text); user-select: all; word-break: break-all; }
+.copy-chip { max-width: 100%; text-align: left; user-select: text; }
+.copy-chip:hover { background: var(--hover); border-color: var(--tertiary); }
+.copy-chip:active { background: var(--selected); border-color: var(--blue); color: var(--blue); }
 .decision-actions { display: flex; justify-content: flex-end; gap: 8px; padding-bottom: 24px; }
 .decision-actions .primary-button, .decision-actions .secondary-button { min-height: 44px; padding: 0 20px; }
 .path-line { margin: -8px 0 14px; color: var(--tertiary); font-size: 12px; overflow-wrap: anywhere; }
