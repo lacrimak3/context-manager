@@ -22,6 +22,7 @@ import {
   XCircle,
 } from "lucide-react";
 import type { OverviewSpace, SpecGroup, Task, ThemeChoice, TreeNode, WorkspaceTree } from "../types";
+import { docHref, spaceHref, spaClick, viewHref } from "../nav";
 
 export type NavView = "overview" | "doc" | "specs" | "attention" | "skills" | "help";
 
@@ -223,10 +224,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const isActive = activeView === "doc" && activeDocPath === node.path;
     const isDeprecated = node.status === "deprecated";
     return (
-      <button
+      <a
         key={node.path}
-        type="button"
-        onClick={() => handleDocClick(node.path)}
+        href={docHref(node.path, activeSpace)}
+        onClick={spaClick(() => handleDocClick(node.path))}
         style={{ paddingLeft: `${padLeft + 14}px` }}
         className={`w-full flex items-center gap-1.5 pr-2 py-1 rounded-md text-left text-[13px] transition-colors ${
           isActive
@@ -244,7 +245,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             title={node.demoted ? "재확인 필요" : node.status}
           />
         )}
-      </button>
+      </a>
     );
   };
 
@@ -271,16 +272,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
           >
             {open ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
           </button>
-          <button
-            type="button"
-            onClick={() => handleDocClick(sp.path)}
+          <a
+            href={docHref(sp.path, activeSpace)}
+            onClick={spaClick(() => handleDocClick(sp.path))}
             className="flex items-center gap-1.5 flex-1 min-w-0 text-left"
           >
             <span className={`w-2 h-2 rounded-full shrink-0 ${statusDotColor(sp.status, sp.demoted, sp.trust)}`} />
             <span className={`truncate flex-1 ${sp.status === "deprecated" ? "line-through opacity-60" : ""}`}>
               {sp.title || sp.id}
             </span>
-          </button>
+          </a>
           {totalTasks > 0 && (
             <span className="text-[11px] px-1.5 py-0.2 rounded-full bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400 tabular-nums shrink-0 group-hover:hidden">
               {doneTasks}/{totalTasks}
@@ -316,10 +317,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
               grp.tasks.map((task: Task) => {
                 const isTaskActive = activeView === "doc" && activeDocPath === task.path;
                 return (
-                  <button
+                  <a
                     key={task.path}
-                    type="button"
-                    onClick={() => handleDocClick(task.path)}
+                    href={docHref(task.path, activeSpace)}
+                    onClick={spaClick(() => handleDocClick(task.path))}
                     className={`w-full flex items-center gap-1.5 px-2 py-1 rounded-md text-left text-[12.5px] transition-colors ${
                       isTaskActive
                         ? "bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300 font-medium"
@@ -335,7 +336,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         {task.check_done}/{task.check_total}
                       </span>
                     )}
-                  </button>
+                  </a>
                 );
               })
             )}
@@ -351,9 +352,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
     <aside className="flex flex-col h-full bg-zinc-50/80 dark:bg-zinc-900/70 border-r border-zinc-200 dark:border-zinc-800 select-none">
       <div className="p-2.5 border-b border-zinc-200/80 dark:border-zinc-800 space-y-2">
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => handleViewClick("overview")}
+          <a
+            href="/"
+            onClick={spaClick(() => handleViewClick("overview"))}
             className="flex items-center gap-2 px-1.5 py-1 rounded-md hover:bg-zinc-200/60 dark:hover:bg-zinc-800 transition-colors"
             title="전체 워크스페이스"
           >
@@ -361,7 +362,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               C
             </span>
             <span className="font-semibold text-sm tracking-tight">CTM</span>
-          </button>
+          </a>
           <select
             aria-label="워크스페이스 선택"
             value={activeSpace}
@@ -397,19 +398,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {!activeSpace ? (
           <div className="space-y-0.5">
             {spaces.map((s) => (
-              <button
+              <a
                 key={s.id}
-                type="button"
-                onClick={() => {
+                href={spaceHref(s.id)}
+                onClick={spaClick(() => {
                   onSelectSpace(s.id);
                   onCloseMobile?.();
-                }}
+                })}
                 className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-left text-[13px] text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800/70"
               >
                 <Folder className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
                 <span className="truncate flex-1">{s.id === "shared" ? "shared (공용)" : s.id}</span>
                 <span className="text-[11px] text-zinc-400 tabular-nums">{s.docs}</span>
-              </button>
+              </a>
             ))}
           </div>
         ) : (
@@ -460,9 +461,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     >
                       {showSpecs ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => handleViewClick("specs")}
+                    <a
+                      href={viewHref("specs", activeSpace)}
+                      onClick={spaClick(() => handleViewClick("specs"))}
                       className={`flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider transition-colors ${
                         activeView === "specs"
                           ? "text-indigo-600 dark:text-indigo-400"
@@ -471,7 +472,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     >
                       <LayoutGrid className="w-3 h-3" />
                       <span>스펙 & 작업</span>
-                    </button>
+                    </a>
                   </div>
                   <button
                     type="button"
@@ -520,10 +521,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             {tree.orphan_tasks.map((task) => {
                               const isTaskActive = activeView === "doc" && activeDocPath === task.path;
                               return (
-                                <button
+                                <a
                                   key={task.path}
-                                  type="button"
-                                  onClick={() => handleDocClick(task.path)}
+                                  href={docHref(task.path, activeSpace)}
+                                  onClick={spaClick(() => handleDocClick(task.path))}
                                   className={`w-full flex items-center gap-1.5 px-2 py-1 rounded-md text-left text-[12.5px] ${
                                     isTaskActive
                                       ? "bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300 font-medium"
@@ -532,7 +533,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                                 >
                                   <TaskStatusIcon status={task.status} />
                                   <span className="truncate flex-1">{task.title || task.id}</span>
-                                </button>
+                                </a>
                               );
                             })}
                           </div>
@@ -549,9 +550,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       <div className="p-2 border-t border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-1">
         <div className="flex items-center gap-0.5">
-          <button
-            type="button"
-            onClick={() => handleViewClick("attention")}
+          <a
+            href={viewHref("attention", activeSpace)}
+            onClick={spaClick(() => handleViewClick("attention"))}
             className={`relative flex items-center gap-1.5 px-2 py-1.5 rounded-md text-xs font-medium transition-colors ${
               activeView === "attention"
                 ? "bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300"
@@ -566,10 +567,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 {attentionCount}
               </span>
             )}
-          </button>
-          <button
-            type="button"
-            onClick={() => handleViewClick("skills")}
+          </a>
+          <a
+            href={viewHref("skills", activeSpace)}
+            onClick={spaClick(() => handleViewClick("skills"))}
             className={`flex items-center gap-1 px-2 py-1.5 rounded-md text-xs font-medium transition-colors ${
               activeView === "skills"
                 ? "bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300"
@@ -579,12 +580,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
           >
             <Layers className="w-3.5 h-3.5" />
             <span>스킬</span>
-          </button>
+          </a>
         </div>
         <div className="flex items-center gap-0.5">
-          <button
-            type="button"
-            onClick={() => handleViewClick("help")}
+          <a
+            href={viewHref("help", activeSpace)}
+            onClick={spaClick(() => handleViewClick("help"))}
             className={`p-1.5 rounded-md transition-colors ${
               activeView === "help"
                 ? "bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300"
@@ -594,7 +595,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             aria-label="도움말"
           >
             <HelpCircle className="w-3.5 h-3.5" />
-          </button>
+          </a>
           <button
             type="button"
             onClick={onCycleTheme}

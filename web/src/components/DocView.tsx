@@ -17,6 +17,7 @@ import {
 import { apiGet, apiPost, ApiError } from "../api";
 import type { CommitEntry, DocDetail } from "../types";
 import { TaskStatusIcon } from "./Sidebar";
+import { docHref, isPlainLeftClick, spaClick } from "../nav";
 
 interface DocViewProps {
   path: string;
@@ -218,6 +219,16 @@ export const DocView: React.FC<DocViewProps> = ({
     return marked.parse(stripped, { async: false }) as string;
   }, [draft, splitPreview]);
 
+  const renderedHtml = useMemo(() => {
+    if (!doc?.html) return "";
+    return doc.html.replace(/<a\s+([^>]*?)href="([^"]+)"([^>]*)>/gi, (full, before, href, after) => {
+      const resolved = resolveRelativeLink(doc.path, href);
+      if (!resolved) return full;
+      const url = docHref(resolved).replace(/&/g, "&amp;");
+      return `<a ${before}href="${url}" data-ctm-doc="${resolved.replace(/"/g, "&quot;")}"${after}>`;
+    });
+  }, [doc?.html, doc?.path]);
+
   const frontmatterRows = useMemo(() => {
     if (!doc?.meta) return [];
     const order = ["type", "status", "title", "description", "tags", "sources", "resource", "stale_after", "superseded_by", "x-id", "x-spec", "x-covers", "x-depends-on", "x-priority", "x-owner", "generated", "verified"];
@@ -293,6 +304,13 @@ export const DocView: React.FC<DocViewProps> = ({
     }
     const anchor = target.closest("a");
     if (anchor && doc) {
+      if (!isPlainLeftClick(e)) return;
+      const directDoc = anchor.getAttribute("data-ctm-doc");
+      if (directDoc) {
+        e.preventDefault();
+        onSelectDoc(directDoc);
+        return;
+      }
       const href = anchor.getAttribute("href") || "";
       const resolved = resolveRelativeLink(doc.path, href);
       if (resolved) {
@@ -630,14 +648,14 @@ export const DocView: React.FC<DocViewProps> = ({
                   <span className="text-[var(--tertiary)]">선행</span>
                   {doc.dep_tasks.map((dep) =>
                     dep.path ? (
-                      <button
+                      <a
                         key={dep.id}
-                        type="button"
-                        onClick={() => onSelectDoc(dep.path!)}
+                        href={docHref(dep.path)}
+                        onClick={spaClick(() => onSelectDoc(dep.path!))}
                         className="text-[var(--blue)] hover:underline"
                       >
                         {dep.id} ({dep.status})
-                      </button>
+                      </a>
                     ) : (
                       <span key={dep.id} className="text-[var(--secondary)]">
                         {dep.id} ({dep.status})
@@ -655,21 +673,21 @@ export const DocView: React.FC<DocViewProps> = ({
                     <dt className="font-mono text-[var(--tertiary)] truncate">{row.key}</dt>
                     <dd className="text-[var(--secondary)] break-words whitespace-pre-line">
                       {row.key === "x-spec" && doc.spec_path ? (
-                        <button
-                          type="button"
-                          onClick={() => onSelectDoc(doc.spec_path!)}
+                        <a
+                          href={docHref(doc.spec_path)}
+                          onClick={spaClick(() => onSelectDoc(doc.spec_path!))}
                           className="text-[var(--blue)] hover:underline"
                         >
                           {row.value}
-                        </button>
+                        </a>
                       ) : row.key === "superseded_by" && doc.superseded_target ? (
-                        <button
-                          type="button"
-                          onClick={() => onSelectDoc(doc.superseded_target!)}
+                        <a
+                          href={docHref(doc.superseded_target)}
+                          onClick={spaClick(() => onSelectDoc(doc.superseded_target!))}
                           className="text-[var(--blue)] hover:underline"
                         >
                           {row.value}
-                        </button>
+                        </a>
                       ) : (
                         row.value
                       )}
@@ -683,7 +701,7 @@ export const DocView: React.FC<DocViewProps> = ({
               ref={proseRef}
               onClick={handleProseClick}
               className="ctm-prose"
-              dangerouslySetInnerHTML={{ __html: doc.html }}
+              dangerouslySetInnerHTML={{ __html: renderedHtml }}
             />
 
             {doc.spec && (
@@ -704,10 +722,10 @@ export const DocView: React.FC<DocViewProps> = ({
                 {doc.spec_tasks && doc.spec_tasks.length > 0 ? (
                   <div className="divide-y divide-[var(--border)]">
                     {doc.spec_tasks.map((t) => (
-                      <button
+                      <a
                         key={t.path}
-                        type="button"
-                        onClick={() => onSelectDoc(t.path)}
+                        href={docHref(t.path)}
+                        onClick={spaClick(() => onSelectDoc(t.path))}
                         className="w-full flex items-center gap-2.5 py-2.5 px-1 text-left text-[13px] hover:bg-[var(--hover)] rounded-lg"
                       >
                         <TaskStatusIcon status={t.status} />
@@ -719,7 +737,7 @@ export const DocView: React.FC<DocViewProps> = ({
                             {t.check_done}/{t.check_total}
                           </span>
                         )}
-                      </button>
+                      </a>
                     ))}
                   </div>
                 ) : (
@@ -735,14 +753,14 @@ export const DocView: React.FC<DocViewProps> = ({
                     <h3 className="font-semibold text-[var(--tertiary)] mb-2">연결된 문서</h3>
                     <div className="space-y-1">
                       {doc.outgoing.map((n) => (
-                        <button
+                        <a
                           key={n.path}
-                          type="button"
-                          onClick={() => onSelectDoc(n.path)}
+                          href={docHref(n.path)}
+                          onClick={spaClick(() => onSelectDoc(n.path))}
                           className="block w-full text-left truncate text-[var(--blue)] hover:underline"
                         >
                           {n.title || n.path}
-                        </button>
+                        </a>
                       ))}
                     </div>
                   </div>
@@ -752,14 +770,14 @@ export const DocView: React.FC<DocViewProps> = ({
                     <h3 className="font-semibold text-[var(--tertiary)] mb-2">참조하는 문서</h3>
                     <div className="space-y-1">
                       {doc.backlinks.map((n) => (
-                        <button
+                        <a
                           key={n.path}
-                          type="button"
-                          onClick={() => onSelectDoc(n.path)}
+                          href={docHref(n.path)}
+                          onClick={spaClick(() => onSelectDoc(n.path))}
                           className="block w-full text-left truncate text-[var(--blue)] hover:underline"
                         >
                           {n.title || n.path}
-                        </button>
+                        </a>
                       ))}
                     </div>
                   </div>

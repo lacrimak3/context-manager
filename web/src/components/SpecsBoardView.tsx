@@ -2,6 +2,7 @@ import React, { useMemo, useState } from "react";
 import { ChevronDown, ChevronRight, Plus, Search } from "lucide-react";
 import type { SpecGroup, WorkspaceTree } from "../types";
 import { TaskStatusIcon } from "./Sidebar";
+import { docHref, spaClick } from "../nav";
 
 interface SpecsBoardViewProps {
   tree: WorkspaceTree | null;
@@ -122,13 +123,13 @@ export const SpecsBoardView: React.FC<SpecsBoardViewProps> = ({ tree, onSelectDo
                   </button>
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => onSelectDoc(sp.path)}
+                      <a
+                        href={docHref(sp.path)}
+                        onClick={spaClick(() => onSelectDoc(sp.path))}
                         className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 hover:text-indigo-600 dark:hover:text-indigo-400 truncate text-left"
                       >
                         {sp.title || sp.id}
-                      </button>
+                      </a>
                       <span className="text-xs text-zinc-400 shrink-0">{sp.status}</span>
                       {sp.demoted && <span className="text-xs text-amber-600 dark:text-amber-400 shrink-0">재확인</span>}
                     </div>
@@ -168,10 +169,10 @@ export const SpecsBoardView: React.FC<SpecsBoardViewProps> = ({ tree, onSelectDo
                       </div>
                     ) : (
                       grp.tasks.map((task) => (
-                        <button
+                        <a
                           key={task.path}
-                          type="button"
-                          onClick={() => onSelectDoc(task.path)}
+                          href={docHref(task.path)}
+                          onClick={spaClick(() => onSelectDoc(task.path))}
                           className="w-full flex items-center gap-2.5 py-1.5 px-2 rounded-md text-left hover:bg-zinc-100 dark:hover:bg-zinc-800/60 transition-colors"
                         >
                           <TaskStatusIcon status={task.status} className="w-4 h-4 shrink-0" />
@@ -183,7 +184,7 @@ export const SpecsBoardView: React.FC<SpecsBoardViewProps> = ({ tree, onSelectDo
                               {task.check_done}/{task.check_total}
                             </span>
                           )}
-                        </button>
+                        </a>
                       ))
                     )}
                   </div>

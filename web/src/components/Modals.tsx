@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { FileText, Search, X } from "lucide-react";
 import { apiGet, apiPost } from "../api";
 import type { SearchHit, SearchResponse, SpecGroup } from "../types";
+import { docHref, spaClick } from "../nav";
 
 export const CommandPalette: React.FC<{
   open: boolean;
@@ -117,13 +118,13 @@ export const CommandPalette: React.FC<{
             </div>
           ) : (
             hits.map((hit, idx) => (
-              <button
+              <a
                 key={hit.path}
-                type="button"
-                onClick={() => {
+                href={docHref(hit.path)}
+                onClick={spaClick(() => {
                   onSelectDoc(hit.path);
                   onClose();
-                }}
+                })}
                 onMouseEnter={() => setCursor(idx)}
                 className={`w-full text-left px-4 py-2.5 flex items-start gap-2.5 transition-colors ${
                   idx === cursor ? "bg-indigo-50/80 dark:bg-indigo-500/15" : ""
@@ -140,7 +141,7 @@ export const CommandPalette: React.FC<{
                   <div className="text-[11px] font-mono text-zinc-400 truncate">{hit.path}</div>
                   {hit.snippet && <div className="text-xs text-zinc-500 dark:text-zinc-400 line-clamp-1 mt-0.5">{hit.snippet}</div>}
                 </div>
-              </button>
+              </a>
             ))
           )}
         </div>

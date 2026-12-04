@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { apiGet, apiPost } from "../api";
 import type { AttentionData, HelpData, OverviewSpace, SkillBrowseData } from "../types";
+import { docHref, spaceHref, spaClick } from "../nav";
 
 export const OverviewView: React.FC<{
   spaces: OverviewSpace[];
@@ -22,29 +23,29 @@ export const OverviewView: React.FC<{
       <div className="flex items-center justify-between gap-3 mb-4">
         <h1 className="text-2xl font-bold tracking-tight">지식</h1>
         <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => onSelectDoc("knowledge/index.md")}
+          <a
+            href={docHref("knowledge/index.md")}
+            onClick={spaClick(() => onSelectDoc("knowledge/index.md"))}
             className="px-2.5 py-1.5 rounded-lg text-[13px] font-semibold text-[var(--secondary)] hover:bg-[var(--hover)] hover:text-[var(--text)]"
           >
             목차
-          </button>
-          <button
-            type="button"
-            onClick={() => onSelectDoc("knowledge/log.md")}
+          </a>
+          <a
+            href={docHref("knowledge/log.md")}
+            onClick={spaClick(() => onSelectDoc("knowledge/log.md"))}
             className="px-2.5 py-1.5 rounded-lg text-[13px] font-semibold text-[var(--secondary)] hover:bg-[var(--hover)] hover:text-[var(--text)]"
           >
             변경 로그
-          </button>
+          </a>
         </div>
       </div>
 
       <div className="border-t border-[var(--border)] divide-y divide-[var(--border)]">
         {spaces.map((sp) => (
-          <button
+          <a
             key={sp.id}
-            type="button"
-            onClick={() => onSelectSpace(sp.id)}
+            href={spaceHref(sp.id)}
+            onClick={spaClick(() => onSelectSpace(sp.id))}
             className="w-full flex items-center gap-3 py-3.5 px-2 hover:bg-[var(--hover)] rounded-lg text-left transition-colors"
           >
             <Folder className="w-5 h-5 text-[var(--tertiary)] shrink-0" />
@@ -70,7 +71,7 @@ export const OverviewView: React.FC<{
               </div>
             </div>
             <ChevronRight className="w-4 h-4 text-[var(--tertiary)] shrink-0" />
-          </button>
+          </a>
         ))}
       </div>
     </div>
@@ -148,7 +149,11 @@ export const AttentionView: React.FC<{
           <div className="border-t border-[var(--border)] divide-y divide-[var(--border)]">
             {data.items.map((item) => (
               <div key={item.path} className="flex items-center justify-between gap-3 py-3 px-1">
-                <button type="button" onClick={() => onSelectDoc(item.path)} className="text-left min-w-0 flex-1">
+                <a
+                  href={docHref(item.path)}
+                  onClick={spaClick(() => onSelectDoc(item.path))}
+                  className="text-left min-w-0 flex-1"
+                >
                   <div className="flex items-center gap-2">
                     <span className="text-[14px] font-medium truncate hover:text-[var(--blue)]">
                       {item.title}
@@ -157,7 +162,7 @@ export const AttentionView: React.FC<{
                     {item.demoted && <span className="text-xs text-amber-600 dark:text-amber-400">재확인</span>}
                   </div>
                   <div className="text-xs font-mono text-[var(--tertiary)] truncate mt-0.5">{item.path}</div>
-                </button>
+                </a>
                 <button
                   type="button"
                   onClick={() => verifyOne(item.path)}
@@ -177,10 +182,10 @@ export const AttentionView: React.FC<{
           <h2 className="text-sm font-semibold mb-2">문서 검사 ({data.issues.length})</h2>
           <div className="border-t border-[var(--border)] divide-y divide-[var(--border)]">
             {data.issues.map((iss, idx) => (
-              <button
+              <a
                 key={`${iss.path}-${iss.code}-${idx}`}
-                type="button"
-                onClick={() => onSelectDoc(iss.path)}
+                href={docHref(iss.path)}
+                onClick={spaClick(() => onSelectDoc(iss.path))}
                 className="w-full text-left py-2.5 px-1 hover:bg-[var(--hover)] rounded-lg flex items-start gap-2.5"
               >
                 <span
@@ -194,7 +199,7 @@ export const AttentionView: React.FC<{
                   <div className="text-xs font-medium">{iss.message}</div>
                   <div className="text-[11px] font-mono text-[var(--tertiary)] truncate mt-0.5">{iss.path}</div>
                 </div>
-              </button>
+              </a>
             ))}
           </div>
         </section>
