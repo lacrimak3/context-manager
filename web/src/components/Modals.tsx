@@ -1,21 +1,29 @@
-import React, { useEffect, useRef, useState } from "react";
-import { FileText, Search, X } from "lucide-react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { FileText, Folder, Search, X } from "lucide-react";
 import { apiGet, apiPost } from "../api";
-import type { SearchHit, SearchResponse, SpecGroup } from "../types";
-import { docHref, spaClick } from "../nav";
+import type { OverviewSpace, SearchHit, SearchResponse, SpecGroup } from "../types";
+import { docHref, spaceHref, spaClick } from "../nav";
 
 export const CommandPalette: React.FC<{
   open: boolean;
   activeSpace: string;
+  spaces: OverviewSpace[];
   onClose: () => void;
   onSelectDoc: (path: string) => void;
-}> = ({ open, activeSpace, onClose, onSelectDoc }) => {
+  onSelectSpace: (space: string) => void;
+}> = ({ open, activeSpace, spaces, onClose, onSelectDoc, onSelectSpace }) => {
   const [query, setQuery] = useState("");
   const [scopeAll, setScopeAll] = useState(false);
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [loading, setLoading] = useState(false);
   const [cursor, setCursor] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  const matchedSpaces = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return [];
+    return spaces.filter((s) => s.id.toLowerCase().includes(q)).slice(0, 5);
+  }, [spaces, query]);
 
   useEffect(() => {
     if (!open) return;
@@ -56,20 +64,30 @@ export const CommandPalette: React.FC<{
 
   if (!open) return null;
 
+  const totalCount = matchedSpaces.length + hits.length;
+
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Escape") {
       e.preventDefault();
       onClose();
     } else if (e.key === "ArrowDown") {
       e.preventDefault();
-      setCursor((c) => Math.min(c + 1, Math.max(0, hits.length - 1)));
+      setCursor((c) => Math.min(c + 1, Math.max(0, totalCount - 1)));
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       setCursor((c) => Math.max(c - 1, 0));
-    } else if (e.key === "Enter" && hits[cursor]) {
+    } else if (e.key === "Enter" && totalCount > 0) {
       e.preventDefault();
-      onSelectDoc(hits[cursor].path);
-      onClose();
+      if (cursor < matchedSpaces.length) {
+        onSelectSpace(matchedSpaces[cursor].id);
+        onClose();
+      } else {
+        const hit = hits[cursor - matchedSpaces.length];
+        if (hit) {
+          onSelectDoc(hit.path);
+          onClose();
+        }
+      }
     }
   };
 
@@ -107,7 +125,7 @@ export const CommandPalette: React.FC<{
             <div className="p-6 text-center text-xs text-zinc-400">검색 중...</div>
           ) : !query.trim() ? (
             <div className="p-6 text-center text-xs text-zinc-400">검색어를 입력하세요 (↑↓ 이동 · Enter 열기)</div>
-          ) : hits.length === 0 ? (
+          ) : totalCount === 0 ? (
             <div className="p-6 text-center text-xs text-zinc-400">
               결과 없음{" "}
               {!scopeAll && (
@@ -117,32 +135,57 @@ export const CommandPalette: React.FC<{
               )}
             </div>
           ) : (
-            hits.map((hit, idx) => (
-              <a
-                key={hit.path}
-                href={docHref(hit.path)}
-                onClick={spaClick(() => {
-                  onSelectDoc(hit.path);
-                  onClose();
-                })}
-                onMouseEnter={() => setCursor(idx)}
-                className={`w-full text-left px-4 py-2.5 flex items-start gap-2.5 transition-colors ${
-                  idx === cursor ? "bg-indigo-50/80 dark:bg-indigo-500/15" : ""
-                }`}
-              >
-                <FileText className="w-4 h-4 text-zinc-400 shrink-0 mt-0.5" />
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm font-medium truncate">{hit.title}</span>
-                    <span className="text-[10.5px] px-1.5 py-0.2 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-500 shrink-0">
-                      {hit.type || hit.layer}
-                    </span>
-                  </div>
-                  <div className="text-[11px] font-mono text-zinc-400 truncate">{hit.path}</div>
-                  {hit.snippet && <div className="text-xs text-zinc-500 dark:text-zinc-400 line-clamp-1 mt-0.5">{hit.snippet}</div>}
-                </div>
-              </a>
-            ))
+            <>
+              {matchedSpaces.map((sp, idx) => (
+                <a
+                  key={"ws:" + sp.id}
+                  href={spaceHref(sp.id)}
+                  onClick={spaClick(() => {
+                    onSelectSpace(sp.id);
+                    onClose();
+                  })}
+                  onMouseEnter={() => setCursor(idx)}
+                  className={`w-full text-left px-4 py-2.5 flex items-center gap-2.5 transition-colors ${
+                    idx === cursor ? "bg-indigo-50/80 dark:bg-indigo-500/15" : ""
+                  }`}
+                >
+                  <Folder className="w-4 h-4 text-indigo-500 shrink-0" />
+                  <span className="text-sm font-medium truncate flex-1">{sp.id}</span>
+                  <span className="text-[10.5px] px-1.5 py-0.2 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-500 shrink-0">
+                    워크스페이스
+                  </span>
+                </a>
+              ))}
+              {hits.map((hit, i) => {
+                const idx = matchedSpaces.length + i;
+                return (
+                  <a
+                    key={hit.path}
+                    href={docHref(hit.path)}
+                    onClick={spaClick(() => {
+                      onSelectDoc(hit.path);
+                      onClose();
+                    })}
+                    onMouseEnter={() => setCursor(idx)}
+                    className={`w-full text-left px-4 py-2.5 flex items-start gap-2.5 transition-colors ${
+                      idx === cursor ? "bg-indigo-50/80 dark:bg-indigo-500/15" : ""
+                    }`}
+                  >
+                    <FileText className="w-4 h-4 text-zinc-400 shrink-0 mt-0.5" />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-medium truncate">{hit.title}</span>
+                        <span className="text-[10.5px] px-1.5 py-0.2 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-500 shrink-0">
+                          {hit.type || hit.layer}
+                        </span>
+                      </div>
+                      <div className="text-[11px] font-mono text-zinc-400 truncate">{hit.path}</div>
+                      {hit.snippet && <div className="text-xs text-zinc-500 dark:text-zinc-400 line-clamp-1 mt-0.5">{hit.snippet}</div>}
+                    </div>
+                  </a>
+                );
+              })}
+            </>
           )}
         </div>
       </div>

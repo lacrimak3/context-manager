@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   BookOpen,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  ChevronsUpDown,
   Circle,
   CircleDashed,
   CircleDot,
@@ -19,6 +20,7 @@ import {
   Moon,
   Plus,
   Search,
+  Star,
   Sun,
   XCircle,
 } from "lucide-react";
@@ -117,6 +119,139 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [showSpecs, setShowSpecs] = useState(true);
   const [showClosedSpecs, setShowClosedSpecs] = useState(false);
   const [showOrphans, setShowOrphans] = useState(false);
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [spaceFilter, setSpaceFilter] = useState("");
+  const [pinnedSpaces, setPinnedSpaces] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem("ctm-pinned-spaces");
+      return raw ? (JSON.parse(raw) as string[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [recentSpaces, setRecentSpaces] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem("ctm-recent-spaces");
+      return raw ? (JSON.parse(raw) as string[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const switcherRef = useRef<HTMLDivElement>(null);
+  const filterInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!activeSpace) return;
+    setRecentSpaces((prev) => {
+      const next = [activeSpace, ...prev.filter((id) => id !== activeSpace)].slice(0, 5);
+      try {
+        localStorage.setItem("ctm-recent-spaces", JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  }, [activeSpace]);
+
+  useEffect(() => {
+    if (!switcherOpen) return;
+    setSpaceFilter("");
+    setTimeout(() => filterInputRef.current?.focus(), 10);
+    const onDocClick = (e: MouseEvent) => {
+      if (switcherRef.current && !switcherRef.current.contains(e.target as Node)) {
+        setSwitcherOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSwitcherOpen(false);
+    };
+    document.addEventListener("mousedown", onDocClick);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDocClick);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [switcherOpen]);
+
+  const togglePin = (id: string) => {
+    setPinnedSpaces((prev) => {
+      const next = prev.includes(id) ? prev.filter((x) => x !== id) : [id, ...prev];
+      try {
+        localStorage.setItem("ctm-pinned-spaces", JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  };
+
+  const spaceMap = useMemo(() => {
+    const map = new Map<string, OverviewSpace>();
+    for (const s of spaces) map.set(s.id, s);
+    return map;
+  }, [spaces]);
+
+  const filteredSpaces = useMemo(() => {
+    const q = spaceFilter.trim().toLowerCase();
+    if (!q) return spaces;
+    return spaces.filter((s) => s.id.toLowerCase().includes(q));
+  }, [spaces, spaceFilter]);
+
+  const pinnedList = useMemo(
+    () => pinnedSpaces.map((id) => spaceMap.get(id)).filter((s): s is OverviewSpace => Boolean(s)),
+    [pinnedSpaces, spaceMap],
+  );
+
+  const recentList = useMemo(
+    () =>
+      recentSpaces
+        .filter((id) => !pinnedSpaces.includes(id))
+        .map((id) => spaceMap.get(id))
+        .filter((s): s is OverviewSpace => Boolean(s)),
+    [recentSpaces, pinnedSpaces, spaceMap],
+  );
+
+  const renderSpaceRow = (s: OverviewSpace) => {
+    const isPinned = pinnedSpaces.includes(s.id);
+    const isCurrent = activeSpace === s.id;
+    return (
+      <div
+        key={s.id}
+        className={`flex items-center gap-1 rounded-md px-1.5 py-1 text-xs transition-colors ${
+          isCurrent
+            ? "bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300 font-medium"
+            : "text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+        }`}
+      >
+        <a
+          href={spaceHref(s.id)}
+          onClick={spaClick(() => {
+            setSwitcherOpen(false);
+            onSelectSpace(s.id);
+            onCloseMobile?.();
+          })}
+          className="flex items-center gap-1.5 flex-1 min-w-0 py-0.5"
+        >
+          <Folder className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+          <span className="truncate flex-1">{s.id === "shared" ? "shared (공용)" : s.id}</span>
+          {s.attention > 0 && (
+            <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 tabular-nums shrink-0">
+              {s.attention}
+            </span>
+          )}
+        </a>
+        <button
+          type="button"
+          aria-label={isPinned ? `${s.id} 고정 해제` : `${s.id} 고정`}
+          onClick={(e) => {
+            e.stopPropagation();
+            togglePin(s.id);
+          }}
+          className={`p-1 rounded hover:bg-zinc-200 dark:hover:bg-zinc-700 shrink-0 ${
+            isPinned ? "text-amber-500" : "text-zinc-300 dark:text-zinc-600"
+          }`}
+        >
+          <Star className="w-3 h-3" fill={isPinned ? "currentColor" : "none"} />
+        </button>
+      </div>
+    );
+  };
 
   useEffect(() => {
     if (!tree || !activeDocPath) return;
@@ -367,35 +502,94 @@ export const Sidebar: React.FC<SidebarProps> = ({
   return (
     <aside className="flex flex-col h-full bg-zinc-50/80 dark:bg-zinc-900/70 border-r border-zinc-200 dark:border-zinc-800 select-none">
       <div className="p-2.5 border-b border-zinc-200/80 dark:border-zinc-800 space-y-2">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5" ref={switcherRef}>
           <a
             href="/"
             onClick={spaClick(() => handleViewClick("overview"))}
-            className="flex items-center gap-2 px-1.5 py-1 rounded-md hover:bg-zinc-200/60 dark:hover:bg-zinc-800 transition-colors"
-            title="전체 워크스페이스"
+            className="px-1.5 py-1 rounded-md hover:bg-zinc-200/60 dark:hover:bg-zinc-800 transition-colors font-bold text-sm tracking-tight shrink-0"
           >
-            <span className="w-6 h-6 rounded-md bg-indigo-600 text-white text-xs font-bold flex items-center justify-center">
-              C
-            </span>
-            <span className="font-semibold text-sm tracking-tight">CTM</span>
+            CTM
           </a>
-          <select
-            aria-label="워크스페이스 선택"
-            value={activeSpace}
-            onChange={(e) => {
-              const v = e.target.value;
-              if (v) onSelectSpace(v);
-              else handleViewClick("overview");
-            }}
-            className="flex-1 min-w-0 text-xs font-medium bg-transparent hover:bg-zinc-200/60 dark:hover:bg-zinc-800 rounded-md px-2 py-1.5 text-zinc-800 dark:text-zinc-200 focus:outline-none"
-          >
-            <option value="">전체 워크스페이스</option>
-            {spaces.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.id === "shared" ? "shared (공용)" : s.id}
-              </option>
-            ))}
-          </select>
+          <div className="relative flex-1 min-w-0">
+            <button
+              type="button"
+              aria-label="워크스페이스 선택"
+              aria-expanded={switcherOpen}
+              onClick={() => setSwitcherOpen((v) => !v)}
+              className="w-full flex items-center justify-between gap-1 px-2 py-1.5 rounded-md text-xs font-medium text-zinc-800 dark:text-zinc-200 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 transition-colors"
+            >
+              <span className="truncate">
+                {activeSpace ? (activeSpace === "shared" ? "shared (공용)" : activeSpace) : "워크스페이스"}
+              </span>
+              <ChevronsUpDown className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+            </button>
+            {switcherOpen && (
+              <div className="absolute left-0 right-0 mt-1 z-30 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 shadow-xl overflow-hidden">
+                <div className="p-2 border-b border-zinc-100 dark:border-zinc-800">
+                  <input
+                    ref={filterInputRef}
+                    type="text"
+                    value={spaceFilter}
+                    onChange={(e) => setSpaceFilter(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && filteredSpaces.length > 0) {
+                        e.preventDefault();
+                        setSwitcherOpen(false);
+                        onSelectSpace(filteredSpaces[0].id);
+                        onCloseMobile?.();
+                      }
+                    }}
+                    placeholder="워크스페이스 검색..."
+                    className="w-full px-2 py-1 text-xs rounded-md bg-zinc-100 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 focus:outline-none"
+                  />
+                </div>
+                <div className="max-h-72 overflow-y-auto thin-scroll p-1.5 space-y-2">
+                  {!spaceFilter.trim() && (
+                    <a
+                      href="/"
+                      onClick={spaClick(() => {
+                        setSwitcherOpen(false);
+                        handleViewClick("overview");
+                      })}
+                      className={`block px-2 py-1.5 rounded-md text-xs ${
+                        !activeSpace
+                          ? "bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300 font-medium"
+                          : "text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                      }`}
+                    >
+                      전체 워크스페이스
+                    </a>
+                  )}
+                  {spaceFilter.trim() ? (
+                    filteredSpaces.length === 0 ? (
+                      <div className="px-2 py-4 text-center text-xs text-zinc-400">결과 없음</div>
+                    ) : (
+                      <div className="space-y-0.5">{filteredSpaces.map(renderSpaceRow)}</div>
+                    )
+                  ) : (
+                    <>
+                      {pinnedList.length > 0 && (
+                        <div>
+                          <div className="px-2 pb-0.5 text-[10.5px] font-semibold text-zinc-400">고정</div>
+                          <div className="space-y-0.5">{pinnedList.map(renderSpaceRow)}</div>
+                        </div>
+                      )}
+                      {recentList.length > 0 && (
+                        <div>
+                          <div className="px-2 pb-0.5 text-[10.5px] font-semibold text-zinc-400">최근</div>
+                          <div className="space-y-0.5">{recentList.map(renderSpaceRow)}</div>
+                        </div>
+                      )}
+                      <div>
+                        <div className="px-2 pb-0.5 text-[10.5px] font-semibold text-zinc-400">전체</div>
+                        <div className="space-y-0.5">{spaces.map(renderSpaceRow)}</div>
+                      </div>
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
         <button
           type="button"

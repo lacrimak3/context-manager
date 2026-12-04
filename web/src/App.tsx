@@ -362,8 +362,10 @@ export const App: React.FC = () => {
       <CommandPalette
         open={searchOpen}
         activeSpace={route.ws}
+        spaces={overview.spaces}
         onClose={() => setSearchOpen(false)}
         onSelectDoc={handleSelectDoc}
+        onSelectSpace={handleSelectSpace}
       />
 
       <CreateModal
