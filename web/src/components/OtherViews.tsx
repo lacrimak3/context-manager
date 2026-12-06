@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import { apiGet, apiPost } from "../api";
 import type { AttentionData, HelpData, OverviewSpace, SkillBrowseData } from "../types";
-import { docHref, spaceHref, spaClick } from "../nav";
+import { docHref, skillHref, spaceHref, spaClick } from "../nav";
 
 export const OverviewView: React.FC<{
   spaces: OverviewSpace[];
@@ -242,8 +242,29 @@ export const AttentionView: React.FC<{
   );
 };
 
-export const SkillsView: React.FC<{ onToast: (msg: string) => void }> = ({ onToast }) => {
-  const [browsePath, setBrowsePath] = useState("");
+function skillSourceRoot(p: string): string {
+  if (!p || p === "skills") return "";
+  if (p === "skills/own" || p.startsWith("skills/own/")) return "skills/own";
+  const parts = p.split("/");
+  if (parts.length >= 3 && parts[0] === "skills" && parts[1] === "vendor") {
+    return parts.slice(0, 3).join("/");
+  }
+  return "";
+}
+
+function skillParentPath(p: string): string {
+  if (!p || p === "skills" || p === skillSourceRoot(p)) return "";
+  const idx = p.lastIndexOf("/");
+  return idx > 0 ? p.slice(0, idx) : "";
+}
+
+export const SkillsView: React.FC<{
+  activeSpace: string;
+  browsePath: string;
+  filePath: string;
+  onNavigate: (skillPath: string, filePath?: string) => void;
+  onToast: (msg: string) => void;
+}> = ({ activeSpace, browsePath, filePath, onNavigate, onToast }) => {
   const [data, setData] = useState<SkillBrowseData | null>(null);
   const [fileView, setFileView] = useState<{ path: string; name: string; html?: string; content: string } | null>(null);
   const [addUrl, setAddUrl] = useState("");
@@ -252,7 +273,6 @@ export const SkillsView: React.FC<{ onToast: (msg: string) => void }> = ({ onToa
 
   const load = async (p: string) => {
     setError("");
-    setFileView(null);
     try {
       const res = await apiGet<SkillBrowseData>("skill-browse", { path: p });
       setData(res);
@@ -262,17 +282,33 @@ export const SkillsView: React.FC<{ onToast: (msg: string) => void }> = ({ onToa
   };
 
   useEffect(() => {
-    void load(browsePath);
-  }, [browsePath]);
-
-  const openFile = async (p: string) => {
-    try {
-      const res = await apiGet<{ path: string; name: string; html?: string; content: string }>("skill-file", { path: p });
-      setFileView(res);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "파일을 열 수 없습니다");
+    let cancelled = false;
+    if (filePath) {
+      setError("");
+      apiGet<{ path: string; name: string; html?: string; content: string }>("skill-file", { path: filePath })
+        .then((res) => {
+          if (!cancelled) setFileView(res);
+        })
+        .catch((err) => {
+          if (!cancelled) setError(err instanceof Error ? err.message : "파일을 열 수 없습니다");
+        });
+      return () => {
+        cancelled = true;
+      };
     }
-  };
+    setFileView(null);
+    setError("");
+    apiGet<SkillBrowseData>("skill-browse", { path: browsePath })
+      .then((res) => {
+        if (!cancelled) setData(res);
+      })
+      .catch((err) => {
+        if (!cancelled) setError(err instanceof Error ? err.message : "스킬을 불러올 수 없습니다");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [browsePath, filePath]);
 
   const toggleSkill = async (id: string, on: boolean) => {
     try {
@@ -298,26 +334,27 @@ export const SkillsView: React.FC<{ onToast: (msg: string) => void }> = ({ onToa
     }
   };
 
+  const backPath = filePath ? (browsePath || skillParentPath(filePath)) : skillParentPath(browsePath);
+  const showBack = Boolean(browsePath || filePath);
+
   return (
     <div className="max-w-3xl mx-auto px-6 py-7">
       <div className="flex items-center justify-between gap-3 mb-4">
         <div className="flex items-center gap-2 min-w-0">
-          {(browsePath || fileView) && (
-            <button
-              type="button"
-              onClick={() => {
-                if (fileView) setFileView(null);
-                else setBrowsePath(data?.parent || "");
-              }}
+          {showBack && (
+            <a
+              href={skillHref(backPath, activeSpace)}
+              onClick={spaClick(() => onNavigate(backPath))}
+              aria-label="상위 폴더로 이동"
               className="p-1.5 rounded-lg hover:bg-[var(--hover)]"
             >
               <ArrowLeft className="w-4 h-4" />
-            </button>
+            </a>
           )}
           <div className="min-w-0">
             <h1 className="text-2xl font-bold tracking-tight">스킬</h1>
-            {(fileView || browsePath) && (
-              <p className="text-xs font-mono text-[var(--tertiary)] truncate">{fileView ? fileView.path : browsePath}</p>
+            {(filePath || browsePath) && (
+              <p className="text-xs font-mono text-[var(--tertiary)] truncate">{filePath || browsePath}</p>
             )}
           </div>
         </div>
@@ -348,7 +385,7 @@ export const SkillsView: React.FC<{ onToast: (msg: string) => void }> = ({ onToa
 
       {error && <div className="mb-4 p-3 rounded-lg bg-red-50 dark:bg-red-950/30 text-xs text-[var(--danger)]">{error}</div>}
 
-      {fileView ? (
+      {filePath && fileView ? (
         <div className="pt-4 border-t border-[var(--border)]">
           {fileView.html ? (
             <div className="ctm-prose" dangerouslySetInnerHTML={{ __html: fileView.html }} />
@@ -360,14 +397,19 @@ export const SkillsView: React.FC<{ onToast: (msg: string) => void }> = ({ onToa
         <div className="space-y-4">
           {data?.skill && (
             <div className="flex items-center justify-between py-3 border-t border-[var(--border)]">
-              <div>
+              <div className="min-w-0 pr-3">
                 <div className="font-semibold text-sm">{data.skill.name}</div>
-                {data.skill.description && <div className="text-xs text-[var(--secondary)] mt-0.5">{data.skill.description}</div>}
+                {(data.skill.problem || data.skill.description) && (
+                  <div className="text-xs text-[var(--secondary)] mt-0.5">
+                    {data.skill.problem ? `켤 수 없음: ${data.skill.problem}` : data.skill.description}
+                  </div>
+                )}
               </div>
               <button
                 type="button"
+                disabled={Boolean(data.skill.problem) && !data.skill.enabled}
                 onClick={() => toggleSkill(data.skill!.id, !data.skill!.enabled)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold ${
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold shrink-0 disabled:opacity-50 ${
                   data.skill.enabled ? "bg-emerald-600 text-white" : "bg-[var(--hover)] text-[var(--secondary)]"
                 }`}
               >
@@ -379,34 +421,75 @@ export const SkillsView: React.FC<{ onToast: (msg: string) => void }> = ({ onToa
             {(data?.entries || []).length === 0 ? (
               <div className="py-10 text-center text-sm text-[var(--secondary)]">항목 없음</div>
             ) : (
-              data?.entries.map((entry) => (
-                <button
-                  key={entry.path}
-                  type="button"
-                  onClick={() => {
-                    if (entry.kind === "file") void openFile(entry.path);
-                    else setBrowsePath(entry.path);
-                  }}
-                  className="w-full flex items-center gap-3 py-3 px-2 text-left hover:bg-[var(--hover)] rounded-lg"
-                >
-                  {entry.kind === "file" ? (
-                    <FileText className="w-4 h-4 text-[var(--tertiary)] shrink-0" />
-                  ) : entry.kind === "skill" ? (
-                    <Layers className="w-4 h-4 text-[var(--blue)] shrink-0" />
-                  ) : (
-                    <Folder className="w-4 h-4 text-[var(--tertiary)] shrink-0" />
-                  )}
-                  <div className="min-w-0 flex-1">
-                    <div className="text-sm font-medium truncate">{entry.title || entry.name}</div>
-                    {entry.description && <div className="text-xs text-[var(--tertiary)] truncate">{entry.description}</div>}
-                  </div>
-                  {entry.kind === "skill" && (
-                    <span className={`text-xs ${entry.enabled ? "text-emerald-600 dark:text-emerald-400" : "text-[var(--tertiary)]"}`}>
-                      {entry.enabled ? "켜짐" : "꺼짐"}
-                    </span>
-                  )}
-                </button>
-              ))
+              data?.entries.map((entry) => {
+                const isFile = entry.kind === "file";
+                const href = isFile
+                  ? skillHref(browsePath || skillParentPath(entry.path), activeSpace, entry.path)
+                  : skillHref(entry.path, activeSpace);
+                const label = entry.kind === "source" && entry.name === "own"
+                  ? "내 스킬"
+                  : entry.skill?.name || entry.name;
+                const desc = entry.skill?.problem
+                  ? `켤 수 없음: ${entry.skill.problem}`
+                  : entry.skill?.description;
+                return (
+                  <a
+                    key={entry.path}
+                    href={href}
+                    onClick={spaClick(() => {
+                      if (isFile) onNavigate(browsePath || skillParentPath(entry.path), entry.path);
+                      else onNavigate(entry.path);
+                    })}
+                    className="w-full flex items-center gap-3 py-3 px-2 text-left hover:bg-[var(--hover)] rounded-lg"
+                  >
+                    {isFile ? (
+                      <FileText className="w-4 h-4 text-[var(--tertiary)] shrink-0" />
+                    ) : entry.kind === "skill" ? (
+                      <Layers className="w-4 h-4 text-[var(--blue)] shrink-0" />
+                    ) : (
+                      <Folder className="w-4 h-4 text-[var(--tertiary)] shrink-0" />
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-medium truncate">{label}</span>
+                        {entry.update && (
+                          <span className="text-[11px] px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 font-semibold shrink-0">
+                            {entry.update === "modified" ? "직접 수정됨" : "새 버전"}
+                          </span>
+                        )}
+                      </div>
+                      {desc && <div className="text-xs text-[var(--tertiary)] truncate">{desc}</div>}
+                    </div>
+                    {entry.kind === "skill" ? (
+                      <span
+                        className={`text-xs font-medium shrink-0 ${
+                          entry.skill?.enabled
+                            ? "text-emerald-600 dark:text-emerald-400"
+                            : "text-[var(--tertiary)]"
+                        }`}
+                      >
+                        {entry.skill?.enabled ? "켜짐" : "꺼짐"}
+                      </span>
+                    ) : entry.kind === "source" || entry.kind === "folder" ? (
+                      entry.missing ? (
+                        <span className="text-xs text-[var(--tertiary)] shrink-0">받지 않음</span>
+                      ) : entry.skills > 0 ? (
+                        <span
+                          className={`text-xs tabular-nums shrink-0 ${
+                            entry.enabled > 0
+                              ? "text-emerald-600 dark:text-emerald-400 font-medium"
+                              : "text-[var(--tertiary)]"
+                          }`}
+                        >
+                          켜짐 {entry.enabled} / {entry.skills}
+                        </span>
+                      ) : entry.kind === "source" ? (
+                        <span className="text-xs text-[var(--tertiary)] shrink-0">스킬 없음</span>
+                      ) : null
+                    ) : null}
+                  </a>
+                );
+              })
             )}
           </div>
         </div>

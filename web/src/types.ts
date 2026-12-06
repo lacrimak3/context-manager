@@ -191,28 +191,39 @@ export interface SearchResponse {
   total?: number;
 }
 
+export interface SkillInfo {
+  id: string;
+  name: string;
+  source: string;
+  description?: string;
+  path: string;
+  enabled: boolean;
+  problem?: string;
+}
+
 export interface SkillEntry {
   name: string;
   path: string;
-  kind: "folder" | "skill" | "file";
-  id?: string;
-  title?: string;
-  description?: string;
-  enabled?: boolean;
-  source?: string;
+  kind: "source" | "folder" | "skill" | "file";
+  skill?: SkillInfo;
+  skills: number;
+  enabled: number;
+  size?: number;
+  url?: string;
+  missing?: boolean;
+  update?: string;
 }
 
 export interface SkillBrowseData {
   path: string;
-  parent?: string;
-  skill?: {
-    id: string;
-    name: string;
-    description?: string;
-    enabled: boolean;
-    source: string;
-  };
+  source?: string;
+  own?: boolean;
+  url?: string;
+  missing?: boolean;
+  skill?: SkillInfo;
+  update?: SkillUpdate;
   entries: SkillEntry[];
+  skills?: SkillInfo[];
 }
 
 export interface HelpPage {

@@ -31,6 +31,15 @@ export function viewHref(view: string, ws?: string): string {
   return "/?" + p.toString();
 }
 
+export function skillHref(skillPath: string, ws?: string, filePath?: string): string {
+  const p = new URLSearchParams();
+  if (ws) p.set("ws", ws);
+  p.set("view", "skills");
+  if (skillPath && skillPath !== "skills") p.set("skill", skillPath);
+  if (filePath) p.set("file", filePath);
+  return "/?" + p.toString();
+}
+
 export function isPlainLeftClick(e: React.MouseEvent): boolean {
   return e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey;
 }

@@ -50,19 +50,27 @@ interface RouteState {
   view: NavView;
   ws: string;
   doc: string;
+  skillPath: string;
+  skillFile: string;
 }
 
 function readUrlState(): RouteState {
   const p = new URLSearchParams(window.location.search);
-  const doc = p.get("doc") || p.get("path") || "";
   const viewParam = p.get("view") || "";
+  const doc = p.get("doc") || (viewParam === "skills" ? "" : p.get("path") || "");
   const ws = p.get("ws") || p.get("id") || (doc ? inferSpaceFromPath(doc) || "" : "");
-  if (doc) return { view: "doc", ws, doc };
-  if (viewParam === "specs" || viewParam === "attention" || viewParam === "skills" || viewParam === "help" || viewParam === "overview") {
-    return { view: viewParam, ws, doc: "" };
+  if (viewParam === "skills") {
+    const rawSkill = p.get("skill") || p.get("path") || "";
+    const skillPath = rawSkill === "skills" ? "" : rawSkill;
+    const skillFile = p.get("file") || "";
+    return { view: "skills", ws, doc: "", skillPath, skillFile };
   }
-  if (ws) return { view: "doc", ws, doc: "" };
-  return { view: "overview", ws: "", doc: "" };
+  if (doc) return { view: "doc", ws, doc, skillPath: "", skillFile: "" };
+  if (viewParam === "specs" || viewParam === "attention" || viewParam === "help" || viewParam === "overview") {
+    return { view: viewParam, ws, doc: "", skillPath: "", skillFile: "" };
+  }
+  if (ws) return { view: "doc", ws, doc: "", skillPath: "", skillFile: "" };
+  return { view: "overview", ws: "", doc: "", skillPath: "", skillFile: "" };
 }
 
 function buildUrl(state: RouteState): string {
@@ -71,6 +79,14 @@ function buildUrl(state: RouteState): string {
   if (state.ws) url.searchParams.set("ws", state.ws);
   if (state.view === "doc" && state.doc) {
     url.searchParams.set("doc", state.doc);
+  } else if (state.view === "skills") {
+    url.searchParams.set("view", "skills");
+    if (state.skillPath && state.skillPath !== "skills") {
+      url.searchParams.set("skill", state.skillPath);
+    }
+    if (state.skillFile) {
+      url.searchParams.set("file", state.skillFile);
+    }
   } else if (state.view !== "overview") {
     url.searchParams.set("view", state.view);
   }
@@ -160,9 +176,9 @@ export const App: React.FC = () => {
     if (route.view === "doc" && !route.doc && route.ws && tree && tree.id === route.ws) {
       const first = pickDefaultDoc(tree.knowledge);
       if (first) {
-        navigate({ view: "doc", ws: route.ws, doc: first }, true);
+        navigate({ view: "doc", ws: route.ws, doc: first, skillPath: "", skillFile: "" }, true);
       } else if (route.ws !== "shared" && tree.specs.length > 0) {
-        navigate({ view: "specs", ws: route.ws, doc: "" }, true);
+        navigate({ view: "specs", ws: route.ws, doc: "", skillPath: "", skillFile: "" }, true);
       }
     }
   }, [route, tree, navigate]);
@@ -212,23 +228,28 @@ export const App: React.FC = () => {
   }, []);
 
   const handleSelectSpace = (space: string) => {
-    navigate({ view: "doc", ws: space, doc: "" });
+    navigate({ view: "doc", ws: space, doc: "", skillPath: "", skillFile: "" });
   };
 
   const handleSelectDoc = (path: string) => {
     const inferred = inferSpaceFromPath(path);
-    navigate({ view: "doc", ws: inferred ?? route.ws, doc: path });
+    navigate({ view: "doc", ws: inferred ?? route.ws, doc: path, skillPath: "", skillFile: "" });
   };
 
   const handleSelectView = (view: NavView) => {
     if (view === "overview") {
-      navigate({ view: "overview", ws: "", doc: "" });
+      navigate({ view: "overview", ws: "", doc: "", skillPath: "", skillFile: "" });
     } else if (view === "specs") {
-      navigate({ view: "specs", ws: route.ws, doc: "" });
+      navigate({ view: "specs", ws: route.ws, doc: "", skillPath: "", skillFile: "" });
     } else {
-      navigate({ view, ws: route.ws, doc: "" });
+      navigate({ view, ws: route.ws, doc: "", skillPath: "", skillFile: "" });
     }
   };
+
+  const handleNavigateSkill = useCallback((skillPath: string, skillFile = "") => {
+    const cleanPath = skillPath === "skills" ? "" : skillPath;
+    navigate({ view: "skills", ws: route.ws, doc: "", skillPath: cleanPath, skillFile });
+  }, [navigate, route.ws]);
 
   const handleCycleTheme = () => {
     const order: ThemeChoice[] = ["system", "light", "dark"];
@@ -328,7 +349,7 @@ export const App: React.FC = () => {
               onSelectDoc={handleSelectDoc}
               onRefreshTree={refreshAll}
               onDeleted={() => {
-                navigate({ view: route.ws ? "doc" : "overview", ws: route.ws, doc: "" }, true);
+                navigate({ view: route.ws ? "doc" : "overview", ws: route.ws, doc: "", skillPath: "", skillFile: "" }, true);
               }}
               onOpenCreate={(kind, opts) => setCreateState({ open: true, kind, specId: opts?.specId })}
               onToast={showToast}
@@ -342,7 +363,13 @@ export const App: React.FC = () => {
           ) : route.view === "attention" ? (
             <AttentionView onSelectDoc={handleSelectDoc} onRefresh={refreshAll} onToast={showToast} />
           ) : route.view === "skills" ? (
-            <SkillsView onToast={showToast} />
+            <SkillsView
+              activeSpace={route.ws}
+              browsePath={route.skillPath}
+              filePath={route.skillFile}
+              onNavigate={handleNavigateSkill}
+              onToast={showToast}
+            />
           ) : route.view === "help" ? (
             <HelpView />
           ) : route.view === "doc" && route.ws && !route.doc ? (
