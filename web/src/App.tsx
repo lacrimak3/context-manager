@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Menu, PanelLeftClose, PanelLeftOpen, X } from "lucide-react";
 import { apiGet } from "./api";
+import { appPath } from "./base";
 import { DocView } from "./components/DocView";
 import { CommandPalette, CreateModal } from "./components/Modals";
 import { AttentionView, HelpView, OverviewView, SkillsView } from "./components/OtherViews";
@@ -75,6 +76,7 @@ function readUrlState(): RouteState {
 
 function buildUrl(state: RouteState): string {
   const url = new URL(window.location.href);
+  url.pathname = appPath();
   url.search = "";
   if (state.ws) url.searchParams.set("ws", state.ws);
   if (state.view === "doc" && state.doc) {

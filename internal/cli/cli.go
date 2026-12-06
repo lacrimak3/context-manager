@@ -680,19 +680,25 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 
 	var host string
 	var port int
+	var basePath string
 	webCmd := &cobra.Command{Use: "web", Short: "지식·작업·스킬 웹 화면 실행", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if net.ParseIP(host) == nil || port < 0 || port > 65535 {
 				return fmt.Errorf("수신 주소와 포트를 확인하세요")
 			}
+			normalizedBase, err := web.NormalizeBasePath(basePath)
+			if err != nil {
+				return err
+			}
 			h, err := core.Discover(a.home)
 			if err != nil {
 				return runtimeError{err}
 			}
-			return run(web.Serve(cmd.Context(), h, host, port, HelpPages(), func(address string) { a.line("%s", address) }))
+			return run(web.Serve(cmd.Context(), h, host, port, normalizedBase, HelpPages(), func(address string) { a.line("%s", address) }))
 		}}
 	webCmd.Flags().StringVar(&host, "host", "127.0.0.1", "수신 주소")
 	webCmd.Flags().IntVar(&port, "port", 7420, "포트")
+	webCmd.Flags().StringVar(&basePath, "base-path", "", "웹 경로 접두사")
 
 	root.AddGroup(
 		&cobra.Group{ID: "knowledge", Title: "지식:"},

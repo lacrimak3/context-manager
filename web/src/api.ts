@@ -1,3 +1,5 @@
+import { appPath } from "./base";
+
 export class ApiError extends Error {
   status: number;
   code: string;
@@ -18,7 +20,7 @@ export class ApiError extends Error {
 }
 
 export async function apiGet<T>(path: string, params?: Record<string, string | undefined>): Promise<T> {
-  const url = new URL("/api/" + path, window.location.origin);
+  const url = new URL(appPath("api/" + path), window.location.origin);
   if (params) {
     for (const [k, v] of Object.entries(params)) {
       if (v !== undefined && v !== "") {
@@ -35,7 +37,7 @@ export async function apiGet<T>(path: string, params?: Record<string, string | u
 }
 
 export async function apiPost<T>(path: string, body: Record<string, unknown>): Promise<T> {
-  const res = await fetch("/api/" + path, {
+  const res = await fetch(appPath("api/" + path), {
     method: "POST",
     headers: {
       "Content-Type": "application/json",

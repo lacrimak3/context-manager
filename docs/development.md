@@ -44,6 +44,8 @@ NODE_PATH="$HOME/.local/lib/node_modules" CTM_BIN=./ctm node scripts/check-web.c
 
 ## Web HTTP API
 
+`ctm web` supports a runtime `--base-path` prefix (default `""`, e.g. `--base-path /ctm`). The server redirects `<base>` to `<base>/` (308, preserving query parameters), injects `<meta name="ctm-base" content="<base>">` and prefixes static asset tags in `index.html`, and routes API/assets under `<base>/`. In `web/src/`, never hardcode root-relative `/...` URLs or concatenate a raw base string; route all API requests through `api.ts` and navigation URLs through `nav.ts` (which delegate to `appPath()` in `web/src/base.ts`).
+
 All `POST /api/*` requests require the `X-CTM: 1` header (8 MiB body limit) and accept/return UTF-8 JSON.
 
 ### Read endpoints (`GET`)
@@ -80,3 +82,4 @@ Error responses return JSON `{"error": "<message>", "code": "<code>", ...}`:
 
 - `internal/lint/comments_test.go` fails on any comment in Go, JS, CSS, or HTML files other than Go directives (`//go:`).
 - `internal/lint/imports_test.go` fails if `internal/web` or `internal/mcp` directly imports `os`, `os/exec`, `io/fs`, `path/filepath`, or `gopkg.in/yaml.v3`.
+- `internal/lint/web_paths_test.go` fails if `web/src/` contains direct `fetch(` outside `api.ts`, hardcoded root `href="/`/`src="/` attributes, `/api/` literals, or `ctm-base` lookups outside `base.ts`.

@@ -35,6 +35,7 @@ Before creating or changing web layouts, navigation, controls, or UI copy, follo
 - The skill library keeps received sources unmodified and exposes only enabled skills. Only touch links that ctm created in an agent's skill folder.
 - Record workspace selection in agent instructions and command arguments. Do not add per-workspace configuration files.
 - Do not write comments in code (Go, JS, CSS, HTML). Only Go directives such as `//go:embed` are allowed. `go test ./...` fails on any other comment.
+- `ctm web` supports runtime `--base-path` (e.g. `/ctm`). In `web/src/`, never hardcode root-relative `/...` URLs or concatenate a raw base string; always go through `api.ts`, `nav.ts`, or `appPath()` in `web/src/base.ts`.
 - Run formatting, linting, and meaningful behavior tests for implementation changes.
 
 ## CTM

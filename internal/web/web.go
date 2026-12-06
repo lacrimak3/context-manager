@@ -6,6 +6,7 @@ import (
 	"embed"
 	"encoding/json"
 	"errors"
+	"html"
 	"io"
 	"log"
 	"net"
@@ -13,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"ctm/internal/core"
@@ -42,11 +44,67 @@ type HelpPage struct {
 }
 
 type Web struct {
-	Home core.Home
-	Help []HelpPage
+	Home     core.Home
+	Help     []HelpPage
+	BasePath string
+
+	initOnce  sync.Once
+	base      string
+	baseErr   error
+	indexHTML []byte
 }
 
 type object = map[string]any
+
+func NormalizeBasePath(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "/" {
+		return "", nil
+	}
+	if strings.ContainsAny(trimmed, "?#\\ \t\r\n\"'<>") || strings.Contains(trimmed, "//") {
+		return "", errors.New("기본 경로 형식을 확인하세요")
+	}
+	if !strings.HasPrefix(trimmed, "/") {
+		trimmed = "/" + trimmed
+	}
+	trimmed = strings.TrimRight(trimmed, "/")
+	for _, seg := range strings.Split(trimmed[1:], "/") {
+		if seg == "." || seg == ".." {
+			return "", errors.New("기본 경로 형식을 확인하세요")
+		}
+	}
+	return trimmed, nil
+}
+
+func renderIndexHTML(raw []byte, base string) []byte {
+	doc := string(raw)
+	escaped := html.EscapeString(base)
+	meta := `<meta name="ctm-base" content="` + escaped + `">`
+	if strings.Contains(doc, "</head>") {
+		doc = strings.Replace(doc, "</head>", "  "+meta+"\n</head>", 1)
+	}
+	replacements := [][2]string{
+		{`src="/theme.js"`, `src="` + escaped + `/theme.js"`},
+		{`src="./app.js"`, `src="` + escaped + `/app.js"`},
+		{`href="./app.css"`, `href="` + escaped + `/app.css"`},
+	}
+	for _, pair := range replacements {
+		doc = strings.ReplaceAll(doc, pair[0], pair[1])
+	}
+	return []byte(doc)
+}
+
+func (web *Web) ensureInit() error {
+	web.initOnce.Do(func() {
+		web.base, web.baseErr = NormalizeBasePath(web.BasePath)
+		if web.baseErr != nil {
+			return
+		}
+		raw, _ := webAssets.ReadFile("web/index.html")
+		web.indexHTML = renderIndexHTML(raw, web.base)
+	})
+	return web.baseErr
+}
 
 func reply(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -56,6 +114,28 @@ func reply(w http.ResponseWriter, status int, value any) {
 
 func (web *Web) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
+	if err := web.ensureInit(); err != nil {
+		reply(w, http.StatusInternalServerError, object{"error": err.Error()})
+		return
+	}
+	base := web.base
+	relPath := r.URL.Path
+	if base != "" {
+		if relPath == base {
+			target := base + "/"
+			if r.URL.RawQuery != "" {
+				target += "?" + r.URL.RawQuery
+			}
+			http.Redirect(w, r, target, http.StatusPermanentRedirect)
+			return
+		}
+		trimmed, ok := strings.CutPrefix(relPath, base+"/")
+		if !ok {
+			reply(w, http.StatusNotFound, object{"error": "대상 없음"})
+			return
+		}
+		relPath = "/" + trimmed
+	}
 	static := map[string][2]string{
 		"/":            {"web/index.html", "text/html; charset=utf-8"},
 		"/app.js":      {"web/app.js", "text/javascript; charset=utf-8"},
@@ -63,17 +143,21 @@ func (web *Web) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		"/theme.js":    {"web/theme.js", "text/javascript; charset=utf-8"},
 		"/favicon.ico": {"", ""},
 	}
-	if asset, ok := static[r.URL.Path]; ok && r.Method == http.MethodGet {
+	if asset, ok := static[relPath]; ok && r.Method == http.MethodGet {
 		if asset[0] == "" {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		raw, _ := webAssets.ReadFile(asset[0])
 		w.Header().Set("Content-Type", asset[1])
+		if relPath == "/" {
+			_, _ = w.Write(web.indexHTML)
+			return
+		}
+		raw, _ := webAssets.ReadFile(asset[0])
 		_, _ = w.Write(raw)
 		return
 	}
-	operation, ok := strings.CutPrefix(r.URL.Path, "/api/")
+	operation, ok := strings.CutPrefix(relPath, "/api/")
 	if !ok {
 		reply(w, http.StatusNotFound, object{"error": "대상 없음"})
 		return
@@ -721,7 +805,11 @@ func metaFields(meta map[string]any) []object {
 	return fields
 }
 
-func Serve(ctx context.Context, h core.Home, host string, port int, help []HelpPage, ready func(string)) error {
+func Serve(ctx context.Context, h core.Home, host string, port int, basePath string, help []HelpPage, ready func(string)) error {
+	base, err := NormalizeBasePath(basePath)
+	if err != nil {
+		return err
+	}
 	if err := h.Open(); err != nil {
 		return err
 	}
@@ -737,7 +825,7 @@ func Serve(ctx context.Context, h core.Home, host string, port int, help []HelpP
 	if err != nil {
 		return err
 	}
-	server := &http.Server{Handler: &Web{Home: h, Help: help}, ReadHeaderTimeout: 10 * time.Second}
+	server := &http.Server{Handler: &Web{Home: h, Help: help, BasePath: base}, ReadHeaderTimeout: 10 * time.Second}
 	done := make(chan struct{})
 	go func() {
 		select {
@@ -750,7 +838,11 @@ func Serve(ctx context.Context, h core.Home, host string, port int, help []HelpP
 		case <-done:
 		}
 	}()
-	ready("http://" + listener.Addr().String())
+	readyAddr := "http://" + listener.Addr().String()
+	if base != "" {
+		readyAddr += base + "/"
+	}
+	ready(readyAddr)
 	err = server.Serve(listener)
 	close(done)
 	if errors.Is(err, http.ErrServerClosed) {

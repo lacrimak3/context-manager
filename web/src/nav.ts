@@ -1,4 +1,5 @@
 import type React from "react";
+import { appPath } from "./base";
 
 export function inferSpaceFromPath(docPath: string): string | null {
   const parts = docPath.split("/");
@@ -13,22 +14,22 @@ export function docHref(docPath: string, fallbackSpace?: string): string {
   const p = new URLSearchParams();
   if (ws) p.set("ws", ws);
   p.set("doc", docPath);
-  return "/?" + p.toString();
+  return appPath("?" + p.toString());
 }
 
 export function spaceHref(space: string): string {
-  if (!space) return "/";
+  if (!space) return appPath();
   const p = new URLSearchParams();
   p.set("ws", space);
-  return "/?" + p.toString();
+  return appPath("?" + p.toString());
 }
 
 export function viewHref(view: string, ws?: string): string {
-  if (view === "overview") return "/";
+  if (view === "overview") return appPath();
   const p = new URLSearchParams();
   if (ws) p.set("ws", ws);
   p.set("view", view);
-  return "/?" + p.toString();
+  return appPath("?" + p.toString());
 }
 
 export function skillHref(skillPath: string, ws?: string, filePath?: string): string {
@@ -37,7 +38,7 @@ export function skillHref(skillPath: string, ws?: string, filePath?: string): st
   p.set("view", "skills");
   if (skillPath && skillPath !== "skills") p.set("skill", skillPath);
   if (filePath) p.set("file", filePath);
-  return "/?" + p.toString();
+  return appPath("?" + p.toString());
 }
 
 export function isPlainLeftClick(e: React.MouseEvent): boolean {

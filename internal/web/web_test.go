@@ -613,3 +613,66 @@ func TestWebSpaceFolderAndStartPreview(t *testing.T) {
 		t.Fatalf("unexpected start-preview:\n%s", content)
 	}
 }
+
+func TestWebBasePath(t *testing.T) {
+	for _, invalid := range []string{"/ctm?x=1", "/ctm/../x", "/ctm/."} {
+		if _, err := NormalizeBasePath(invalid); err == nil {
+			t.Fatalf("NormalizeBasePath(%q) expected error", invalid)
+		}
+	}
+
+	h := testHome(t)
+	rootHandler := &Web{Home: h}
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	rec := httptest.NewRecorder()
+	rootHandler.ServeHTTP(rec, req)
+	equal(t, rec.Code, 200)
+	rootBody := rec.Body.String()
+	for _, want := range []string{`<meta name="ctm-base" content="">`, `src="/theme.js"`, `src="/app.js"`, `href="/app.css"`} {
+		if !strings.Contains(rootBody, want) {
+			t.Fatalf("root index missing %s:\n%s", want, rootBody)
+		}
+	}
+
+	subHandler := &Web{Home: h, BasePath: "/ctm/"}
+
+	req = httptest.NewRequest(http.MethodGet, "/ctm?ws=shared", nil)
+	rec = httptest.NewRecorder()
+	subHandler.ServeHTTP(rec, req)
+	equal(t, rec.Code, http.StatusPermanentRedirect)
+	equal(t, rec.Header().Get("Location"), "/ctm/?ws=shared")
+
+	for _, badPath := range []string{"/", "/api/overview", "/ctm2/"} {
+		req = httptest.NewRequest(http.MethodGet, badPath, nil)
+		rec = httptest.NewRecorder()
+		subHandler.ServeHTTP(rec, req)
+		equal(t, rec.Code, http.StatusNotFound)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/ctm/", nil)
+	rec = httptest.NewRecorder()
+	subHandler.ServeHTTP(rec, req)
+	equal(t, rec.Code, 200)
+	subBody := rec.Body.String()
+	for _, want := range []string{`<meta name="ctm-base" content="/ctm">`, `src="/ctm/theme.js"`, `src="/ctm/app.js"`, `href="/ctm/app.css"`} {
+		if !strings.Contains(subBody, want) {
+			t.Fatalf("subpath index missing %s:\n%s", want, subBody)
+		}
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/ctm/app.js", nil)
+	rec = httptest.NewRecorder()
+	subHandler.ServeHTTP(rec, req)
+	equal(t, rec.Code, 200)
+
+	req = httptest.NewRequest(http.MethodGet, "/ctm/api/overview", nil)
+	rec = httptest.NewRecorder()
+	subHandler.ServeHTTP(rec, req)
+	equal(t, rec.Code, 200)
+
+	req = httptest.NewRequest(http.MethodPost, "/ctm/api/folder-create", strings.NewReader(`{"space":"shared","path":"subtest"}`))
+	req.Header.Set("X-CTM", "1")
+	rec = httptest.NewRecorder()
+	subHandler.ServeHTTP(rec, req)
+	equal(t, rec.Code, 200)
+}

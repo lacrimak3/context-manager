@@ -504,7 +504,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className="p-2.5 border-b border-zinc-200/80 dark:border-zinc-800 space-y-2">
         <div className="flex items-center gap-1.5" ref={switcherRef}>
           <a
-            href="/"
+            href={viewHref("overview")}
             onClick={spaClick(() => handleViewClick("overview"))}
             className="px-1.5 py-1 rounded-md hover:bg-zinc-200/60 dark:hover:bg-zinc-800 transition-colors font-bold text-sm tracking-tight shrink-0"
           >
@@ -546,7 +546,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <div className="max-h-72 overflow-y-auto thin-scroll p-1.5 space-y-2">
                   {!spaceFilter.trim() && (
                     <a
-                      href="/"
+                      href={viewHref("overview")}
                       onClick={spaClick(() => {
                         setSwitcherOpen(false);
                         handleViewClick("overview");

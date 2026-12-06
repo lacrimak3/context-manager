@@ -20,6 +20,7 @@ function stripAssetComments(): Plugin {
 }
 
 export default defineConfig({
+  base: "./",
   plugins: [react(), tailwindcss(), stripAssetComments()],
   esbuild: {
     legalComments: "none",
