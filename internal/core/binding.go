@@ -80,6 +80,53 @@ func isExistingDir(dir string) bool {
 	return err == nil && info.IsDir()
 }
 
+func isPathWithin(target, prefix string) bool {
+	if target == prefix {
+		return true
+	}
+	sep := string(filepath.Separator)
+	if strings.HasSuffix(prefix, sep) {
+		return strings.HasPrefix(target, prefix)
+	}
+	return strings.HasPrefix(target, prefix+sep)
+}
+
+func loadBindings() (string, map[string]string, error) {
+	file, err := bindingsPath()
+	if err != nil {
+		return "", nil, err
+	}
+	m, err := readBindings(file)
+	if err != nil {
+		return "", nil, err
+	}
+	return file, m, nil
+}
+
+func BindingLookup(dir string) (Binding, bool, error) {
+	target, err := normalizeBindingPath(dir)
+	if err != nil {
+		return Binding{}, false, err
+	}
+	_, m, err := loadBindings()
+	if err != nil {
+		return Binding{}, false, err
+	}
+	var best Binding
+	found := false
+	for p, ws := range m {
+		normP := filepath.Clean(p)
+		if isPathWithin(target, normP) && (!found || len(normP) > len(best.Path)) {
+			best = Binding{Path: normP, Workspace: ws}
+			found = true
+		}
+	}
+	if found {
+		best.Exists = isExistingDir(best.Path)
+	}
+	return best, found, nil
+}
+
 func readBindings(file string) (map[string]string, error) {
 	raw, err := os.ReadFile(file)
 	if err != nil {
@@ -107,11 +154,7 @@ func writeBindings(file string, m map[string]string) error {
 }
 
 func BindingList() ([]Binding, error) {
-	file, err := bindingsPath()
-	if err != nil {
-		return nil, err
-	}
-	m, err := readBindings(file)
+	_, m, err := loadBindings()
 	if err != nil {
 		return nil, err
 	}
@@ -152,11 +195,7 @@ func BindingSet(workspace, dir string) (Binding, error) {
 	}
 	norm := filepath.Clean(resolved)
 
-	file, err := bindingsPath()
-	if err != nil {
-		return Binding{}, err
-	}
-	m, err := readBindings(file)
+	file, m, err := loadBindings()
 	if err != nil {
 		return Binding{}, err
 	}
@@ -176,11 +215,7 @@ func BindingRemove(dir string) (Binding, error) {
 	if err != nil {
 		return Binding{}, err
 	}
-	file, err := bindingsPath()
-	if err != nil {
-		return Binding{}, err
-	}
-	m, err := readBindings(file)
+	file, m, err := loadBindings()
 	if err != nil {
 		return Binding{}, err
 	}
@@ -200,11 +235,7 @@ func BindingRemove(dir string) (Binding, error) {
 }
 
 func BindingPrune(dryRun bool) ([]Binding, error) {
-	file, err := bindingsPath()
-	if err != nil {
-		return nil, err
-	}
-	m, err := readBindings(file)
+	file, m, err := loadBindings()
 	if err != nil {
 		return nil, err
 	}

@@ -37,8 +37,9 @@ go install ./cmd/ctm
 ## 시작하기
 
 ```sh
-ctm setup                                                               # 작업 폴더 진입 문서 설정 안내
-ctm start --scope my-workspace                                          # 워크스페이스 진입 문서와 사용 안내
+ctm setup global                                                        # 에이전트 전역 연동 안내 (훅 또는 전역 진입 문서)
+ctm bind set my-workspace                                               # 현재 폴더를 워크스페이스에 바인딩 (또는 ctm setup workspace)
+ctm start                                                               # 바인딩된 워크스페이스 진입 문서와 사용 안내
 ctm write --scope my-workspace staging.md --type runbook \
   --description "staging 초기화 시각" --source "docs/ops.md" \
   --body "staging DB는 매일 03:00에 초기화된다."

@@ -894,7 +894,7 @@ func (a *app) bindCommand() *cobra.Command {
 		})
 	}
 	rm := &cobra.Command{Use: "rm [PATH]", Short: "폴더의 바인딩 해제", Args: cobra.MaximumNArgs(1),
-		Long: "지정 폴더(생략 시 현재 폴더)의 바인딩 1건을 제거합니다."}
+		Long: "지정 폴더(생략 시 현재 폴더)의 바인딩을 해제합니다."}
 	rm.RunE = func(_ *cobra.Command, args []string) error {
 		dir := ""
 		if len(args) == 1 {
@@ -908,7 +908,7 @@ func (a *app) bindCommand() *cobra.Command {
 		return nil
 	}
 	prune := &cobra.Command{Use: "prune", Short: "존재하지 않는 경로의 바인딩 정리", Args: cobra.NoArgs}
-	dryRun := prune.Flags().Bool("dry-run", false, "파일을 수정하지 않고 제거할 대상만 출력")
+	dryRun := prune.Flags().Bool("dry-run", false, "실제로 지우지 않고 제거할 대상만 표시")
 	prune.RunE = func(*cobra.Command, []string) error {
 		removed, err := core.BindingPrune(*dryRun)
 		if err != nil {

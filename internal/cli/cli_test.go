@@ -23,6 +23,7 @@ func setup(t *testing.T) string {
 	root := t.TempDir()
 	t.Setenv("CTM_HOME", filepath.Join(root, "home"))
 	t.Setenv("CTM_SCOPE", "demo")
+	t.Setenv("CTM_BINDINGS", filepath.Join(root, "bindings.json"))
 	t.Setenv("CTM_SKILL_TARGETS", filepath.Join(root, "agents"))
 	return root
 }
@@ -124,8 +125,8 @@ func TestHistoryRevertAndSkills(t *testing.T) {
 }
 
 func TestUsageErrors(t *testing.T) {
-	setup(t)
-	for _, args := range [][]string{{}, {"spec"}, {"task"}, {"bind"}, {"write"}, {"verify"}, {"nope"}} {
+	root := setup(t)
+	for _, args := range [][]string{{}, {"spec"}, {"task"}, {"bind"}, {"setup"}, {"write"}, {"verify"}, {"nope"}} {
 		if code, _, _ := ctmRun(t, args...); code != 2 {
 			t.Fatalf("ctm %v: exit %d, want 2", args, code)
 		}
@@ -134,8 +135,14 @@ func TestUsageErrors(t *testing.T) {
 	if code, _, stderr := ctmRun(t, "start"); code != 2 || !strings.Contains(stderr, "--scope") {
 		t.Fatalf("start without a workspace: %d %s", code, stderr)
 	}
-	if out := ok(t, "setup"); !strings.Contains(out, "ctm start --scope <WORKSPACE_ID>") || !strings.Contains(out, "ctm mcp") {
-		t.Fatalf("setup:\n%s", out)
+	if out := ok(t, "setup", "global"); !strings.Contains(out, "SessionStart") || !strings.Contains(out, "ctm start --if-bound") || !strings.Contains(out, "ctm mcp") {
+		t.Fatalf("setup global:\n%s", out)
+	}
+	if out := ok(t, "setup", "workspace"); !strings.Contains(out, "ctm bind set") || !strings.Contains(out, "ctm start") {
+		t.Fatalf("setup workspace:\n%s", out)
+	}
+	if _, err := os.Stat(filepath.Join(root, "home")); !os.IsNotExist(err) {
+		t.Fatalf("setup subcommands must not initialize CTM_HOME: %v", err)
 	}
 	if pages := HelpPages(); len(pages) < 20 {
 		t.Fatalf("help pages: %d", len(pages))
@@ -448,5 +455,87 @@ func TestBindCommands(t *testing.T) {
 	}
 	if _, err := os.Stat(homeDir); !os.IsNotExist(err) {
 		t.Fatalf("bind commands must not open or create CTM_HOME: %v", err)
+	}
+}
+
+func TestStartAutoBind(t *testing.T) {
+	root := t.TempDir()
+	homeDir := filepath.Join(root, "home")
+	bindingsFile := filepath.Join(root, "bindings.json")
+	t.Setenv("CTM_HOME", homeDir)
+	t.Setenv("CTM_BINDINGS", bindingsFile)
+	t.Setenv("CTM_SCOPE", "")
+
+	appDir := filepath.Join(root, "app")
+	webDir := filepath.Join(appDir, "web")
+	webSrc := filepath.Join(webDir, "src")
+	appV2 := filepath.Join(root, "app-v2")
+	for _, d := range []string{webSrc, appV2} {
+		if err := os.MkdirAll(d, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+	ok(t, "bind", "set", "ws-app", appDir)
+	ok(t, "bind", "set", "ws-web", webDir)
+
+	if err := os.Chdir(appV2); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, stderr := ctmRun(t, "start", "--if-bound"); code != 0 || out != "" || stderr != "" {
+		t.Fatalf("app-v2 must not match /app binding: code=%d out=%q stderr=%q", code, out, stderr)
+	}
+	if _, err := os.Stat(homeDir); !os.IsNotExist(err) {
+		t.Fatalf("unbound start --if-bound must not initialize CTM_HOME: %v", err)
+	}
+	if code, _, _ := ctmRun(t, "start"); code != 2 {
+		t.Fatalf("unbound start should exit 2, got %d", code)
+	}
+
+	if err := os.Chdir(webSrc); err != nil {
+		t.Fatal(err)
+	}
+	if out := ok(t, "start"); !strings.Contains(out, "워크스페이스: ws-web") {
+		t.Fatalf("nested longest-prefix start:\n%s", out)
+	}
+	if out := ok(t, "start", "--if-bound"); !strings.Contains(out, "워크스페이스: ws-web") {
+		t.Fatalf("bound start --if-bound:\n%s", out)
+	}
+	if out := ok(t, "start", "--json"); !strings.Contains(out, `"workspace": "ws-web"`) {
+		t.Fatalf("bound start --json:\n%s", out)
+	}
+
+	if code, _, _ := ctmRun(t, "start", "--scope", "ws-flag", "--if-bound"); code != 2 {
+		t.Fatalf("start --scope --if-bound should exit 2, got %d", code)
+	}
+	if code, _, _ := ctmRun(t, "task", "list"); code != 2 {
+		t.Fatalf("task list must not auto-bind from bindings.json: got %d", code)
+	}
+
+	if err := os.WriteFile(bindingsFile, []byte("{corrupt"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if out := ok(t, "start", "--scope", "ws-flag"); !strings.Contains(out, "워크스페이스: ws-flag") {
+		t.Fatalf("explicit --scope should ignore corrupt bindings.json:\n%s", out)
+	}
+	t.Setenv("CTM_SCOPE", "ws-env")
+	if out := ok(t, "start"); !strings.Contains(out, "워크스페이스: ws-env") {
+		t.Fatalf("CTM_SCOPE should ignore corrupt bindings.json:\n%s", out)
+	}
+	if out := ok(t, "start", "--scope", "ws-flag"); !strings.Contains(out, "워크스페이스: ws-flag") {
+		t.Fatalf("--scope should override CTM_SCOPE:\n%s", out)
+	}
+
+	t.Setenv("CTM_SCOPE", "")
+	for _, args := range [][]string{{"start"}, {"start", "--if-bound"}} {
+		if code, _, stderr := ctmRun(t, args...); code != 1 || stderr == "" {
+			t.Fatalf("ctm %v on corrupt json: code=%d stderr=%s", args, code, stderr)
+		}
 	}
 }

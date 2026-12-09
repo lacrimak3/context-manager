@@ -13,8 +13,8 @@ This workspace develops the Go `ctm` CLI. Use `workspace` for the unit of workin
 
 ## Setup integration
 
-- 설정 안내는 실행하는 에이전트에게 직접 지시한다. 기존 문서의 관련 절과 스타일에 맞추고 HTML 표시 블록을 추가하지 않는다.
-- 기존 `AGENTS.md`, 다음으로 `CLAUDE.md`를 사용한다. 둘 다 없으면 어느 파일을 만들지 사용자에게 묻는다.
+- 설정 안내는 실행하는 에이전트에게 직접 지시하며 전역 연동(`ctm setup global`)과 현재 폴더 연결(`ctm setup workspace`)로 분리한다. 기존 문서의 관련 절과 스타일에 맞추고 HTML 표시 블록을 추가하지 않는다.
+- 전역 연동은 `SessionStart` 훅을 우선하고, 미지원 에이전트는 전역 `AGENTS.md`, 다음으로 `CLAUDE.md`에 `ctm start --if-bound`를 등록한다. 둘 다 없으면 어느 파일을 만들지 사용자에게 묻는다.
 - 기억 사용법은 진입 문서나 스킬이 아니라 세션 시작 명령(`ctm start`)의 출력에 둔다. 원문은 `internal/core/builtin`에 있다.
 
 ## UI design
@@ -33,7 +33,7 @@ Before creating or changing web layouts, navigation, controls, or UI copy, follo
 - Use structured write contracts across CLI, MCP, and web (web has no raw source overwrite; the raw tab is read-only). Concurrent edit protection uses optional `base` commit 3-way merge. `done` transitions go only through rule-validated completion paths, while reopening from `done` is allowed across all interfaces.
 - Do not distinguish people from agents by how a command is run. A person's control is seeing what was decided, verifying, and undoing it via Git history.
 - The skill library keeps received sources unmodified and exposes only enabled skills. Only touch links that ctm created in an agent's skill folder.
-- Record workspace selection in agent instructions and command arguments. Do not add per-workspace configuration files.
+- Record workspace selection in machine-local bindings (`ctm bind`), agent instructions, or command arguments. Do not add per-workspace configuration files inside project directories.
 - Do not write comments in code (Go, JS, CSS, HTML). Only Go directives such as `//go:embed` are allowed. `go test ./...` fails on any other comment.
 - `ctm web` supports runtime `--base-path` (e.g. `/ctm`). In `web/src/`, never hardcode root-relative `/...` URLs or concatenate a raw base string; always go through `api.ts`, `nav.ts`, or `appPath()` in `web/src/base.ts`.
 - Run formatting, linting, and meaningful behavior tests for implementation changes.

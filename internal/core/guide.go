@@ -53,4 +53,9 @@ func GuideByURI(uri string) (string, bool) {
 	return "", false
 }
 
-func Setup() string { return Guide("setup", "") }
+func SetupGlobal() string    { return Guide("setup-global", "") }
+func SetupWorkspace() string { return Guide("setup-workspace", "") }
+
+func Setup() string {
+	return strings.TrimSpace(SetupGlobal()) + "\n\n---\n\n" + strings.TrimSpace(SetupWorkspace()) + "\n"
+}

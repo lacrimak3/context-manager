@@ -95,22 +95,45 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 	withJSON := func(cmd *cobra.Command) *bool {
 		return cmd.Flags().Bool("json", false, "JSON 결과 출력")
 	}
-	const one = "워크스페이스 이름 (기본: CTM_SCOPE)"
 	const oneOrShared = "워크스페이스 이름 또는 shared (기본: CTM_SCOPE)"
 	const queryUsage = "워크스페이스 이름(공용 포함), shared, all 또는 쉼표로 연결한 범위 (기본: CTM_SCOPE, 없으면 all)"
 	const listUsage = "워크스페이스 이름, shared, all 또는 쉼표로 연결한 범위 (기본: CTM_SCOPE, 없으면 all)"
 
 	start := withScope(&cobra.Command{Use: "start", Short: "세션을 시작할 때 읽을 진입 문서와 필수 지침", Args: cobra.NoArgs,
 		Long: "워크스페이스 진입 문서(knowledge/workspaces/<워크스페이스>/start.md)와 필수 지침을 보여줍니다.\n" +
+			"--scope와 CTM_SCOPE가 없으면 현재 폴더나 상위 폴더에 연결된 워크스페이스를 찾습니다.\n" +
 			"start.md에는 매 세션 바로 참고할 핵심 문서 링크와 한 줄 맥락만 간결하게 적습니다.\n\n" +
 			"예시:\n" +
 			"  - 배포 절차: [서버 배포](/workspaces/<워크스페이스>/deploy.md)\n" +
-			"  - 코딩 규칙: [공용 규칙](/shared/rules.md)"}, one)
+			"  - 코딩 규칙: [공용 규칙](/shared/rules.md)"}, "워크스페이스 이름 (기본: CTM_SCOPE 또는 현재 폴더 바인딩)")
 	startJSON := withJSON(start)
+	startIfBound := start.Flags().Bool("if-bound", false, "연결된 워크스페이스가 있을 때만 출력")
 	start.RunE = func(cmd *cobra.Command, _ []string) error {
-		id, err := workspace(cmd)
-		if err != nil {
-			return err
+		if *startIfBound && cmd.Flags().Changed("scope") {
+			return fmt.Errorf("--scope와 --if-bound는 함께 지정할 수 없습니다")
+		}
+		var id string
+		if strings.TrimSpace(scopeText(cmd)) != "" {
+			var err error
+			id, err = workspace(cmd)
+			if err != nil {
+				return err
+			}
+		} else {
+			binding, found, err := core.BindingLookup("")
+			if err != nil {
+				return run(err)
+			}
+			if !found {
+				if *startIfBound {
+					return nil
+				}
+				return fmt.Errorf("--scope에 워크스페이스를 지정하거나 ctm bind set으로 현재 폴더를 바인딩하세요")
+			}
+			if err := core.ValidateWorkspace(binding.Workspace); err != nil {
+				return run(err)
+			}
+			id = binding.Workspace
 		}
 		h, err := a.open()
 		if err != nil {
@@ -667,16 +690,22 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 		})
 	}
 
-	setup := &cobra.Command{Use: "setup", Short: "작업 폴더에서 ctm을 쓰기 위한 설정 안내", Args: cobra.NoArgs,
+	setup := &cobra.Command{Use: "setup", Short: "전역 연동 및 워크스페이스 연결 안내", Args: cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
-			h, err := a.open()
-			if err != nil {
-				return err
-			}
-			_ = h
-			fmt.Fprint(a.out, core.Setup())
-			return nil
+			return fmt.Errorf("setup global, workspace 중 하나를 지정하세요")
 		}}
+	setup.AddCommand(
+		&cobra.Command{Use: "global", Short: "에이전트 전역 연동 안내", Args: cobra.NoArgs,
+			RunE: func(*cobra.Command, []string) error {
+				fmt.Fprint(a.out, core.SetupGlobal())
+				return nil
+			}},
+		&cobra.Command{Use: "workspace", Short: "현재 폴더의 워크스페이스 연결 안내", Args: cobra.NoArgs,
+			RunE: func(*cobra.Command, []string) error {
+				fmt.Fprint(a.out, core.SetupWorkspace())
+				return nil
+			}},
+	)
 
 	var host string
 	var port int

@@ -20,6 +20,24 @@
 
 홈은 Git 저장소이며, 지식·스펙·작업·스킬 설정 변경은 즉시 커밋됩니다.
 
+## 로컬 경로 바인딩과 세션 시작
+
+이 기기의 폴더 경로를 워크스페이스에 바인딩해 `ctm start`로 자동 진입합니다. 바인딩은 홈 Git 저장소 밖의 기기 로컬 파일(`~/.ctm/bindings.json`, `CTM_BINDINGS`로 변경 가능)에 저장됩니다.
+
+```sh
+ctm setup global                    # 에이전트 전역 연동 안내
+ctm setup workspace                 # 현재 폴더 워크스페이스 연결 안내
+ctm bind set my-workspace           # 현재 폴더를 my-workspace에 바인딩
+ctm bind ls                         # 등록된 로컬 바인딩 목록 (--json 지원)
+ctm bind rm                         # 현재 폴더 바인딩 해제
+ctm bind prune --dry-run            # 존재하지 않는 경로 정리 대상 미리 보기
+ctm start                           # 현재 폴더나 상위 폴더에 바인딩된 워크스페이스로 시작
+ctm start --if-bound                # 바인딩된 위치에서만 출력
+```
+
+- 상위 폴더를 바인딩하면 하위 폴더에서도 동작하며, 더 가까운 상위 폴더가 우선합니다.
+- 바인딩 자동 해석은 `ctm start`에만 적용됩니다. `ls`, `search`, `read`, `write`, `spec`, `task` 등은 `--scope` 또는 `CTM_SCOPE`로 지정합니다.
+
 ## OKF v0.3 지식 관리
 
 ```sh

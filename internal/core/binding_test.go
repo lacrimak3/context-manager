@@ -208,3 +208,63 @@ func TestBindingValidationAndCorruptedJSON(t *testing.T) {
 		equal(t, string(after), corrupt)
 	}
 }
+
+func TestBindingLookupLongestPrefix(t *testing.T) {
+	root := t.TempDir()
+	storeDir := filepath.Join(root, "state")
+	storeFile := filepath.Join(storeDir, "bindings.json")
+	t.Setenv("CTM_BINDINGS", storeFile)
+
+	appDir := filepath.Join(root, "app")
+	webDir := filepath.Join(appDir, "web")
+	webSrcDir := filepath.Join(webDir, "src")
+	appOtherSub := filepath.Join(appDir, "api")
+	appV2Dir := filepath.Join(root, "app-v2")
+	unrelatedDir := filepath.Join(root, "other")
+	for _, d := range []string{webSrcDir, appOtherSub, appV2Dir, unrelatedDir} {
+		check(t, os.MkdirAll(d, 0755))
+	}
+
+	_, found, err := BindingLookup(appDir)
+	check(t, err)
+	equal(t, found, false)
+	if _, err := os.Stat(storeDir); !os.IsNotExist(err) {
+		t.Fatalf("BindingLookup on missing file must not create dir: %v", err)
+	}
+
+	bApp, err := BindingSet("ws-app", appDir)
+	check(t, err)
+	bWeb, err := BindingSet("ws-web", webDir)
+	check(t, err)
+
+	got, found, err := BindingLookup(appDir)
+	check(t, err)
+	equal(t, found, true)
+	equal(t, got.Workspace, "ws-app")
+	equal(t, got.Path, bApp.Path)
+
+	got, found, err = BindingLookup(appOtherSub)
+	check(t, err)
+	equal(t, found, true)
+	equal(t, got.Workspace, "ws-app")
+
+	got, found, err = BindingLookup(webSrcDir)
+	check(t, err)
+	equal(t, found, true)
+	equal(t, got.Workspace, "ws-web")
+	equal(t, got.Path, bWeb.Path)
+
+	_, found, err = BindingLookup(appV2Dir)
+	check(t, err)
+	equal(t, found, false)
+
+	_, found, err = BindingLookup(unrelatedDir)
+	check(t, err)
+	equal(t, found, false)
+
+	check(t, os.WriteFile(storeFile, []byte("{corrupt"), 0644))
+	_, _, err = BindingLookup(appDir)
+	if err == nil {
+		t.Fatal("BindingLookup should fail on corrupted JSON")
+	}
+}
