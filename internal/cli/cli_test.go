@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -124,7 +125,7 @@ func TestHistoryRevertAndSkills(t *testing.T) {
 
 func TestUsageErrors(t *testing.T) {
 	setup(t)
-	for _, args := range [][]string{{}, {"spec"}, {"task"}, {"write"}, {"verify"}, {"nope"}} {
+	for _, args := range [][]string{{}, {"spec"}, {"task"}, {"bind"}, {"write"}, {"verify"}, {"nope"}} {
 		if code, _, _ := ctmRun(t, args...); code != 2 {
 			t.Fatalf("ctm %v: exit %d, want 2", args, code)
 		}
@@ -331,5 +332,121 @@ func TestHelpIncludesAbsoluteLinkGuidance(t *testing.T) {
 				t.Fatalf("ctm %v missing %q:\n%s", args, want, out)
 			}
 		}
+	}
+}
+
+func TestBindCommands(t *testing.T) {
+	root := t.TempDir()
+	homeDir := filepath.Join(root, "home")
+	bindingsDir := filepath.Join(root, "local")
+	bindingsFile := filepath.Join(bindingsDir, "bindings.json")
+	t.Setenv("CTM_HOME", homeDir)
+	t.Setenv("CTM_BINDINGS", bindingsFile)
+
+	if out := ok(t, "bind", "ls"); strings.TrimSpace(out) != "바인딩 없음" {
+		t.Fatalf("empty bind ls:\n%s", out)
+	}
+	if out := ok(t, "bind", "ls", "--json"); strings.TrimSpace(out) != "[]" {
+		t.Fatalf("empty bind ls --json:\n%s", out)
+	}
+	if _, err := os.Stat(bindingsDir); !os.IsNotExist(err) {
+		t.Fatalf("bind ls must not create bindings dir: %v", err)
+	}
+
+	dirB := filepath.Join(root, "b-repo")
+	dirA := filepath.Join(root, "a-repo")
+	dirGone := filepath.Join(root, "z-gone")
+	for _, d := range []string{dirB, dirA, dirGone} {
+		if err := os.MkdirAll(d, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	realA, _ := filepath.EvalSymlinks(dirA)
+	realB, _ := filepath.EvalSymlinks(dirB)
+	realGone, _ := filepath.EvalSymlinks(dirGone)
+
+	if out := ok(t, "bind", "set", "ws-alpha", dirB); !strings.Contains(out, realB) || !strings.Contains(out, "ws-alpha") {
+		t.Fatalf("bind set dirB:\n%s", out)
+	}
+
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(dirA); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+	ok(t, "bind", "set", "ws-alpha")
+	ok(t, "bind", "set", "ws-beta", dirA)
+	ok(t, "bind", "set", "ws-alpha", dirGone)
+	if err := os.RemoveAll(dirGone); err != nil {
+		t.Fatal(err)
+	}
+
+	lsOut := ok(t, "bind", "ls")
+	idxA, idxB, idxGone := strings.Index(lsOut, realA), strings.Index(lsOut, realB), strings.Index(lsOut, realGone)
+	if idxA < 0 || idxB < 0 || idxGone < 0 || !(idxA < idxB && idxB < idxGone) || !strings.Contains(lsOut, realGone+" -> ws-alpha (경로 없음)") {
+		t.Fatalf("bind ls:\n%s", lsOut)
+	}
+
+	var parsed []struct {
+		Path      string `json:"path"`
+		Workspace string `json:"workspace"`
+		Exists    bool   `json:"exists"`
+	}
+	lsJSON := ok(t, "bind", "ls", "--json")
+	if err := json.Unmarshal([]byte(lsJSON), &parsed); err != nil || len(parsed) != 3 || parsed[0].Workspace != "ws-beta" || parsed[2].Exists {
+		t.Fatalf("bind ls --json: err=%v parsed=%+v\n%s", err, parsed, lsJSON)
+	}
+
+	beforePrune, _ := os.ReadFile(bindingsFile)
+	if out := ok(t, "bind", "prune", "--dry-run"); !strings.Contains(out, realGone) {
+		t.Fatalf("bind prune --dry-run:\n%s", out)
+	}
+	if afterDry, _ := os.ReadFile(bindingsFile); string(afterDry) != string(beforePrune) {
+		t.Fatalf("bind prune --dry-run modified bindings file")
+	}
+	if out := ok(t, "bind", "prune"); !strings.Contains(out, realGone) {
+		t.Fatalf("bind prune:\n%s", out)
+	}
+	if out := ok(t, "bind", "rm"); !strings.Contains(out, realA) {
+		t.Fatalf("bind rm cwd:\n%s", out)
+	}
+	if out := ok(t, "bind", "ls"); strings.Contains(out, realA) || strings.Contains(out, realGone) || !strings.Contains(out, realB) {
+		t.Fatalf("bind ls after prune/rm:\n%s", out)
+	}
+
+	filePath := filepath.Join(root, "plain.txt")
+	if err := os.WriteFile(filePath, []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"bind", "rm", dirA}, "등록된 바인딩이 없습니다"},
+		{[]string{"bind", "set", "bad name", dirA}, "워크스페이스 이름"},
+		{[]string{"bind", "set", "demo", filepath.Join(root, "nope")}, "존재하지 않습니다"},
+		{[]string{"bind", "set", "demo", filePath}, "디렉터리가 아닙니다"},
+	} {
+		if code, _, stderr := ctmRun(t, tc.args...); code == 0 || !strings.Contains(stderr, tc.want) {
+			t.Fatalf("ctm %v: code=%d stderr=%s", tc.args, code, stderr)
+		}
+	}
+
+	corrupt := "{broken-json"
+	if err := os.WriteFile(bindingsFile, []byte(corrupt), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := ctmRun(t, "bind", "set", "demo", dirA); code == 0 || stderr == "" {
+		t.Fatalf("bind set on corrupt json: code=%d stderr=%s", code, stderr)
+	}
+	if after, _ := os.ReadFile(bindingsFile); string(after) != corrupt {
+		t.Fatalf("corrupted bindings file must not be overwritten")
+	}
+	if _, err := os.Stat(homeDir); !os.IsNotExist(err) {
+		t.Fatalf("bind commands must not open or create CTM_HOME: %v", err)
 	}
 }

@@ -717,7 +717,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 	assign("work", a.specCommand(), a.taskCommand())
 	assign("skill", a.skillCommand())
 	assign("audit", validateCmd, syncCmd, logCmd, historyCmd, revertCmd)
-	assign("system", webCmd, mcpCmd, setup, info, migrateCmd)
+	assign("system", webCmd, mcpCmd, a.bindCommand(), setup, info, migrateCmd)
 	root.SetHelpCommandGroupID("system")
 	root.InitDefaultHelpCmd()
 	return root

@@ -110,15 +110,23 @@ func Discover(explicit string) (Home, error) {
 		}
 		dir = filepath.Join(user, ".ctm", "home")
 	}
-	if dir == "~" || strings.HasPrefix(dir, "~/") {
-		user, err := os.UserHomeDir()
-		if err != nil {
-			return Home{}, err
-		}
-		dir = filepath.Join(user, strings.TrimPrefix(dir, "~"))
+	dir, err := expandHome(dir)
+	if err != nil {
+		return Home{}, err
 	}
-	dir, err := filepath.Abs(dir)
+	dir, err = filepath.Abs(dir)
 	return Home{Dir: dir}, err
+}
+
+func expandHome(p string) (string, error) {
+	if p != "~" && !strings.HasPrefix(p, "~/") {
+		return p, nil
+	}
+	user, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(user, strings.TrimPrefix(p, "~")), nil
 }
 
 func (h Home) path(rel string) string { return filepath.Join(h.Dir, filepath.FromSlash(rel)) }

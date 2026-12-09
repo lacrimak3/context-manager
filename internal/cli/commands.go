@@ -853,6 +853,84 @@ func (a *app) skillCommand() *cobra.Command {
 	return root
 }
 
+func (a *app) bindCommand() *cobra.Command {
+	root := &cobra.Command{Use: "bind", Short: "로컬 폴더와 워크스페이스 바인딩 관리", Args: cobra.NoArgs,
+		Long: "이 기기의 작업 폴더를 워크스페이스에 연결합니다. 같은 워크스페이스를 여러 폴더에 연결할 수 있습니다.",
+		RunE: func(*cobra.Command, []string) error {
+			return fmt.Errorf("bind set, ls, rm, prune 중 하나를 지정하세요")
+		}}
+	set := &cobra.Command{Use: "set WORKSPACE [PATH]", Short: "폴더를 워크스페이스에 바인딩", Args: cobra.RangeArgs(1, 2),
+		Long: "지정 폴더(생략 시 현재 폴더)를 워크스페이스에 바인딩합니다. 같은 경로에 기존 바인딩이 있으면 갱신합니다."}
+	set.RunE = func(_ *cobra.Command, args []string) error {
+		dir := ""
+		if len(args) == 2 {
+			dir = args[1]
+		}
+		b, err := core.BindingSet(args[0], dir)
+		if err != nil {
+			return run(err)
+		}
+		a.line("%s -> %s", b.Path, b.Workspace)
+		return nil
+	}
+	ls := &cobra.Command{Use: "ls", Short: "등록된 로컬 바인딩 목록", Args: cobra.NoArgs}
+	lsJSON := ls.Flags().Bool("json", false, "JSON 결과 출력")
+	ls.RunE = func(*cobra.Command, []string) error {
+		items, err := core.BindingList()
+		if err != nil {
+			return run(err)
+		}
+		return a.print(*lsJSON, items, func() {
+			for _, item := range items {
+				if item.Exists {
+					a.line("%s -> %s", item.Path, item.Workspace)
+				} else {
+					a.line("%s -> %s (경로 없음)", item.Path, item.Workspace)
+				}
+			}
+			if len(items) == 0 {
+				a.line("바인딩 없음")
+			}
+		})
+	}
+	rm := &cobra.Command{Use: "rm [PATH]", Short: "폴더의 바인딩 해제", Args: cobra.MaximumNArgs(1),
+		Long: "지정 폴더(생략 시 현재 폴더)의 바인딩 1건을 제거합니다."}
+	rm.RunE = func(_ *cobra.Command, args []string) error {
+		dir := ""
+		if len(args) == 1 {
+			dir = args[0]
+		}
+		b, err := core.BindingRemove(dir)
+		if err != nil {
+			return run(err)
+		}
+		a.line("해제했습니다: %s (%s)", b.Path, b.Workspace)
+		return nil
+	}
+	prune := &cobra.Command{Use: "prune", Short: "존재하지 않는 경로의 바인딩 정리", Args: cobra.NoArgs}
+	dryRun := prune.Flags().Bool("dry-run", false, "파일을 수정하지 않고 제거할 대상만 출력")
+	prune.RunE = func(*cobra.Command, []string) error {
+		removed, err := core.BindingPrune(*dryRun)
+		if err != nil {
+			return run(err)
+		}
+		if len(removed) == 0 {
+			a.line("정리할 바인딩 없음")
+			return nil
+		}
+		for _, item := range removed {
+			if *dryRun {
+				a.line("%s -> %s (경로 없음)", item.Path, item.Workspace)
+			} else {
+				a.line("제거했습니다: %s (%s)", item.Path, item.Workspace)
+			}
+		}
+		return nil
+	}
+	root.AddCommand(set, ls, rm, prune)
+	return root
+}
+
 func brief(text string, limit int) string {
 	runes := []rune(text)
 	if len(runes) <= limit {
