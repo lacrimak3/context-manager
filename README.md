@@ -1,6 +1,6 @@
 # ctm
 
-ctm은 코딩 에이전트(Claude Code, Codex, Cursor 등)를 위해 **OKF(Open Knowledge Format) v0.3 지식 번들**, **진행 중인 스펙과 작업**, **스킬 보관소**를 한 홈 폴더에서 관리하는 순수 Go 명령줄 도구입니다. 단일 실행 파일에 CLI, 인메모리 BM25 검색, 내장 stdio MCP 서버, 웹 뷰어가 모두 포함돼 있습니다.
+ctm은 코딩 에이전트(Claude Code, Codex, Cursor 등)를 위해 **OKF(Open Knowledge Format) v0.3 지식 번들**, **진행 중인 스펙과 작업**, **스킬 보관소**를 한 홈 폴더에서 관리하는 순수 Go 명령줄 도구입니다. 단일 실행 파일에 CLI, 인메모리 BM25 검색, 웹 뷰어가 모두 포함돼 있습니다.
 
 ## 구조
 
@@ -20,9 +20,9 @@ ctm은 코딩 에이전트(Claude Code, Codex, Cursor 등)를 위해 **OKF(Open 
 
 - **OKF v0.3 네이티브 지식 번들**: 모든 지식은 YAML 1.2 프론트매터(`type` 필수, `title`, `description`, `tags`, `sources`, `generated`, `verified`, `status`, `stale_after`, `superseded_by`)를 가진 Markdown 파일이며, `/` 시작 절대경로(상대경로도 지원) 마크다운 링크로 지식 그래프를 이룹니다. 알 수 없는 키와 `x-*` 확장 필드는 그대로 보존됩니다.
 - **신뢰 등급과 자동 강등**: `verified[].at >= generated.at` 규칙에 따라 `unverified` → `machine-confirmed` → `human-reviewed` 등급이 자동 계산됩니다. 검증된 지식이나 승인된 스펙을 에이전트가 수정하면 신뢰 등급이 자동으로 내려가므로, 확인된 내용이 조용히 덮이지 않습니다.
-- **로컬 BM25 검색 + 내장 MCP 서버**: 외부 DB나 임베딩 API 없이 인메모리 BM25로 검색하며, `ctm mcp`로 에이전트에 바로 연결합니다.
-- **규격·드리프트 검사**: `ctm validate --drift`가 YAML·`index.md`·`log.md` 규격, 깨진 문서 링크, `stale_after` 만료, 신뢰 등급 강등, 원본 근거 파일 변경, 스펙 ID·작업 의존성 순환과 깨진 참조를 한 번에 찾습니다.
-- **스펙과 작업은 지식과 분리**: 진행 중 변화의 명세(`ctm spec`)와 실행 작업(`ctm task`)은 `knowledge/` 밖에서 OKF v0.3 형식으로 관리하고, 완료 시 참조가 끝나면 자동 정리됩니다. 스킬 보관소(`ctm skill`)도 독립적으로 관리됩니다.
+- **로컬 BM25 검색 + 웹 뷰어**: 외부 DB나 임베딩 API 없이 인메모리 BM25로 검색하고, `ctm web`으로 지식·스펙·작업·스킬을 한 화면에서 탐색·편집합니다.
+- **규격·드리프트 검사**: `ctm validate --drift`가 YAML·`index.md` 규격, 깨진 문서 링크, `stale_after` 만료, 신뢰 등급 강등, 원본 근거 파일 변경, 스펙 ID·작업 의존성 순환과 깨진 참조를 한 번에 찾습니다.
+- **스펙과 작업은 지식과 분리**: 진행 중 변화의 명세(`ctm spec`)와 실행 작업(`ctm task`)은 `knowledge/` 밖에서 OKF v0.3 형식으로 관리하고, 완료 시 `status: done` 상태로 유지합니다. 스킬 보관소(`ctm skill`)도 독립적으로 관리됩니다.
 
 ## 설치
 
@@ -47,13 +47,12 @@ ctm search --scope my-workspace "staging 초기화"                         # �
 ctm read --scope my-workspace staging.md                                # 본문과 신뢰 등급·링크 읽기
 ctm verify --scope my-workspace staging.md --by human:reviewer --reason "확인" # human-reviewed 검증 기록
 ctm validate --drift                                                    # OKF v0.3 규격 및 드리프트 검사
-ctm mcp                                                                 # stdio MCP 서버 실행
 ctm web                                                                 # 웹 화면 (http://127.0.0.1:7420)
 ```
 
 ## 문서
 
-- [사용법](docs/usage.md): OKF 지식 번들, 신뢰 등급, MCP, 작업, 스킬 관리
+- [사용법](docs/usage.md): 초기 설정, 지식·스펙·작업·스킬 사용 흐름, 웹 뷰어
 - [개발 문서](docs/development.md): 빌드, 검사, 코드 구조
 - [용어](GLOSSARY.md)
 
