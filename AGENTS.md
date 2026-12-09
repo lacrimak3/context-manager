@@ -37,8 +37,3 @@ Before creating or changing web layouts, navigation, controls, or UI copy, follo
 - Do not write comments in code (Go, JS, CSS, HTML). Only Go directives such as `//go:embed` are allowed. `go test ./...` fails on any other comment.
 - `ctm web` supports runtime `--base-path` (e.g. `/ctm`). In `web/src/`, never hardcode root-relative `/...` URLs or concatenate a raw base string; always go through `api.ts`, `nav.ts`, or `appPath()` in `web/src/base.ts`.
 - Run formatting, linting, and meaningful behavior tests for implementation changes.
-
-## CTM
-
-이 프로젝트의 핵심 문서와 맥락은 CTM(`context-manager`)에 있다.
-- **세션 시작 필수**: 첫 요청이 무엇이든 응답하거나 조사하기 전에 `ctm start --scope context-manager`를 먼저 실행하고 출력된 안내를 따른다.
