@@ -19,6 +19,7 @@ import {
   Monitor,
   Moon,
   MoreHorizontal,
+  PanelLeftClose,
   Plus,
   Search,
   Star,
@@ -48,6 +49,7 @@ interface SidebarProps {
   onDeleteDoc: (path: string, label: string) => void;
   onDeleteFolder: (path: string, name: string, docCount?: number) => void;
   onCycleTheme: () => void;
+  onCollapseDesktop?: () => void;
   onCloseMobile?: () => void;
 }
 
@@ -117,6 +119,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onDeleteDoc,
   onDeleteFolder,
   onCycleTheme,
+  onCollapseDesktop,
   onCloseMobile,
 }) => {
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
@@ -660,6 +663,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </div>
             )}
           </div>
+          {onCollapseDesktop && (
+            <button
+              type="button"
+              onClick={onCollapseDesktop}
+              title="사이드바 숨기기"
+              aria-label="사이드바 숨기기"
+              className="hidden md:flex items-center justify-center p-1.5 rounded-md text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 transition-colors shrink-0"
+            >
+              <PanelLeftClose className="w-4 h-4" />
+            </button>
+          )}
         </div>
         <button
           type="button"

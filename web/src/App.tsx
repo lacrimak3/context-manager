@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Menu, PanelLeftClose, PanelLeftOpen, X } from "lucide-react";
+import { Menu, PanelLeftOpen, X } from "lucide-react";
 import { apiGet, apiPost } from "./api";
 import { appPath } from "./base";
 import { DocView } from "./components/DocView";
@@ -100,9 +100,23 @@ export const App: React.FC = () => {
   const [overview, setOverview] = useState<OverviewData>({ spaces: [], attention: 0 });
   const [tree, setTree] = useState<WorkspaceTree | null>(null);
   const [loadingTree, setLoadingTree] = useState(false);
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("ctm-sidebar-open") !== "0";
+    } catch {
+      return true;
+    }
+  });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [sidebarWidth, setSidebarWidth] = useState(280);
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem("ctm-sidebar-width"));
+      if (Number.isFinite(saved) && saved >= 220 && saved <= 440) {
+        return saved;
+      }
+    } catch {}
+    return 280;
+  });
   const [searchOpen, setSearchOpen] = useState(false);
   const [createState, setCreateState] = useState<{
     open: boolean;
@@ -120,6 +134,18 @@ export const App: React.FC = () => {
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteError, setDeleteError] = useState("");
   const deleteCancelRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("ctm-sidebar-open", sidebarOpen ? "1" : "0");
+    } catch {}
+  }, [sidebarOpen]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("ctm-sidebar-width", String(sidebarWidth));
+    } catch {}
+  }, [sidebarWidth]);
 
   useEffect(() => {
     if (!deleteTarget) return;
@@ -312,10 +338,10 @@ export const App: React.FC = () => {
 
   return (
     <div className="h-full flex overflow-hidden bg-white dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100">
-      {sidebarOpen && (
+      {sidebarOpen ? (
         <div className="hidden md:flex shrink-0 relative" style={{ width: `${sidebarWidth}px` }}>
           <div className="w-full h-full">
-            <Sidebar {...sidebarProps} />
+            <Sidebar {...sidebarProps} onCollapseDesktop={() => setSidebarOpen(false)} />
           </div>
           <div
             onMouseDown={() => {
@@ -325,6 +351,18 @@ export const App: React.FC = () => {
             className="w-1 cursor-col-resize hover:bg-indigo-500/40 active:bg-indigo-500/60 transition-colors absolute right-0 top-0 bottom-0"
             title="사이드바 너비 조절"
           />
+        </div>
+      ) : (
+        <div className="hidden md:flex flex-col items-center w-10 shrink-0 border-r border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 py-2.5">
+          <button
+            type="button"
+            onClick={() => setSidebarOpen(true)}
+            title="사이드바 보이기"
+            aria-label="사이드바 보이기"
+            className="flex items-center justify-center w-7 h-7 rounded-md text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 transition-colors"
+          >
+            <PanelLeftOpen className="w-4 h-4" />
+          </button>
         </div>
       )}
 
@@ -360,17 +398,6 @@ export const App: React.FC = () => {
         </div>
 
         <main className="flex-1 min-h-0 overflow-y-auto thin-scroll relative">
-          <button
-            type="button"
-            onClick={() => setSidebarOpen((v) => !v)}
-            title={sidebarOpen ? "사이드바 숨기기" : "사이드바 보이기"}
-            aria-label={sidebarOpen ? "사이드바 숨기기" : "사이드바 보이기"}
-            className="hidden md:flex items-center justify-center fixed top-3 left-3 z-20 w-7 h-7 rounded-md bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200 shadow-xs"
-            style={{ left: sidebarOpen ? `${sidebarWidth + 10}px` : "10px" }}
-          >
-            {sidebarOpen ? <PanelLeftClose className="w-3.5 h-3.5" /> : <PanelLeftOpen className="w-3.5 h-3.5" />}
-          </button>
-
           {route.view === "doc" && route.doc ? (
             <DocView
               path={route.doc}
