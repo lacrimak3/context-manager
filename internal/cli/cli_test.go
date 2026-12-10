@@ -153,6 +153,12 @@ func TestUsageErrors(t *testing.T) {
 			t.Fatalf("root help missing group %q:\n%s", group, rootHelp)
 		}
 	}
+	if !strings.Contains(rootHelp, "--home") || strings.Contains(rootHelp, ".ctm/home") {
+		t.Fatalf("root help --home mismatch:\n%s", rootHelp)
+	}
+	if subHelp := ok(t, "spec", "-h"); strings.Contains(subHelp, "Global Flags:") || strings.Contains(subHelp, "--home") {
+		t.Fatalf("subcommand help must not repeat --home:\n%s", subHelp)
+	}
 }
 
 func TestStructuredEditVerifyAndCheckText(t *testing.T) {

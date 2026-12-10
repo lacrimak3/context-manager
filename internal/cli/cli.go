@@ -84,8 +84,9 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 	root.SetOut(out)
 	root.SetErr(stderr)
 	root.SetVersionTemplate("ctm {{.Version}}\n")
+	root.SetUsageTemplate(strings.Replace(root.UsageTemplate(), "{{if .HasAvailableInheritedFlags}}\n\nGlobal Flags:\n{{.InheritedFlags.FlagUsages | trimTrailingWhitespaces}}{{end}}", "", 1))
 	root.CompletionOptions.DisableDefaultCmd = true
-	root.PersistentFlags().StringVar(&a.home, "home", "", "홈 폴더 (기본: CTM_HOME 또는 ~/.ctm/home)")
+	root.PersistentFlags().StringVar(&a.home, "home", "", "사용할 홈 폴더 지정")
 	root.Flags().BoolP("version", "V", false, "버전 출력")
 	withScope := func(cmd *cobra.Command, usage string) *cobra.Command {
 		cmd.Flags().String("scope", "", usage)
