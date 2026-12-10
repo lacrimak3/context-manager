@@ -461,7 +461,7 @@ export const DocView: React.FC<DocViewProps> = ({
 
   return (
     <div className="flex flex-col h-full">
-      <div className="sticky top-0 z-10 bg-white/90 dark:bg-zinc-950/90 backdrop-blur border-b border-zinc-200 dark:border-zinc-800 px-5 py-2.5">
+      <div className="sticky top-0 z-10 bg-white/90 dark:bg-zinc-900/90 backdrop-blur border-b border-zinc-200 dark:border-zinc-800 px-5 py-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 min-w-0">
             <h1 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 truncate">{doc.title || doc.path}</h1>

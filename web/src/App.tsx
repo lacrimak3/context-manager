@@ -337,7 +337,7 @@ export const App: React.FC = () => {
   };
 
   return (
-    <div className="h-full flex overflow-hidden bg-white dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100">
+    <div className="h-full flex overflow-hidden bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100">
       {sidebarOpen ? (
         <div className="hidden md:flex shrink-0 relative" style={{ width: `${sidebarWidth}px` }}>
           <div className="w-full h-full">

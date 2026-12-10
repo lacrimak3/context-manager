@@ -18,9 +18,9 @@
 
 .dark {
   color-scheme: dark;
-  --bg: #09090b;
+  --bg: #18181b;
   --surface: #18181b;
-  --surface-soft: #18181b;
+  --surface-soft: #222226;
   --hover: #27272a;
   --selected: rgba(99, 102, 241, 0.15);
   --text: #f4f4f5;
