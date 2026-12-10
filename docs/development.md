@@ -28,15 +28,15 @@ NODE_PATH="$HOME/.local/lib/node_modules" CTM_BIN=./ctm node scripts/check-web.c
 
 - `cmd/ctm`: entry point and signal handling.
 - `internal/core`: all domain rules, OKF v0.3 parsing, search, validation, 3-way `base` merge, local bindings, skill library, Git storage, and embedded guides (`builtin/`).
-- `internal/cli`, `internal/mcp`, `internal/web`: thin adapters over `internal/core`.
+- `internal/cli`, `internal/web`: thin adapters over `internal/core`.
 - `web/`: React/TypeScript/Vite frontend compiled into `internal/web/web/`.
-- `internal/contract`: cross-interface contract tests verifying behavior equivalence across CLI, MCP, and web.
+- `internal/contract`: cross-interface contract tests verifying behavior equivalence across CLI and web.
 - `internal/lint`: static checks enforced by `go test ./...`.
 
 ## Rules enforced by `internal/lint`
 
 - **No comments (`comments_test.go`)**: Go, JS, CSS, and HTML files must contain no comments; only Go directives (`//go:`) are allowed.
-- **Adapter import boundaries (`imports_test.go`)**: `internal/web` and `internal/mcp` must not directly import `os`, `os/exec`, `io/fs`, `path/filepath`, or YAML packages.
+- **Adapter import boundaries (`imports_test.go`)**: `internal/web` must not directly import `os`, `os/exec`, `io/fs`, `path/filepath`, or YAML packages.
 - **Web `--base-path` discipline (`web_paths_test.go`)**: `web/src/` must not call `fetch(` directly outside `api.ts`, hardcode root `href="/`/`src="/` or `/api/` literals, or read `ctm-base` outside `base.ts`. Route API calls through `api.ts` and navigation URLs through `nav.ts` / `appPath()`.
 
 ## Web HTTP conventions

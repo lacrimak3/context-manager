@@ -84,18 +84,12 @@ func TestDoneBlockedAndDirectDoneRejectionAcrossInterfaces(t *testing.T) {
 	if code, _, stderr := runCLI(t, f.home.Dir, "spec", "update", "--scope", "demo", f.specID, "--status", "done"); code == 0 || stderr == "" {
 		t.Fatalf("cli direct spec done should fail: code=%d stderr=%q", code, stderr)
 	}
-	if ok, _, errText := runMCPTool(t, f.home, "spec_update", map[string]any{"scope": "demo", "id": f.specID, "status": "done"}); ok || errText == "" {
-		t.Fatalf("mcp direct spec done should fail: ok=%v err=%q", ok, errText)
-	}
 	if st, _ := runWebReq(t, f.home, http.MethodPost, "/api/spec-update", map[string]any{"path": f.specPath, "status": "done"}); st != http.StatusBadRequest {
 		t.Fatalf("web direct spec done expected 400, got %d", st)
 	}
 
 	if code, _, stderr := runCLI(t, f.home.Dir, "task", "done", "--scope", "demo", f.taskID); code == 0 || !strings.Contains(stderr, "체크 하나") || !strings.Contains(stderr, "체크 둘") || strings.Contains(stderr, "ctm task check") {
 		t.Fatalf("cli task done blocked mismatch: code=%d stderr=%q", code, stderr)
-	}
-	if ok, _, errText := runMCPTool(t, f.home, "task_done", map[string]any{"scope": "demo", "id": f.taskID}); ok || !strings.Contains(errText, "체크 하나") || !strings.Contains(errText, "체크 둘") || strings.Contains(errText, "ctm task check") {
-		t.Fatalf("mcp task done blocked mismatch: ok=%v err=%q", ok, errText)
 	}
 	st, res := runWebReq(t, f.home, http.MethodPost, "/api/task-done", map[string]any{"path": f.taskPath})
 	if st != http.StatusConflict || res["code"] != "done_blocked" || len(res["items"].([]any)) != 2 {
@@ -104,9 +98,6 @@ func TestDoneBlockedAndDirectDoneRejectionAcrossInterfaces(t *testing.T) {
 
 	if code, _, stderr := runCLI(t, f.home.Dir, "spec", "done", "--scope", "demo", f.specID); code == 0 || !strings.Contains(stderr, "Q1") || !strings.Contains(stderr, f.taskID) {
 		t.Fatalf("cli spec done blocked mismatch: code=%d stderr=%q", code, stderr)
-	}
-	if ok, _, errText := runMCPTool(t, f.home, "spec_done", map[string]any{"scope": "demo", "id": f.specID}); ok || !strings.Contains(errText, "Q1") || !strings.Contains(errText, f.taskID) {
-		t.Fatalf("mcp spec done blocked mismatch: ok=%v err=%q", ok, errText)
 	}
 	st, res = runWebReq(t, f.home, http.MethodPost, "/api/spec-done", map[string]any{"path": f.specPath})
 	if st != http.StatusConflict || res["code"] != "done_blocked" || len(res["items"].([]any)) != 2 {
@@ -181,27 +172,6 @@ func TestReopenAndDoneRestrictionsAcrossInterfaces(t *testing.T) {
 		verifyAutoReopen(t, f)
 	})
 
-	t.Run("mcp", func(t *testing.T) {
-		f := seedDoneReopenHome(t)
-		finishAll(t, f)
-		if ok, _, _ := runMCPTool(t, f.home, "task_check", map[string]any{"scope": "demo", "id": f.taskID, "indices": []int{1}, "checked": false}); ok {
-			t.Fatal("mcp done task uncheck should fail")
-		}
-		if ok, _, _ := runMCPTool(t, f.home, "task_update", map[string]any{"scope": "demo", "id": f.otherID, "spec": f.specID}); ok {
-			t.Fatal("mcp linking open task to done spec should fail")
-		}
-		if ok, _, errText := runMCPTool(t, f.home, "task_update", map[string]any{"scope": "demo", "id": f.taskID, "current": "완료 후 메모"}); !ok {
-			t.Fatalf("mcp done task body edit failed: %s", errText)
-		}
-		if spec, _ := f.home.Read(f.specPath, ""); spec.Status != "done" {
-			t.Fatalf("body-only edit must not reopen parent spec: %s", spec.Status)
-		}
-		if ok, _, errText := runMCPTool(t, f.home, "task_update", map[string]any{"scope": "demo", "id": f.taskID, "status": "doing"}); !ok {
-			t.Fatalf("mcp task reopen failed: %s", errText)
-		}
-		verifyAutoReopen(t, f)
-	})
-
 	t.Run("web", func(t *testing.T) {
 		f := seedDoneReopenHome(t)
 		finishAll(t, f)
@@ -244,13 +214,6 @@ func TestDraftKnowledgeVisibilityAcrossInterfaces(t *testing.T) {
 		t.Fatal("cli default search should include draft doc")
 	}
 
-	if ok, res, errText := runMCPTool(t, f.home, "start", map[string]any{"scope": "demo"}); !ok || res["entry"] == nil {
-		t.Fatalf("mcp start should include draft start.md: ok=%v res=%+v err=%s", ok, res, errText)
-	}
-	if ok, res, errText := runMCPTool(t, f.home, "search", map[string]any{"query": "초안"}); !ok || len(res["items"].([]any)) != 2 {
-		t.Fatalf("mcp default search should include draft doc: ok=%v res=%+v err=%s", ok, res, errText)
-	}
-
 	if st, res := runWebReq(t, f.home, http.MethodGet, "/api/start-preview?scope=demo", nil); st != http.StatusOK || !strings.Contains(res["content"].(string), "진입 초안 본문") || strings.Contains(res["content"].(string), f.draftDoc) {
 		t.Fatalf("web start-preview should include draft start.md only: st=%d res=%+v", st, res)
 	}
@@ -282,25 +245,6 @@ func TestTaskDeprecatedContractAcrossInterfaces(t *testing.T) {
 		}
 		if code, _, stderr := runCLI(t, f.home.Dir, "task", "update", "--scope", "demo", f.taskID, "--status", "doing"); code != 0 {
 			t.Fatalf("cli reopen deprecated task failed: %s", stderr)
-		}
-	})
-
-	t.Run("mcp", func(t *testing.T) {
-		f := seedDoneReopenHome(t)
-		if ok, _, errText := runMCPTool(t, f.home, "task_update", map[string]any{"scope": "demo", "id": f.taskID, "status": "deprecated"}); !ok {
-			t.Fatalf("mcp deprecate task failed: %s", errText)
-		}
-		if ok, _, _ := runMCPTool(t, f.home, "task_check", map[string]any{"scope": "demo", "id": f.taskID, "indices": []int{1}, "checked": true}); ok {
-			t.Fatal("mcp check on deprecated task should fail")
-		}
-		if ok, _, _ := runMCPTool(t, f.home, "task_done", map[string]any{"scope": "demo", "id": f.taskID}); ok {
-			t.Fatal("mcp done on deprecated task should fail")
-		}
-		if ok, res, errText := runMCPTool(t, f.home, "search", map[string]any{"query": "include:tasks status:deprecated 배포"}); !ok || len(res["items"].([]any)) != 1 {
-			t.Fatalf("mcp search deprecated task failed: ok=%v res=%+v err=%s", ok, res, errText)
-		}
-		if ok, _, errText := runMCPTool(t, f.home, "task_update", map[string]any{"scope": "demo", "id": f.taskID, "status": "doing"}); !ok {
-			t.Fatalf("mcp reopen deprecated task failed: %s", errText)
 		}
 	})
 

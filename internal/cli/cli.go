@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"ctm/internal/core"
-	"ctm/internal/mcp"
 	"ctm/internal/web"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -666,16 +665,6 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 		})
 	}
 
-	mcpCmd := &cobra.Command{Use: "mcp", Short: "에이전트 연동용 MCP 서버 실행", Args: cobra.NoArgs,
-		Long: "표준 입출력(stdio)으로 MCP 클라이언트와 연결해 지식과 작업 도구를 제공합니다.",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			h, err := core.Discover(a.home)
-			if err != nil {
-				return runtimeError{err}
-			}
-			return run(mcp.Serve(cmd.Context(), h, os.Stdin, a.out))
-		}}
-
 	info := &cobra.Command{Use: "info", Short: "홈과 폴더 위치", Args: cobra.NoArgs}
 	infoJSON := withJSON(info)
 	info.RunE = func(*cobra.Command, []string) error {
@@ -746,7 +735,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 	assign("work", a.specCommand(), a.taskCommand())
 	assign("skill", a.skillCommand())
 	assign("audit", validateCmd, syncCmd, logCmd, historyCmd, revertCmd)
-	assign("system", webCmd, mcpCmd, a.bindCommand(), setup, info, migrateCmd)
+	assign("system", webCmd, a.bindCommand(), setup, info, migrateCmd)
 	root.SetHelpCommandGroupID("system")
 	root.InitDefaultHelpCmd()
 	return root

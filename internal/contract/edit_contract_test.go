@@ -15,7 +15,6 @@ import (
 
 	"ctm/internal/cli"
 	"ctm/internal/core"
-	"ctm/internal/mcp"
 	"ctm/internal/web"
 )
 
@@ -87,41 +86,6 @@ func runCLIJSON(t *testing.T, homeDir string, args ...string) map[string]any {
 		t.Fatalf("cli %v json decode: %v\n%s", args, err, out)
 	}
 	return res
-}
-
-func runMCPTool(t *testing.T, h core.Home, name string, arguments map[string]any) (bool, map[string]any, string) {
-	t.Helper()
-	reqBytes, _ := json.Marshal(map[string]any{
-		"jsonrpc": "2.0",
-		"id":      1,
-		"method":  "tools/call",
-		"params":  map[string]any{"name": name, "arguments": arguments},
-	})
-	var out bytes.Buffer
-	if err := mcp.Serve(context.Background(), h, strings.NewReader(string(reqBytes)+"\n"), &out); err != nil {
-		t.Fatal(err)
-	}
-	var resp struct {
-		Result struct {
-			IsError bool `json:"isError"`
-			Content []struct {
-				Text string `json:"text"`
-			} `json:"content"`
-		} `json:"result"`
-	}
-	if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
-		t.Fatalf("mcp decode: %v\n%s", err, out.String())
-	}
-	text := ""
-	if len(resp.Result.Content) > 0 {
-		text = resp.Result.Content[0].Text
-	}
-	if resp.Result.IsError {
-		return false, nil, text
-	}
-	payload := map[string]any{}
-	_ = json.Unmarshal([]byte(text), &payload)
-	return true, payload, text
 }
 
 func runWebReq(t *testing.T, h core.Home, method, target string, payload any) (int, map[string]any) {
@@ -200,21 +164,6 @@ func TestReadBaseAndReadOnlyAcrossInterfaces(t *testing.T) {
 		}
 	}
 
-	for _, tc := range []struct {
-		tool string
-		args map[string]any
-	}{
-		{"read", map[string]any{"path": f.docPath}},
-		{"spec_show", map[string]any{"scope": "demo", "id": f.specID}},
-		{"task_show", map[string]any{"scope": "demo", "id": f.taskID}},
-		{"task_next", map[string]any{"scope": "demo"}},
-	} {
-		ok, res, errText := runMCPTool(t, f.home, tc.tool, tc.args)
-		if !ok || res["base"] != wantBase {
-			t.Fatalf("mcp %s: ok=%v base=%v want=%s err=%s", tc.tool, ok, res["base"], wantBase, errText)
-		}
-	}
-
 	for _, p := range []string{f.docPath, f.specPath, f.taskPath} {
 		st, res := runWebReq(t, f.home, http.MethodGet, "/api/doc?path="+p, nil)
 		if st != http.StatusOK || res["base"] != wantBase {
@@ -250,22 +199,6 @@ func (a editAdapter) readBase(kind string) string {
 		default:
 			return runCLIJSON(a.t, a.f.home.Dir, "task", "show", "--json", a.f.taskID)["base"].(string)
 		}
-	case "mcp":
-		var tool string
-		var args map[string]any
-		switch kind {
-		case "concept":
-			tool, args = "read", map[string]any{"path": a.f.docPath}
-		case "spec":
-			tool, args = "spec_show", map[string]any{"scope": "demo", "id": a.f.specID}
-		default:
-			tool, args = "task_show", map[string]any{"scope": "demo", "id": a.f.taskID}
-		}
-		ok, res, errText := runMCPTool(a.t, a.f.home, tool, args)
-		if !ok {
-			a.t.Fatalf("mcp %s: %s", tool, errText)
-		}
-		return res["base"].(string)
 	default:
 		p := map[string]string{"concept": a.f.docPath, "spec": a.f.specPath, "task": a.f.taskPath}[kind]
 		st, res := runWebReq(a.t, a.f.home, http.MethodGet, "/api/doc?path="+p, nil)
@@ -303,20 +236,6 @@ func (a editAdapter) updateConcept(base, title, body string, verify bool) (bool,
 		}
 		code, _, stderr := runCLI(a.t, a.f.home.Dir, args...)
 		return code == 0, stderr
-	case "mcp":
-		args := map[string]any{"scope": "demo", "path": "guide.md", "base": base}
-		if title != "" {
-			args["title"] = title
-		}
-		if body != "" {
-			args["body"] = body
-		}
-		if verify {
-			args["by"] = "human"
-			args["verify"] = true
-		}
-		ok, _, errText := runMCPTool(a.t, a.f.home, "write", args)
-		return ok, errText
 	default:
 		payload := map[string]any{"path": a.f.docPath, "base": base}
 		if title != "" {
@@ -344,16 +263,6 @@ func (a editAdapter) updateSpec(base, desc, title string) (bool, string) {
 		}
 		code, _, stderr := runCLI(a.t, a.f.home.Dir, args...)
 		return code == 0, stderr
-	case "mcp":
-		args := map[string]any{"scope": "demo", "id": a.f.specID, "base": base}
-		if desc != "" {
-			args["description"] = desc
-		}
-		if title != "" {
-			args["title"] = title
-		}
-		ok, _, errText := runMCPTool(a.t, a.f.home, "spec_update", args)
-		return ok, errText
 	default:
 		payload := map[string]any{"path": a.f.specPath, "base": base}
 		if desc != "" {
@@ -378,16 +287,6 @@ func (a editAdapter) updateTask(base, current string, doneWhen []string) (bool, 
 		}
 		code, _, stderr := runCLI(a.t, a.f.home.Dir, args...)
 		return code == 0, stderr
-	case "mcp":
-		args := map[string]any{"scope": "demo", "id": a.f.taskID, "base": base}
-		if current != "" {
-			args["current"] = current
-		}
-		if doneWhen != nil {
-			args["done_when"] = doneWhen
-		}
-		ok, _, errText := runMCPTool(a.t, a.f.home, "task_update", args)
-		return ok, errText
 	default:
 		payload := map[string]any{"path": a.f.taskPath, "base": base}
 		if current != "" {
@@ -405,14 +304,6 @@ func (a editAdapter) checkTask(idx int, text string) (bool, string) {
 	case "cli":
 		code, _, stderr := runCLI(a.t, a.f.home.Dir, "task", "check", "--scope", "demo", a.f.taskID, strconv.Itoa(idx), "--text", text)
 		return code == 0, stderr
-	case "mcp":
-		ok, _, errText := runMCPTool(a.t, a.f.home, "task_check", map[string]any{
-			"scope":   "demo",
-			"id":      a.f.taskID,
-			"indices": []int{idx},
-			"texts":   []string{text},
-		})
-		return ok, errText
 	default:
 		return a.webPost("task-check", map[string]any{
 			"path":  a.f.taskPath,
@@ -422,7 +313,7 @@ func (a editAdapter) checkTask(idx int, text string) (bool, string) {
 }
 
 func TestBaseMergeAndCheckConflictContractEquivalence(t *testing.T) {
-	for _, iface := range []string{"cli", "mcp", "web"} {
+	for _, iface := range []string{"cli", "web"} {
 		t.Run(iface, func(t *testing.T) {
 			f := seedEditHome(t)
 			a := editAdapter{name: iface, t: t, f: f}

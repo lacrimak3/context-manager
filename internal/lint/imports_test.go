@@ -18,7 +18,7 @@ func TestAdapterImportBoundaries(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
 		t.Fatalf("module root not found from %s", root)
 	}
-	adapters := []string{"internal/web", "internal/mcp"}
+	adapters := []string{"internal/web"}
 	violations := []string{}
 	for _, dir := range adapters {
 		base := filepath.Join(root, filepath.FromSlash(dir))
@@ -76,7 +76,7 @@ func TestForbiddenAdapterImportsFinder(t *testing.T) {
 		},
 		{
 			name: "forbidden stdlib and yaml imports",
-			src:  "package mcp\nimport (\n\t\"os\"\n\t\"os/exec\"\n\t\"io/fs\"\n\t\"path/filepath\"\n\t\"go.yaml.in/yaml/v3\"\n\t\"gopkg.in/yaml.v3\"\n)\n",
+			src:  "package web\nimport (\n\t\"os\"\n\t\"os/exec\"\n\t\"io/fs\"\n\t\"path/filepath\"\n\t\"go.yaml.in/yaml/v3\"\n\t\"gopkg.in/yaml.v3\"\n)\n",
 			want: 6,
 		},
 	}

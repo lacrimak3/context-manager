@@ -135,7 +135,7 @@ func TestUsageErrors(t *testing.T) {
 	if code, _, stderr := ctmRun(t, "start"); code != 2 || !strings.Contains(stderr, "--scope") {
 		t.Fatalf("start without a workspace: %d %s", code, stderr)
 	}
-	if out := ok(t, "setup", "global"); !strings.Contains(out, "SessionStart") || !strings.Contains(out, "ctm start --if-bound") || !strings.Contains(out, "ctm mcp") {
+	if out := ok(t, "setup", "global"); !strings.Contains(out, "SessionStart") || !strings.Contains(out, "ctm start --if-bound") {
 		t.Fatalf("setup global:\n%s", out)
 	}
 	if out := ok(t, "setup", "workspace"); !strings.Contains(out, "ctm bind set") || !strings.Contains(out, "ctm start") {
