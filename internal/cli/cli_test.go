@@ -159,7 +159,7 @@ func TestUsageErrors(t *testing.T) {
 			t.Fatalf("root help missing group %q:\n%s", group, rootHelp)
 		}
 	}
-	if !strings.Contains(rootHelp, "--home") || strings.Contains(rootHelp, ".ctm/home") || strings.Contains(rootHelp, "Additional Commands:") {
+	if !strings.Contains(rootHelp, "--home") || strings.Contains(rootHelp, ".ctm/home") || strings.Contains(rootHelp, "Additional Commands:") || strings.Contains(rootHelp, "\n  info ") {
 		t.Fatalf("root help mismatch:\n%s", rootHelp)
 	}
 	if subHelp := ok(t, "spec", "-h"); strings.Contains(subHelp, "Global Flags:") || strings.Contains(subHelp, "--home") {

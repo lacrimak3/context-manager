@@ -657,7 +657,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 			return nil
 		}}
 
-	info := &cobra.Command{Use: "info", Short: "저장소 실제 디스크 경로 확인 (백업·운영용)", Args: cobra.NoArgs,
+	info := &cobra.Command{Use: "info", Short: "저장소 실제 디스크 경로 확인 (백업·운영용)", Args: cobra.NoArgs, Hidden: true,
 		Long: "백업이나 서버 운영 시 실제 디스크 위치를 확인할 때 사용합니다."}
 	infoJSON := withJSON(info)
 	info.RunE = func(*cobra.Command, []string) error {
