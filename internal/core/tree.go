@@ -342,3 +342,65 @@ func (h Home) CreateFolder(space, relDir string) (string, error) {
 	}
 	return targetRel, nil
 }
+
+func (h Home) DeleteFolder(target, space, reason string) (string, error) {
+	cleaned := strings.Trim(strings.TrimSpace(filepath.ToSlash(target)), "/")
+	if cleaned == "" {
+		return "", errf("삭제할 폴더 경로를 지정하세요")
+	}
+	var rel string
+	switch {
+	case strings.HasPrefix(cleaned, "knowledge/"):
+		rel = cleaned
+	default:
+		if space != "" {
+			if err := ValidateWorkspace(space); err != nil {
+				return "", err
+			}
+		}
+		rel = knowledgeSpaceRoot(space) + "/" + cleaned
+	}
+	if !cleanRelative(rel) {
+		return "", errf("폴더 경로를 확인하세요: %s", target)
+	}
+	parts := strings.Split(rel, "/")
+	protected := rel == "knowledge" ||
+		rel == "knowledge/shared" ||
+		rel == "knowledge/workspaces" ||
+		(len(parts) == 3 && parts[0] == "knowledge" && parts[1] == "workspaces")
+	if protected || !(strings.HasPrefix(rel, "knowledge/shared/") || (len(parts) >= 4 && parts[0] == "knowledge" && parts[1] == "workspaces")) {
+		return "", errf("최상위 폴더나 워크스페이스 루트는 삭제할 수 없습니다: %s", rel)
+	}
+	unlock, err := h.Lock()
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+	info, err := os.Stat(h.path(rel))
+	if os.IsNotExist(err) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", errf("폴더가 아닙니다: %s", rel)
+	}
+	if err := os.RemoveAll(h.path(rel)); err != nil {
+		return "", err
+	}
+	synced, err := h.syncIndexesUnlocked()
+	if err != nil {
+		return "", err
+	}
+	entry := "Deleted folder `" + rel + "`"
+	if reason = strings.TrimSpace(reason); reason != "" {
+		entry += ": " + reason
+	}
+	logPath, err := h.appendLog(entry)
+	if err != nil {
+		return "", err
+	}
+	paths := append([]string{rel, logPath}, synced...)
+	return rel, h.commit("폴더 삭제: "+rel, paths...)
+}

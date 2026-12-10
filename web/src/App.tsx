@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Menu, PanelLeftClose, PanelLeftOpen, X } from "lucide-react";
-import { apiGet } from "./api";
+import { apiGet, apiPost } from "./api";
 import { appPath } from "./base";
 import { DocView } from "./components/DocView";
 import { CommandPalette, CreateModal } from "./components/Modals";
@@ -111,6 +111,26 @@ export const App: React.FC = () => {
     specId?: string;
   }>({ open: false, kind: "doc" });
   const [toast, setToast] = useState("");
+  const [deleteTarget, setDeleteTarget] = useState<{
+    kind: "doc" | "folder";
+    path: string;
+    label: string;
+    docCount?: number;
+  } | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
+  const deleteCancelRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!deleteTarget) return;
+    setDeleteError("");
+    setTimeout(() => deleteCancelRef.current?.focus(), 0);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !deleteBusy) setDeleteTarget(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [deleteTarget, deleteBusy]);
   const [theme, setTheme] = useState<ThemeChoice>(() => {
     try {
       const saved = localStorage.getItem("ctm-theme");
@@ -281,6 +301,12 @@ export const App: React.FC = () => {
     onOpenCreate: (kind: "doc" | "folder" | "spec" | "task", opts?: { folder?: string; specId?: string }) => {
       setCreateState({ open: true, kind, folder: opts?.folder, specId: opts?.specId });
     },
+    onDeleteDoc: (path: string, label: string) => {
+      setDeleteTarget({ kind: "doc", path, label });
+    },
+    onDeleteFolder: (path: string, name: string, docCount?: number) => {
+      setDeleteTarget({ kind: "folder", path, label: name, docCount });
+    },
     onCycleTheme: handleCycleTheme,
   };
 
@@ -304,7 +330,7 @@ export const App: React.FC = () => {
 
       {mobileMenuOpen && (
         <div className="fixed inset-0 z-40 md:hidden flex">
-          <div className="w-72 max-w-[85vw] h-full shadow-2xl">
+          <div className="w-72 max-w-[85vw] h-full shadow-2xl bg-zinc-50 dark:bg-zinc-900">
             <Sidebar {...sidebarProps} onCloseMobile={() => setMobileMenuOpen(false)} />
           </div>
           <div className="flex-1 bg-black/40" onClick={() => setMobileMenuOpen(false)}>
@@ -339,7 +365,7 @@ export const App: React.FC = () => {
             onClick={() => setSidebarOpen((v) => !v)}
             title={sidebarOpen ? "사이드바 숨기기" : "사이드바 보이기"}
             aria-label={sidebarOpen ? "사이드바 숨기기" : "사이드바 보이기"}
-            className="hidden md:flex items-center justify-center fixed bottom-3 left-3 z-20 w-7 h-7 rounded-md bg-white/90 dark:bg-zinc-900/90 border border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200 shadow-xs"
+            className="hidden md:flex items-center justify-center fixed top-3 left-3 z-20 w-7 h-7 rounded-md bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200 shadow-xs"
             style={{ left: sidebarOpen ? `${sidebarWidth + 10}px` : "10px" }}
           >
             {sidebarOpen ? <PanelLeftClose className="w-3.5 h-3.5" /> : <PanelLeftOpen className="w-3.5 h-3.5" />}
@@ -413,6 +439,78 @@ export const App: React.FC = () => {
           }
         }}
       />
+
+      {deleteTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+          onClick={() => {
+            if (!deleteBusy) setDeleteTarget(null);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-dialog-title"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 shadow-2xl p-5 space-y-3"
+          >
+            <h2 id="delete-dialog-title" className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+              {deleteTarget.kind === "folder" ? "폴더 삭제" : "문서 삭제"}
+            </h2>
+            <p className="text-xs text-zinc-600 dark:text-zinc-300 break-all">
+              <span className="font-medium text-zinc-900 dark:text-zinc-100">{deleteTarget.label}</span>
+              <span className="block mt-1 font-mono text-[11px] text-zinc-400">{deleteTarget.path}</span>
+            </p>
+            <p className="text-xs text-zinc-500 dark:text-zinc-400">
+              {deleteTarget.kind === "folder" && deleteTarget.docCount && deleteTarget.docCount > 0
+                ? `하위 문서 ${deleteTarget.docCount}개도 함께 삭제되며, 삭제 전 내용은 Git 이력에 남습니다.`
+                : "삭제 전 내용은 Git 이력에 남습니다."}
+            </p>
+            {deleteError && <p className="text-xs text-red-600 dark:text-red-400">{deleteError}</p>}
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                ref={deleteCancelRef}
+                type="button"
+                disabled={deleteBusy}
+                onClick={() => setDeleteTarget(null)}
+                className="px-3 py-1.5 rounded-lg text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+              >
+                취소
+              </button>
+              <button
+                type="button"
+                disabled={deleteBusy}
+                onClick={async () => {
+                  const target = deleteTarget;
+                  setDeleteBusy(true);
+                  setDeleteError("");
+                  try {
+                    const op = target.kind === "folder" ? "folder-delete" : "doc-delete";
+                    await apiPost(op, { path: target.path });
+                    setDeleteTarget(null);
+                    if (
+                      route.doc &&
+                      (route.doc === target.path ||
+                        (target.kind === "folder" && route.doc.startsWith(target.path + "/")))
+                    ) {
+                      navigate({ view: route.ws ? "doc" : "overview", ws: route.ws, doc: "", skillPath: "", skillFile: "" }, true);
+                    }
+                    refreshAll();
+                    showToast(target.kind === "folder" ? "폴더를 삭제했습니다" : "문서를 삭제했습니다");
+                  } catch (err) {
+                    setDeleteError(err instanceof Error ? err.message : "삭제에 실패했습니다");
+                  } finally {
+                    setDeleteBusy(false);
+                  }
+                }}
+                className="px-3 py-1.5 rounded-lg text-xs font-medium bg-red-600 hover:bg-red-700 text-white disabled:opacity-50"
+              >
+                {deleteBusy ? "삭제 중" : "삭제"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {toast && (
         <div className="fixed bottom-4 right-4 z-50 px-3.5 py-2 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-xs font-medium shadow-lg">

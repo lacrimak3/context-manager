@@ -429,7 +429,7 @@ func TestValidateAndDrift(t *testing.T) {
 	}
 }
 
-func TestHistoryRevertAndMigrate(t *testing.T) {
+func TestHistoryAndRevert(t *testing.T) {
 	h := testHome(t)
 	doc, err := h.WriteConcept("demo", "a.md", ConceptInput{Type: Some("concept"), Title: Some("A"), Description: Some("첫 내용"), Body: Some("첫 본문")})
 	check(t, err)
@@ -452,31 +452,6 @@ func TestHistoryRevertAndMigrate(t *testing.T) {
 	if !strings.Contains(after.Body, "첫 본문") || strings.Contains(after.Body, "두 번째 본문") {
 		t.Fatalf("reverted body:\n%s", after.Body)
 	}
-
-	legacy := testHome(t)
-	write(t, legacy, "shared/notes/global.md", "---\ndescription: 전역 규칙\nsource: 회의\nverified: 2026-11-01\n---\n본문\n")
-	write(t, legacy, "workspaces/app/notes/db.md", "---\ndescription: DB 규칙\nsource: README\nverified: 2026-11-02\n---\nDB 본문\n")
-	write(t, legacy, "workspaces/app/memos/20261101-101010-aa11.md", "---\ncreated: 2026-11-01T10:10:10Z\nsource: 대화\n---\n임시 메모\n")
-	write(t, legacy, "workspaces/app/tasks/t123456.md", "---\nid: t123456\ntitle: 작업\nstatus: todo\npriority: normal\n---\n# 작업\n")
-	res, err := legacy.Migrate()
-	check(t, err)
-	equal(t, res.Concepts, 2)
-	equal(t, res.Drafts, 1)
-	equal(t, res.Tasks, 1)
-	migrated, err := legacy.Read("knowledge/workspaces/app/db.md", "")
-	check(t, err)
-	equal(t, migrated.Type, "concept")
-	equal(t, migrated.Demoted, false)
-	equal(t, migrated.Trust, TrustMachineConfirmed)
-	equal(t, len(migrated.Sources), 1)
-	equal(t, migrated.Sources[0].Resource, "README")
-	if !exists(legacy, "tasks/app/t123456.md") {
-		t.Fatal("legacy task should migrate to tasks/<ws>/")
-	}
-	migratedTask, err := legacy.Read("tasks/app/t123456.md", "")
-	check(t, err)
-	equal(t, migratedTask.Type, "task")
-	equal(t, metaText(migratedTask.Meta, "x-id"), "t123456")
 }
 
 func TestTasks(t *testing.T) {
@@ -779,24 +754,6 @@ func TestSpecTaskReviewFixes(t *testing.T) {
 	if len(hist) == 0 || !strings.Contains(hist[0].Body, "단독 완료 요약 문구") {
 		t.Fatalf("standalone done summary should remain in commit body: %+v", hist)
 	}
-
-	write(t, h, "tasks/demo/tlegacy1.md", "---\ntype: task\nid: tlegacy1\ntitle: 부분 구버전\npriority: high\nowner: claude\nstatus: todo\n---\n\n# 부분 구버전\n\n## 완료 조건\n\n- 일반 불릿 조건\n")
-	migRes, err := h.Migrate()
-	check(t, err)
-	if migRes.Tasks == 0 {
-		t.Fatal("migrate should upgrade partially legacy task")
-	}
-	migDoc, err := h.Read("tasks/demo/tlegacy1.md", "")
-	check(t, err)
-	equal(t, metaText(migDoc.Meta, "x-priority"), "high")
-	equal(t, metaText(migDoc.Meta, "x-owner"), "claude")
-	if !strings.Contains(migDoc.Body, "- [ ] 일반 불릿 조건") {
-		t.Fatalf("migrated checklist:\n%s", migDoc.Body)
-	}
-
-	res, err := h.Search(SearchOptions{Query: "구버전", Scope: Scope{Spaces: []string{"demo"}}, IncludeTasks: true, Trust: TrustHumanReviewed})
-	check(t, err)
-	equal(t, len(res.Items), 0)
 
 	_, err = h.SpecAdd("demo", "beta", "베타 스펙", SpecInput{})
 	check(t, err)
@@ -1583,5 +1540,32 @@ func TestAbsoluteAndRelativeMarkdownLinks(t *testing.T) {
 	}
 	if !foundBroken {
 		t.Fatalf("expected broken_link for missing leading slash, got %+v", issues)
+	}
+}
+
+func TestDeleteFolder(t *testing.T) {
+	h := testHome(t)
+	_, err := h.WriteConcept("demo", "arch/auth.md", ConceptInput{
+		Type: Some("concept"), Title: Some("인증"), Description: Some("인증 설명"), Body: Some("본문"),
+	})
+	check(t, err)
+	for _, protected := range []string{"knowledge", "knowledge/shared", "knowledge/workspaces", "knowledge/workspaces/demo"} {
+		if _, err := h.DeleteFolder(protected, "demo", ""); err == nil {
+			t.Fatalf("protected folder %q must not be deletable", protected)
+		}
+	}
+	if _, err := h.DeleteFolder("missing", "demo", ""); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing folder expected ErrNotFound, got %v", err)
+	}
+	rel, err := h.DeleteFolder("arch", "demo", "정리")
+	check(t, err)
+	equal(t, rel, "knowledge/workspaces/demo/arch")
+	if exists(h, "knowledge/workspaces/demo/arch/auth.md") {
+		t.Fatal("deleted folder contents should be removed")
+	}
+	hist, err := h.History("", "", 5)
+	check(t, err)
+	if len(hist) == 0 || !strings.Contains(hist[0].Subject, "폴더 삭제") {
+		t.Fatalf("expected folder delete commit, got %+v", hist)
 	}
 }

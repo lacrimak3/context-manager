@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   Check,
@@ -522,6 +522,22 @@ export const HelpView: React.FC = () => {
       ]
     : [];
 
+  const groupedPages = useMemo(() => {
+    const groups: [string, HelpData["pages"]][] = [];
+    const indexByGroup = new Map<string, number>();
+    for (const page of data?.pages || []) {
+      const key = page.group || "명령어";
+      const idx = indexByGroup.get(key);
+      if (idx === undefined) {
+        indexByGroup.set(key, groups.length);
+        groups.push([key, [page]]);
+      } else {
+        groups[idx][1].push(page);
+      }
+    }
+    return groups;
+  }, [data]);
+
   const activeText =
     guides.find(([k]) => k === section)?.[2] ||
     data?.pages.find((p) => p.command === section)?.content ||
@@ -536,24 +552,34 @@ export const HelpView: React.FC = () => {
           onChange={(e) => setSection(e.target.value)}
           className="w-full text-sm font-medium bg-[var(--surface)] border border-[var(--border)] rounded-lg px-2.5 py-1.5"
         >
-          {guides.map(([key, label]) => (
-            <option key={key} value={key}>
-              {label}
-            </option>
-          ))}
-          {data?.pages.map((p) => (
-            <option key={p.command} value={p.command}>
-              {p.command}
-            </option>
+          <optgroup label="가이드">
+            {guides.map(([key, label]) => (
+              <option key={key} value={key}>
+                {label}
+              </option>
+            ))}
+          </optgroup>
+          {groupedPages.map(([group, pages]) => (
+            <optgroup key={group} label={group}>
+              {pages.map((p) => (
+                <option key={p.command} value={p.command}>
+                  {p.parent ? `  ${p.command}` : p.command}
+                </option>
+              ))}
+            </optgroup>
           ))}
         </select>
       </div>
 
-      <nav className="hidden md:block w-56 shrink-0 h-full overflow-y-auto thin-scroll border-r border-[var(--border)] bg-[var(--surface-soft)] p-3 space-y-0.5">
+      <nav
+        aria-label="도움말 목록"
+        className="hidden md:block w-56 shrink-0 h-full overflow-y-auto thin-scroll border-r border-[var(--border)] bg-[var(--surface-soft)] p-3 space-y-0.5"
+      >
         {guides.map(([key, label]) => (
           <button
             key={key}
             type="button"
+            aria-current={section === key ? "page" : undefined}
             onClick={() => setSection(key)}
             className={`w-full text-left px-2.5 py-1.5 rounded-lg text-[13px] font-medium ${
               section === key
@@ -564,15 +590,16 @@ export const HelpView: React.FC = () => {
             {label}
           </button>
         ))}
-        {data && data.pages.length > 0 && (
-          <div className="pt-3 mt-3 border-t border-[var(--border)] space-y-0.5">
-            <div className="px-2.5 pb-1 text-[11px] font-semibold text-[var(--tertiary)]">명령어</div>
-            {data.pages.map((p) => (
+        {groupedPages.map(([group, pages]) => (
+          <div key={group} className="pt-3 mt-3 border-t border-[var(--border)] space-y-0.5">
+            <div className="px-2.5 pb-1 text-[11px] font-semibold text-[var(--tertiary)]">{group}</div>
+            {pages.map((p) => (
               <button
                 key={p.command}
                 type="button"
+                aria-current={section === p.command ? "page" : undefined}
                 onClick={() => setSection(p.command)}
-                className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-mono truncate ${
+                className={`w-full text-left ${p.parent ? "pl-5 pr-2.5" : "px-2.5"} py-1.5 rounded-lg text-xs font-mono truncate ${
                   section === p.command
                     ? "bg-[var(--selected)] text-[var(--blue)] font-medium"
                     : "text-[var(--secondary)] hover:bg-[var(--hover)] hover:text-[var(--text)]"
@@ -582,7 +609,7 @@ export const HelpView: React.FC = () => {
               </button>
             ))}
           </div>
-        )}
+        ))}
       </nav>
 
       <div ref={contentRef} className="flex-1 h-full overflow-y-auto thin-scroll px-6 py-6">

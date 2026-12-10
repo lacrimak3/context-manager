@@ -99,7 +99,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 	const queryUsage = "워크스페이스 이름(공용 포함), shared, all 또는 쉼표로 연결한 범위 (기본: CTM_SCOPE, 없으면 all)"
 	const listUsage = "워크스페이스 이름, shared, all 또는 쉼표로 연결한 범위 (기본: CTM_SCOPE, 없으면 all)"
 
-	start := withScope(&cobra.Command{Use: "start", Short: "세션을 시작할 때 읽을 진입 문서와 필수 지침", Args: cobra.NoArgs,
+	start := withScope(&cobra.Command{Use: "start", Short: "세션 시작 진입 문서와 필수 지침", Args: cobra.NoArgs,
 		Long: "워크스페이스 진입 문서(knowledge/workspaces/<워크스페이스>/start.md)와 필수 지침을 보여줍니다.\n" +
 			"--scope와 CTM_SCOPE가 없으면 현재 폴더나 상위 폴더에 연결된 워크스페이스를 찾습니다.\n" +
 			"start.md에는 매 세션 바로 참고할 핵심 문서 링크와 한 줄 맥락만 간결하게 적습니다.\n\n" +
@@ -152,7 +152,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 		})
 	}
 
-	search := withScope(&cobra.Command{Use: "search [QUERY]", Short: "지식 문서 검색", Args: cobra.MaximumNArgs(1),
+	search := withScope(&cobra.Command{Use: "search [QUERY]", Short: "지식·스펙·작업 검색", Args: cobra.MaximumNArgs(1),
 		Long:    "지식 문서에서 낱말과 필터로 찾습니다. 인라인 문법(scope:, type:, trust:, status:, tag:/#tag, include:specs, include:tasks, include:deprecated, match:all)을 지원합니다.",
 		Example: "  ctm search --scope my-workspace \"staging 초기화\"\n  ctm search \"#ops type:runbook\"\n  ctm search --trust human-reviewed --type decision \"인증\""}, queryUsage)
 	searchJSON := withJSON(search)
@@ -227,7 +227,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 		})
 	}
 
-	read := withScope(&cobra.Command{Use: "read PATH", Short: "문서, 목차, 변경 로그 읽기", Args: cobra.ExactArgs(1),
+	read := withScope(&cobra.Command{Use: "read PATH", Short: "문서·목차·변경 로그 읽기", Args: cobra.ExactArgs(1),
 		Long: "지정 경로의 문서를 읽습니다. 지식 문서는 종류와 확인 상태를 함께 보여줍니다."}, "경로를 해석할 워크스페이스 (기본: CTM_SCOPE)")
 	readJSON := withJSON(read)
 	read.RunE = func(cmd *cobra.Command, args []string) error {
@@ -285,8 +285,9 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 		})
 	}
 
-	ls := withScope(&cobra.Command{Use: "ls [DIR]", Short: "지식 폴더와 문서 목록", Args: cobra.MaximumNArgs(1),
-		Long: "지정 경로 직속의 하위 폴더와 문서를 보여줍니다. -R을 지정하면 하위 폴더의 매칭 문서를 평면 목록으로 보여줍니다."}, listUsage)
+	ls := withScope(&cobra.Command{Use: "ls [DIR]", Short: "워크스페이스·폴더·문서 목록", Args: cobra.MaximumNArgs(1),
+		Long:    "지정 경로 직속의 하위 폴더와 문서를 보여줍니다. -R을 지정하면 하위 폴더의 매칭 문서를 평면 목록으로 보여줍니다.",
+		Example: "  ctm ls\n  ctm ls workspaces\n  ctm ls --scope my-workspace\n  ctm ls --scope my-workspace -R"}, listUsage)
 	lsJSON := withJSON(ls)
 	lsTypes := ls.Flags().StringSlice("type", nil, "문서 종류 필터")
 	lsTrust := ls.Flags().String("trust", "", "확인 상태 필터")
@@ -474,15 +475,21 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 		return nil
 	}
 
-	rmCmd := withScope(&cobra.Command{Use: "rm PATH", Short: "지식 문서 삭제", Args: cobra.ExactArgs(1)}, "경로를 해석할 워크스페이스 (기본: CTM_SCOPE)")
+	rmCmd := withScope(&cobra.Command{Use: "rm PATH", Short: "지식 문서 또는 폴더 삭제", Args: cobra.ExactArgs(1)}, "경로를 해석할 워크스페이스 (기본: CTM_SCOPE)")
 	rmReason := rmCmd.Flags().String("reason", "", "삭제 이유")
+	rmRecursive := rmCmd.Flags().BoolP("recursive", "r", false, "폴더와 하위 문서 함께 삭제")
 	rmCmd.RunE = func(cmd *cobra.Command, args []string) error {
 		id, _ := core.ParseSpace(scopeText(cmd))
 		h, err := a.open()
 		if err != nil {
 			return err
 		}
-		rel, err := h.DeleteDoc(args[0], id, *rmReason)
+		var rel string
+		if *rmRecursive {
+			rel, err = h.DeleteFolder(args[0], id, *rmReason)
+		} else {
+			rel, err = h.DeleteDoc(args[0], id, *rmReason)
+		}
 		if err != nil {
 			return run(err)
 		}
@@ -563,7 +570,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 		return nil
 	}
 
-	syncCmd := &cobra.Command{Use: "sync", Short: "폴더별 목차(index.md) 동기화", Args: cobra.NoArgs,
+	syncCmd := &cobra.Command{Use: "sync", Short: "폴더별 목차(index.md) 동기화 (복구용)", Args: cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
 			h, err := a.open()
 			if err != nil {
@@ -597,7 +604,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 			return nil
 		}}
 
-	historyCmd := withScope(&cobra.Command{Use: "history [PATH]", Short: "지식 변경 이력과 diff 보기", Args: cobra.MaximumNArgs(1)}, "경로를 해석할 워크스페이스 (기본: CTM_SCOPE)")
+	historyCmd := withScope(&cobra.Command{Use: "history [PATH]", Short: "변경 이력과 diff 보기", Args: cobra.MaximumNArgs(1)}, "경로를 해석할 워크스페이스 (기본: CTM_SCOPE)")
 	historyJSON := withJSON(historyCmd)
 	historyLimit := historyCmd.Flags().Int("limit", 20, "최대 결과 수")
 	historyShow := historyCmd.Flags().String("show", "", "특정 이력 ID의 diff 보기")
@@ -636,7 +643,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 		})
 	}
 
-	revertCmd := &cobra.Command{Use: "revert ID", Short: "지식 변경 되돌리기", Args: cobra.ExactArgs(1),
+	revertCmd := &cobra.Command{Use: "revert ID", Short: "변경 되돌리기", Args: cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
 			h, err := a.open()
 			if err != nil {
@@ -650,23 +657,8 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 			return nil
 		}}
 
-	migrateCmd := &cobra.Command{Use: "migrate", Short: "이전 구조의 홈을 현재 구조로 변환", Args: cobra.NoArgs}
-	migrateJSON := withJSON(migrateCmd)
-	migrateCmd.RunE = func(*cobra.Command, []string) error {
-		h, err := a.open()
-		if err != nil {
-			return err
-		}
-		res, err := h.Migrate()
-		if err != nil {
-			return run(err)
-		}
-		return a.print(*migrateJSON, res, func() {
-			a.line("변환 완료: 지식 %d, 초안 %d, 작업 %d, 목차 %d", res.Concepts, res.Drafts, res.Tasks, res.Indexes)
-		})
-	}
-
-	info := &cobra.Command{Use: "info", Short: "홈과 폴더 위치", Args: cobra.NoArgs}
+	info := &cobra.Command{Use: "info", Short: "저장소 실제 디스크 경로 확인 (백업·운영용)", Args: cobra.NoArgs,
+		Long: "백업이나 서버 운영 시 실제 디스크 위치를 확인할 때 사용합니다."}
 	infoJSON := withJSON(info)
 	info.RunE = func(*cobra.Command, []string) error {
 		h, err := a.open()
@@ -720,11 +712,11 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 	webCmd.Flags().StringVar(&basePath, "base-path", "", "웹 경로 접두사")
 
 	root.AddGroup(
-		&cobra.Group{ID: "knowledge", Title: "지식:"},
-		&cobra.Group{ID: "work", Title: "작업:"},
-		&cobra.Group{ID: "skill", Title: "스킬:"},
+		&cobra.Group{ID: "explore", Title: "탐색 · 조회:"},
+		&cobra.Group{ID: "knowledge", Title: "지식 관리:"},
+		&cobra.Group{ID: "work", Title: "작업 · 스킬:"},
 		&cobra.Group{ID: "audit", Title: "점검 · 이력:"},
-		&cobra.Group{ID: "system", Title: "실행 · 설정:"},
+		&cobra.Group{ID: "system", Title: "설정 · 운영:"},
 	)
 	assign := func(groupID string, cmds ...*cobra.Command) {
 		for _, cmd := range cmds {
@@ -732,13 +724,12 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 			root.AddCommand(cmd)
 		}
 	}
-	assign("knowledge", start, search, read, ls, neighborsCmd, writeCmd, verifyCmd, deprecateCmd, rmCmd)
-	assign("work", a.specCommand(), a.taskCommand())
-	assign("skill", a.skillCommand())
+	assign("explore", start, ls, search, read, neighborsCmd)
+	assign("knowledge", writeCmd, verifyCmd, deprecateCmd, rmCmd)
+	assign("work", a.specCommand(), a.taskCommand(), a.skillCommand())
 	assign("audit", validateCmd, syncCmd, logCmd, historyCmd, revertCmd)
-	assign("system", webCmd, a.bindCommand(), setup, info, migrateCmd)
-	root.SetHelpCommandGroupID("system")
-	root.InitDefaultHelpCmd()
+	assign("system", webCmd, a.bindCommand(), setup, info)
+	root.SetHelpCommand(&cobra.Command{Hidden: true, GroupID: "system"})
 	return root
 }
 
@@ -790,10 +781,6 @@ func (a *app) taskLine(task core.Task) {
 
 func HelpPages() []web.HelpPage {
 	root := NewCommand(io.Discard, io.Discard)
-	groupTitle := map[string]string{}
-	for _, g := range root.Groups() {
-		groupTitle[g.ID] = strings.TrimSuffix(g.Title, ":")
-	}
 	pages := []web.HelpPage{}
 	render := func(cmd *cobra.Command) string {
 		cmd.InitDefaultHelpFlag()
@@ -802,8 +789,8 @@ func HelpPages() []web.HelpPage {
 		_ = cmd.Help()
 		return text.String()
 	}
-	var collect func(*cobra.Command, string)
-	collect = func(cmd *cobra.Command, parent string) {
+	var collect func(*cobra.Command, string, string)
+	collect = func(cmd *cobra.Command, parent, group string) {
 		for _, child := range cmd.Commands() {
 			if child.Hidden || child.Name() == "help" {
 				continue
@@ -811,14 +798,29 @@ func HelpPages() []web.HelpPage {
 			pages = append(pages, web.HelpPage{
 				Command: child.CommandPath(),
 				Title:   child.Short,
-				Group:   groupTitle[child.GroupID],
+				Group:   group,
 				Parent:  parent,
 				Content: render(child),
 			})
-			collect(child, child.CommandPath())
+			collect(child, child.CommandPath(), group)
 		}
 	}
-	collect(root, "")
+	for _, g := range root.Groups() {
+		title := strings.TrimSuffix(g.Title, ":")
+		for _, child := range root.Commands() {
+			if child.Hidden || child.Name() == "help" || child.GroupID != g.ID {
+				continue
+			}
+			pages = append(pages, web.HelpPage{
+				Command: child.CommandPath(),
+				Title:   child.Short,
+				Group:   title,
+				Parent:  "",
+				Content: render(child),
+			})
+			collect(child, child.CommandPath(), title)
+		}
+	}
 	return pages
 }
 

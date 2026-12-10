@@ -612,6 +612,16 @@ func TestWebSpaceFolderAndStartPreview(t *testing.T) {
 	if !strings.Contains(content, "웹 진입 본문") || !strings.Contains(content, "ctm -h") || strings.Contains(content, "auth.md") {
 		t.Fatalf("unexpected start-preview:\n%s", content)
 	}
+
+	status, _ = call("POST", "/api/folder-delete", `{"path":"knowledge/workspaces/demo"}`, true)
+	equal(t, status, 400)
+	status, _ = call("POST", "/api/folder-delete", `{"path":"knowledge/shared"}`, true)
+	equal(t, status, 400)
+	status, delRes := call("POST", "/api/folder-delete", `{"path":"knowledge/workspaces/demo/arch"}`, true)
+	equal(t, status, 200)
+	equal(t, delRes["path"].(string), "knowledge/workspaces/demo/arch")
+	status, _ = call("POST", "/api/folder-delete", `{"path":"knowledge/workspaces/demo/arch"}`, true)
+	equal(t, status, 404)
 }
 
 func TestWebBasePath(t *testing.T) {

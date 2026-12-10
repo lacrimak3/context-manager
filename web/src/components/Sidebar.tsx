@@ -18,10 +18,12 @@ import {
   LayoutGrid,
   Monitor,
   Moon,
+  MoreHorizontal,
   Plus,
   Search,
   Star,
   Sun,
+  Trash2,
   XCircle,
 } from "lucide-react";
 import type { OverviewSpace, SpecGroup, Task, ThemeChoice, TreeNode, WorkspaceTree } from "../types";
@@ -43,6 +45,8 @@ interface SidebarProps {
   onSelectView: (view: NavView) => void;
   onOpenSearch: () => void;
   onOpenCreate: (kind: "doc" | "folder" | "spec" | "task", opts?: { folder?: string; specId?: string }) => void;
+  onDeleteDoc: (path: string, label: string) => void;
+  onDeleteFolder: (path: string, name: string, docCount?: number) => void;
   onCycleTheme: () => void;
   onCloseMobile?: () => void;
 }
@@ -110,6 +114,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectView,
   onOpenSearch,
   onOpenCreate,
+  onDeleteDoc,
+  onDeleteFolder,
   onCycleTheme,
   onCloseMobile,
 }) => {
@@ -118,6 +124,44 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [showKnowledge, setShowKnowledge] = useState(true);
   const [showSpecs, setShowSpecs] = useState(true);
   const [showClosedSpecs, setShowClosedSpecs] = useState(false);
+  const [contextMenu, setContextMenu] = useState<{
+    kind: "folder" | "doc";
+    path: string;
+    name: string;
+    relFolder?: string;
+    docCount?: number;
+    x: number;
+    y: number;
+  } | null>(null);
+  const contextMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (contextMenuRef.current && !contextMenuRef.current.contains(e.target as Node)) {
+        setContextMenu(null);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setContextMenu(null);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [contextMenu]);
+
+  const openMenuAt = (
+    item: { kind: "folder" | "doc"; path: string; name: string; relFolder?: string; docCount?: number },
+    x: number,
+    y: number
+  ) => {
+    const clampedX = Math.max(8, Math.min(x, window.innerWidth - 176));
+    const clampedY = Math.max(8, Math.min(y, window.innerHeight - 168));
+    setContextMenu({ ...item, x: clampedX, y: clampedY });
+  };
   const [showOrphans, setShowOrphans] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [spaceFilter, setSpaceFilter] = useState("");
@@ -314,12 +358,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
     if (node.kind === "folder") {
       const open = !!expandedFolders[node.path];
       const relFolder = node.path.replace(/^knowledge\/(shared|workspaces\/[^/]+)\/?/, "");
+      const folderItem = {
+        kind: "folder" as const,
+        path: node.path,
+        name: node.name,
+        relFolder,
+        docCount: node.doc_count,
+      };
       return (
         <div key={node.path}>
           <div
-            className="flex items-center gap-1 pr-1 py-1 rounded-md text-[13px] text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800/70 cursor-pointer select-none"
+            className="group flex items-center gap-1 pr-1 py-1 rounded-md text-[13px] text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800/70 cursor-pointer select-none"
             style={{ paddingLeft: `${padLeft}px` }}
             onClick={() => toggleFolder(node.path)}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              openMenuAt(folderItem, e.clientX, e.clientY);
+            }}
           >
             {open ? (
               <ChevronDown className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
@@ -339,25 +394,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
             )}
             <button
               type="button"
-              aria-label="이 폴더에 하위 폴더 추가"
+              aria-label={`${node.name} 폴더 메뉴`}
               onClick={(e) => {
                 e.stopPropagation();
-                onOpenCreate("folder", { folder: relFolder });
+                const rect = e.currentTarget.getBoundingClientRect();
+                openMenuAt(folderItem, rect.left, rect.bottom + 4);
               }}
-              className="flex items-center justify-center w-5 h-5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 shrink-0"
+              className="flex items-center justify-center w-5 h-5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 shrink-0 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 transition-opacity"
             >
-              <FolderPlus className="w-3 h-3" />
-            </button>
-            <button
-              type="button"
-              aria-label="이 폴더에 문서 추가"
-              onClick={(e) => {
-                e.stopPropagation();
-                onOpenCreate("doc", { folder: relFolder });
-              }}
-              className="flex items-center justify-center w-5 h-5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 shrink-0"
-            >
-              <Plus className="w-3 h-3" />
+              <MoreHorizontal className="w-3.5 h-3.5" />
             </button>
           </div>
           {open && node.children && node.children.length > 0 && (
@@ -371,33 +416,58 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const isDeprecated = node.status === "deprecated";
     const bareName = node.name.replace(/\.(md|markdown)$/i, "");
     const showTitle = Boolean(node.title && node.title !== node.name && node.title !== bareName);
+    const docItem = {
+      kind: "doc" as const,
+      path: node.path,
+      name: node.title || node.name,
+    };
     return (
-      <a
+      <div
         key={node.path}
-        href={docHref(node.path, activeSpace)}
-        onClick={spaClick(() => handleDocClick(node.path))}
-        style={{ paddingLeft: `${padLeft + 14}px` }}
-        className={`w-full flex items-center gap-1.5 pr-2 py-1 rounded-md text-left text-[13px] transition-colors ${
+        onContextMenu={(e) => {
+          e.preventDefault();
+          openMenuAt(docItem, e.clientX, e.clientY);
+        }}
+        className={`group flex items-center gap-0.5 pr-1 rounded-md transition-colors ${
           isActive
             ? "bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300 font-medium"
             : "text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800/70 hover:text-zinc-900 dark:hover:text-zinc-100"
         }`}
       >
-        <FileText className={`w-3.5 h-3.5 shrink-0 ${isActive ? "text-indigo-500" : "text-zinc-400 dark:text-zinc-500"}`} />
-        <span className={`truncate shrink-0 max-w-[65%] ${isDeprecated ? "line-through opacity-60" : ""}`}>
-          {node.name}
-        </span>
-        {showTitle && (
-          <span className="truncate flex-1 min-w-0 text-[11px] text-zinc-400 dark:text-zinc-500 text-right">
-            {node.title}
+        <a
+          href={docHref(node.path, activeSpace)}
+          onClick={spaClick(() => handleDocClick(node.path))}
+          style={{ paddingLeft: `${padLeft + 14}px` }}
+          className="flex items-center gap-1.5 flex-1 min-w-0 py-1 text-left text-[13px]"
+        >
+          <FileText className={`w-3.5 h-3.5 shrink-0 ${isActive ? "text-indigo-500" : "text-zinc-400 dark:text-zinc-500"}`} />
+          <span className={`truncate shrink-0 max-w-[65%] ${isDeprecated ? "line-through opacity-60" : ""}`}>
+            {node.name}
           </span>
-        )}
-        {(node.demoted || node.status === "draft") && (
-          <span
-            className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusDotColor(node.status, node.demoted, node.trust)}`}
-          />
-        )}
-      </a>
+          {showTitle && (
+            <span className="truncate flex-1 min-w-0 text-[11px] text-zinc-400 dark:text-zinc-500 text-right">
+              {node.title}
+            </span>
+          )}
+          {(node.demoted || node.status === "draft") && (
+            <span
+              className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusDotColor(node.status, node.demoted, node.trust)}`}
+            />
+          )}
+        </a>
+        <button
+          type="button"
+          aria-label={`${node.name} 문서 메뉴`}
+          onClick={(e) => {
+            e.stopPropagation();
+            const rect = e.currentTarget.getBoundingClientRect();
+            openMenuAt(docItem, rect.left, rect.bottom + 4);
+          }}
+          className="flex items-center justify-center w-5 h-5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 shrink-0 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 transition-opacity"
+        >
+          <MoreHorizontal className="w-3.5 h-3.5" />
+        </button>
+      </div>
     );
   };
 
@@ -500,7 +570,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const ThemeIcon = theme === "dark" ? Moon : theme === "light" ? Sun : Monitor;
 
   return (
-    <aside className="flex flex-col h-full bg-zinc-50/80 dark:bg-zinc-900/70 border-r border-zinc-200 dark:border-zinc-800 select-none">
+    <aside className="flex flex-col h-full bg-zinc-50 dark:bg-zinc-900 border-r border-zinc-200 dark:border-zinc-800 select-none">
       <div className="p-2.5 border-b border-zinc-200/80 dark:border-zinc-800 space-y-2">
         <div className="flex items-center gap-1.5" ref={switcherRef}>
           <a
@@ -826,6 +896,76 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </button>
         </div>
       </div>
+
+      {contextMenu && (
+        <div
+          ref={contextMenuRef}
+          role="menu"
+          aria-label={`${contextMenu.name} 작업 메뉴`}
+          style={{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }}
+          className="fixed z-50 w-40 py-1 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 shadow-lg text-xs"
+        >
+          {contextMenu.kind === "folder" && (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const rel = contextMenu.relFolder || "";
+                  setContextMenu(null);
+                  onOpenCreate("doc", { folder: rel });
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+              >
+                <Plus className="w-3.5 h-3.5 text-zinc-400" />
+                <span>새 문서</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const rel = contextMenu.relFolder || "";
+                  setContextMenu(null);
+                  onOpenCreate("folder", { folder: rel });
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+              >
+                <FolderPlus className="w-3.5 h-3.5 text-zinc-400" />
+                <span>새 폴더</span>
+              </button>
+              <div className="my-1 border-t border-zinc-200 dark:border-zinc-800" />
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const { path, name, docCount } = contextMenu;
+                  setContextMenu(null);
+                  onDeleteFolder(path, name, docCount);
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/10"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>폴더 삭제</span>
+              </button>
+            </>
+          )}
+          {contextMenu.kind === "doc" && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const { path, name } = contextMenu;
+                setContextMenu(null);
+                onDeleteDoc(path, name);
+              }}
+              className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/10"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>문서 삭제</span>
+            </button>
+          )}
+        </div>
+      )}
     </aside>
   );
 };

@@ -597,6 +597,13 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 		}
 		rel, err := h.DeleteDoc(request.Path, "", "웹에서 삭제")
 		return object{"path": rel}, err
+	case operation == "folder-delete" && post:
+		var request struct{ Path string }
+		if err := decode(&request); err != nil {
+			return nil, err
+		}
+		rel, err := h.DeleteFolder(request.Path, "", "웹에서 삭제")
+		return object{"path": rel}, err
 	case operation == "search" && !post:
 		scope := core.Scope{All: true}
 		if id := get("scope"); id != "" && id != "all" {

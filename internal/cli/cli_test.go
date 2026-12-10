@@ -126,7 +126,7 @@ func TestHistoryRevertAndSkills(t *testing.T) {
 
 func TestUsageErrors(t *testing.T) {
 	root := setup(t)
-	for _, args := range [][]string{{}, {"spec"}, {"task"}, {"bind"}, {"setup"}, {"write"}, {"verify"}, {"nope"}} {
+	for _, args := range [][]string{{}, {"spec"}, {"task"}, {"bind"}, {"setup"}, {"write"}, {"verify"}, {"migrate"}, {"nope"}} {
 		if code, _, _ := ctmRun(t, args...); code != 2 {
 			t.Fatalf("ctm %v: exit %d, want 2", args, code)
 		}
@@ -144,17 +144,23 @@ func TestUsageErrors(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "home")); !os.IsNotExist(err) {
 		t.Fatalf("setup subcommands must not initialize CTM_HOME: %v", err)
 	}
-	if pages := HelpPages(); len(pages) < 20 {
+	pages := HelpPages()
+	if len(pages) < 20 {
 		t.Fatalf("help pages: %d", len(pages))
 	}
+	for _, p := range pages {
+		if p.Group == "" {
+			t.Fatalf("help page missing group: %+v", p)
+		}
+	}
 	rootHelp := ok(t, "-h")
-	for _, group := range []string{"지식:", "작업:", "스킬:", "점검 · 이력:", "실행 · 설정:"} {
+	for _, group := range []string{"탐색 · 조회:", "지식 관리:", "작업 · 스킬:", "점검 · 이력:", "설정 · 운영:"} {
 		if !strings.Contains(rootHelp, group) {
 			t.Fatalf("root help missing group %q:\n%s", group, rootHelp)
 		}
 	}
-	if !strings.Contains(rootHelp, "--home") || strings.Contains(rootHelp, ".ctm/home") {
-		t.Fatalf("root help --home mismatch:\n%s", rootHelp)
+	if !strings.Contains(rootHelp, "--home") || strings.Contains(rootHelp, ".ctm/home") || strings.Contains(rootHelp, "Additional Commands:") {
+		t.Fatalf("root help mismatch:\n%s", rootHelp)
 	}
 	if subHelp := ok(t, "spec", "-h"); strings.Contains(subHelp, "Global Flags:") || strings.Contains(subHelp, "--home") {
 		t.Fatalf("subcommand help must not repeat --home:\n%s", subHelp)
