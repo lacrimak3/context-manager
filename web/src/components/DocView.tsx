@@ -18,6 +18,7 @@ import { apiGet, apiPost, ApiError } from "../api";
 import type { CommitEntry, DocDetail } from "../types";
 import { TaskStatusIcon } from "./Sidebar";
 import { docHref, isPlainLeftClick, spaClick } from "../nav";
+import { useMermaid } from "../mermaid";
 
 interface DocViewProps {
   path: string;
@@ -116,6 +117,7 @@ export const DocView: React.FC<DocViewProps> = ({
   const [diffText, setDiffText] = useState("");
   const [loadingHistory, setLoadingHistory] = useState(false);
   const proseRef = useRef<HTMLDivElement>(null);
+  const previewRef = useRef<HTMLDivElement>(null);
 
   const loadDoc = async () => {
     setLoading(true);
@@ -228,6 +230,9 @@ export const DocView: React.FC<DocViewProps> = ({
       return `<a ${before}href="${url}" data-ctm-doc="${resolved.replace(/"/g, "&quot;")}"${after}>`;
     });
   }, [doc?.html, doc?.path]);
+
+  useMermaid(proseRef, [renderedHtml, tab]);
+  useMermaid(previewRef, [previewHtml, tab, splitPreview]);
 
   const frontmatterRows = useMemo(() => {
     if (!doc?.meta) return [];
@@ -838,7 +843,7 @@ export const DocView: React.FC<DocViewProps> = ({
             />
             {splitPreview && (
               <div className="h-full overflow-y-auto thin-scroll p-6 bg-[var(--surface-soft)]">
-                <div className="ctm-prose max-w-2xl mx-auto" dangerouslySetInnerHTML={{ __html: previewHtml }} />
+                <div ref={previewRef} className="ctm-prose max-w-2xl mx-auto" dangerouslySetInnerHTML={{ __html: previewHtml }} />
               </div>
             )}
           </div>

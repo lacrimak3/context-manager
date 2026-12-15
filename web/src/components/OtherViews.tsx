@@ -12,6 +12,7 @@ import {
 import { apiGet, apiPost } from "../api";
 import type { AttentionData, HelpData, OverviewSpace, SkillBrowseData } from "../types";
 import { docHref, skillHref, spaceHref, spaClick } from "../nav";
+import { useMermaid } from "../mermaid";
 
 export const OverviewView: React.FC<{
   spaces: OverviewSpace[];
@@ -270,6 +271,7 @@ export const SkillsView: React.FC<{
   const [addUrl, setAddUrl] = useState("");
   const [showAdd, setShowAdd] = useState(false);
   const [error, setError] = useState("");
+  const skillProseRef = useRef<HTMLDivElement>(null);
 
   const load = async (p: string) => {
     setError("");
@@ -309,6 +311,8 @@ export const SkillsView: React.FC<{
       cancelled = true;
     };
   }, [browsePath, filePath]);
+
+  useMermaid(skillProseRef, [fileView?.html, filePath]);
 
   const toggleSkill = async (id: string, on: boolean) => {
     try {
@@ -388,7 +392,7 @@ export const SkillsView: React.FC<{
       {filePath && fileView ? (
         <div className="pt-4 border-t border-[var(--border)]">
           {fileView.html ? (
-            <div className="ctm-prose" dangerouslySetInnerHTML={{ __html: fileView.html }} />
+            <div ref={skillProseRef} className="ctm-prose" dangerouslySetInnerHTML={{ __html: fileView.html }} />
           ) : (
             <pre className="text-xs font-mono overflow-x-auto whitespace-pre-wrap">{fileView.content}</pre>
           )}
