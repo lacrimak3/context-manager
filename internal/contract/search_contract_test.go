@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -128,7 +127,6 @@ func hitKeys(items []core.Hit) []string {
 
 func TestSearchContractEquivalence(t *testing.T) {
 	h := seedContractHome(t)
-	_ = os.Getenv("CTM_HOME")
 
 	cases := []struct {
 		name      string

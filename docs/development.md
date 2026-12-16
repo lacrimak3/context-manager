@@ -20,8 +20,10 @@ cd web && npm run typecheck && npm run build
 
 Browser check (needs Playwright + Chromium):
 
+- Mermaid rendering:
+
 ```sh
-NODE_PATH="$HOME/.local/lib/node_modules" CTM_BIN=./ctm node scripts/check-web.cjs
+NODE_PATH="$HOME/.local/lib/node_modules" CTM_BIN=./ctm node scripts/check-mermaid.cjs
 ```
 
 ## Structure

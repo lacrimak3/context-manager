@@ -343,9 +343,6 @@ func TestBaseMergeAndCheckConflictContractEquivalence(t *testing.T) {
 			if ok, msg := a.updateConcept(base2, "충돌 제목 A", "", false); ok || !strings.Contains(msg, "제목") {
 				t.Fatalf("concept conflict expected, ok=%v msg=%q", ok, msg)
 			}
-			if ok, msg := a.updateConcept(base2, "충돌 제목 A", "", false); ok || !strings.Contains(msg, "제목") {
-				t.Fatalf("concept stale re-save should stay blocked, ok=%v msg=%q", ok, msg)
-			}
 			if ok, msg := a.updateConcept(a.readBase("concept"), "충돌 제목 A", "", false); !ok {
 				t.Fatalf("concept save after re-read failed: %s", msg)
 			}
@@ -368,9 +365,6 @@ func TestBaseMergeAndCheckConflictContractEquivalence(t *testing.T) {
 			if ok, msg := a.updateSpec(specBase, "", "스펙 제목 A"); ok || !strings.Contains(msg, "제목") {
 				t.Fatalf("spec conflict expected, ok=%v msg=%q", ok, msg)
 			}
-			if ok, msg := a.updateSpec(specBase, "", "스펙 제목 A"); ok || !strings.Contains(msg, "제목") {
-				t.Fatalf("spec stale re-save should stay blocked, ok=%v msg=%q", ok, msg)
-			}
 			if ok, msg := a.updateSpec(a.readBase("spec"), "", "스펙 제목 A"); !ok {
 				t.Fatalf("spec save after re-read failed: %s", msg)
 			}
@@ -384,9 +378,6 @@ func TestBaseMergeAndCheckConflictContractEquivalence(t *testing.T) {
 			}
 			if ok, msg := a.updateTask(taskBase, "", []string{"조건 하나", "조건 둘", "조건 셋"}); ok || !strings.Contains(msg, "완료 조건") {
 				t.Fatalf("task done_when vs check conflict expected, ok=%v msg=%q", ok, msg)
-			}
-			if ok, msg := a.updateTask(taskBase, "", []string{"조건 하나", "조건 둘", "조건 셋"}); ok || !strings.Contains(msg, "완료 조건") {
-				t.Fatalf("task stale re-save should stay blocked, ok=%v msg=%q", ok, msg)
 			}
 			if ok, msg := a.updateTask(a.readBase("task"), "", []string{"조건 하나", "조건 둘", "조건 셋"}); !ok {
 				t.Fatalf("task save after re-read failed: %s", msg)

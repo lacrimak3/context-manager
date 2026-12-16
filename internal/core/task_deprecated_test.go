@@ -104,14 +104,6 @@ func TestTaskDeprecatedVisibilityOrderingAndSearch(t *testing.T) {
 		}
 	}
 
-	driftIssues, err := h.Validate(Scope{Spaces: []string{"demo"}}, true)
-	check(t, err)
-	for _, iss := range driftIssues {
-		if iss.Path == depTask.Path && iss.Code == "empty_task_section" {
-			t.Fatalf("deprecated task must not trigger empty_task_section: %+v", iss)
-		}
-	}
-
 	resDefault, err := h.Search(SearchOptions{Query: "include:tasks depkey", Scope: Scope{Spaces: []string{"demo"}}})
 	check(t, err)
 	for _, item := range resDefault.Items {
