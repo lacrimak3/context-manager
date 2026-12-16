@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Menu, PanelLeftOpen, X } from "lucide-react";
+import { AlertTriangle, Menu, PanelLeftOpen, X } from "lucide-react";
 import { apiGet, apiPost } from "./api";
 import { appPath } from "./base";
 import { DocView } from "./components/DocView";
@@ -7,7 +7,7 @@ import { CommandPalette, CreateModal } from "./components/Modals";
 import { AttentionView, HelpView, OverviewView, SkillsView } from "./components/OtherViews";
 import { Sidebar, type NavView } from "./components/Sidebar";
 import { SpecsBoardView } from "./components/SpecsBoardView";
-import type { OverviewData, ThemeChoice, TreeNode, WorkspaceTree } from "./types";
+import type { OverviewData, ThemeChoice, ToastTone, TreeNode, WorkspaceTree } from "./types";
 
 function applyTheme(choice: ThemeChoice) {
   try {
@@ -124,7 +124,8 @@ export const App: React.FC = () => {
     folder?: string;
     specId?: string;
   }>({ open: false, kind: "doc" });
-  const [toast, setToast] = useState("");
+  const [toast, setToast] = useState<{ message: string; tone: ToastTone } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<{
     kind: "doc" | "folder";
     path: string;
@@ -132,7 +133,6 @@ export const App: React.FC = () => {
     docCount?: number;
   } | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
-  const [deleteError, setDeleteError] = useState("");
   const deleteCancelRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
@@ -149,7 +149,6 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     if (!deleteTarget) return;
-    setDeleteError("");
     setTimeout(() => deleteCancelRef.current?.focus(), 0);
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !deleteBusy) setDeleteTarget(null);
@@ -184,9 +183,31 @@ export const App: React.FC = () => {
     return () => window.removeEventListener("popstate", onPop);
   }, []);
 
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    setTimeout(() => setToast((cur) => (cur === msg ? "" : cur)), 2400);
+  const dismissToast = useCallback(() => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setToast(null);
+  }, []);
+
+  const showToast = useCallback((msg: string, tone: ToastTone = "default") => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    setToast({ message: msg, tone });
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
+      setToast(null);
+    }, tone === "error" ? 5000 : 2400);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
   }, []);
 
   const loadOverview = useCallback(async () => {
@@ -458,6 +479,7 @@ export const App: React.FC = () => {
         defaultSpecId={createState.specId}
         specs={tree?.specs || []}
         onClose={() => setCreateState((s) => ({ ...s, open: false }))}
+        onToast={showToast}
         onCreated={(newPath, isFolder) => {
           showToast("생성했습니다");
           refreshAll();
@@ -493,7 +515,6 @@ export const App: React.FC = () => {
                 ? `하위 문서 ${deleteTarget.docCount}개도 함께 삭제되며, 삭제 전 내용은 Git 이력에 남습니다.`
                 : "삭제 전 내용은 Git 이력에 남습니다."}
             </p>
-            {deleteError && <p className="text-xs text-red-600 dark:text-red-400">{deleteError}</p>}
             <div className="flex justify-end gap-2 pt-1">
               <button
                 ref={deleteCancelRef}
@@ -510,7 +531,6 @@ export const App: React.FC = () => {
                 onClick={async () => {
                   const target = deleteTarget;
                   setDeleteBusy(true);
-                  setDeleteError("");
                   try {
                     const op = target.kind === "folder" ? "folder-delete" : "doc-delete";
                     await apiPost(op, { path: target.path });
@@ -525,7 +545,7 @@ export const App: React.FC = () => {
                     refreshAll();
                     showToast(target.kind === "folder" ? "폴더를 삭제했습니다" : "문서를 삭제했습니다");
                   } catch (err) {
-                    setDeleteError(err instanceof Error ? err.message : "삭제에 실패했습니다");
+                    showToast(err instanceof Error ? err.message : "삭제에 실패했습니다", "error");
                   } finally {
                     setDeleteBusy(false);
                   }
@@ -540,8 +560,27 @@ export const App: React.FC = () => {
       )}
 
       {toast && (
-        <div className="fixed bottom-4 right-4 z-50 px-3.5 py-2 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-xs font-medium shadow-lg">
-          {toast}
+        <div
+          role={toast.tone === "error" ? "alert" : "status"}
+          aria-live={toast.tone === "error" ? "assertive" : "polite"}
+          className={`fixed bottom-4 right-4 z-[60] max-w-[calc(100vw-2rem)] sm:max-w-md px-3.5 py-2.5 rounded-lg text-xs font-medium shadow-lg flex items-start gap-2 whitespace-pre-wrap ${
+            toast.tone === "error"
+              ? "bg-red-50 dark:bg-red-950/95 border border-red-200 dark:border-red-900 text-[var(--danger)]"
+              : "bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900"
+          }`}
+        >
+          {toast.tone === "error" && <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />}
+          <span className="min-w-0 break-words">{toast.message}</span>
+          {toast.tone === "error" && (
+            <button
+              type="button"
+              onClick={dismissToast}
+              aria-label="알림 닫기"
+              className="shrink-0 p-0.5 -mr-1 rounded hover:bg-red-100 dark:hover:bg-red-900/60"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
       )}
     </div>

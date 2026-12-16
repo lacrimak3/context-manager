@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { marked } from "marked";
 import {
-  AlertTriangle,
   Archive,
   Check,
   CheckCircle2,
@@ -15,7 +14,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { apiGet, apiPost, ApiError } from "../api";
-import type { CommitEntry, DocDetail } from "../types";
+import type { CommitEntry, DocDetail, ToastTone } from "../types";
 import { TaskStatusIcon } from "./Sidebar";
 import { docHref, isPlainLeftClick, spaClick } from "../nav";
 import { useMermaid } from "../mermaid";
@@ -26,7 +25,7 @@ interface DocViewProps {
   onRefreshTree: () => void;
   onDeleted: () => void;
   onOpenCreate: (kind: "doc" | "spec" | "task", opts?: { specId?: string }) => void;
-  onToast: (msg: string) => void;
+  onToast: (msg: string, tone?: ToastTone) => void;
 }
 
 type DocTab = "read" | "edit" | "history";
@@ -104,7 +103,7 @@ export const DocView: React.FC<DocViewProps> = ({
 }) => {
   const [doc, setDoc] = useState<DocDetail | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  const [loadError, setLoadError] = useState("");
   const [tab, setTab] = useState<DocTab>("read");
   const [draft, setDraft] = useState("");
   const [verifyOnSave, setVerifyOnSave] = useState(true);
@@ -121,13 +120,13 @@ export const DocView: React.FC<DocViewProps> = ({
 
   const loadDoc = async () => {
     setLoading(true);
-    setError("");
+    setLoadError("");
     try {
       const data = await apiGet<DocDetail>("doc", { path });
       setDoc(data);
       setDraft(data.source || "");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "문서를 불러올 수 없습니다");
+      setLoadError(err instanceof Error ? err.message : "문서를 불러올 수 없습니다");
       setDoc(null);
     } finally {
       setLoading(false);
@@ -183,7 +182,6 @@ export const DocView: React.FC<DocViewProps> = ({
   const handleSave = async () => {
     if (!doc || saving) return;
     setSaving(true);
-    setError("");
     try {
       await apiPost("doc-save", {
         path: doc.path,
@@ -197,7 +195,7 @@ export const DocView: React.FC<DocViewProps> = ({
       onRefreshTree();
       setTab("read");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "저장에 실패했습니다");
+      onToast(err instanceof Error ? err.message : "저장에 실패했습니다", "error");
     } finally {
       setSaving(false);
     }
@@ -262,7 +260,6 @@ export const DocView: React.FC<DocViewProps> = ({
 
   const handleStatusChange = async (nextStatus: string) => {
     if (!doc) return;
-    setError("");
     try {
       if (doc.layer === "specs") {
         await apiPost("spec-status", { path: doc.path, status: nextStatus });
@@ -280,7 +277,7 @@ export const DocView: React.FC<DocViewProps> = ({
       await loadDoc();
       onRefreshTree();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "상태 변경에 실패했습니다");
+      onToast(err instanceof Error ? err.message : "상태 변경에 실패했습니다", "error");
     }
   };
 
@@ -302,7 +299,7 @@ export const DocView: React.FC<DocViewProps> = ({
           onRefreshTree();
         } catch (err) {
           box.checked = !box.checked;
-          setError(err instanceof Error ? err.message : "체크 변경에 실패했습니다");
+          onToast(err instanceof Error ? err.message : "체크 변경에 실패했습니다", "error");
         }
       }
       return;
@@ -333,13 +330,12 @@ export const DocView: React.FC<DocViewProps> = ({
       await loadDoc();
       onRefreshTree();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "확인 표시에 실패했습니다");
+      onToast(err instanceof Error ? err.message : "확인 표시에 실패했습니다", "error");
     }
   };
 
   const handleDoneOrReopen = async () => {
     if (!doc) return;
-    setError("");
     try {
       if (doc.layer === "specs") {
         if (doc.status === "done") {
@@ -362,9 +358,9 @@ export const DocView: React.FC<DocViewProps> = ({
       onRefreshTree();
     } catch (err) {
       if (err instanceof ApiError && err.items && err.items.length > 0) {
-        setError(err.message);
+        onToast(err.message, "error");
       } else {
-        setError(err instanceof Error ? err.message : "상태 변경에 실패했습니다");
+        onToast(err instanceof Error ? err.message : "상태 변경에 실패했습니다", "error");
       }
     }
   };
@@ -395,7 +391,7 @@ export const DocView: React.FC<DocViewProps> = ({
       await loadDoc();
       onRefreshTree();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "처리에 실패했습니다");
+      onToast(err instanceof Error ? err.message : "처리에 실패했습니다", "error");
     }
   };
 
@@ -409,7 +405,7 @@ export const DocView: React.FC<DocViewProps> = ({
       onRefreshTree();
       onDeleted();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "삭제에 실패했습니다");
+      onToast(err instanceof Error ? err.message : "삭제에 실패했습니다", "error");
     }
   };
 
@@ -421,7 +417,7 @@ export const DocView: React.FC<DocViewProps> = ({
       await loadDoc();
       onRefreshTree();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "되돌리기에 실패했습니다");
+      onToast(err instanceof Error ? err.message : "되돌리기에 실패했습니다", "error");
     }
   };
 
@@ -429,7 +425,7 @@ export const DocView: React.FC<DocViewProps> = ({
     return <div className="p-8 text-sm text-[var(--tertiary)]">불러오는 중</div>;
   }
   if (!doc) {
-    return <div className="p-8 max-w-2xl mx-auto text-sm text-[var(--danger)]">{error || "문서 없음"}</div>;
+    return <div className="p-8 max-w-2xl mx-auto text-sm text-[var(--danger)]">{loadError || "문서 없음"}</div>;
   }
 
   const canVerify = (doc.layer === "knowledge" || doc.layer === "specs") && doc.trust !== "human-reviewed";
@@ -573,15 +569,6 @@ export const DocView: React.FC<DocViewProps> = ({
           </div>
         </div>
       </div>
-
-      {error && (
-        <div className="max-w-3xl mx-auto w-full px-6 pt-3">
-          <div className="rounded-lg bg-red-50 dark:bg-red-950/30 px-3.5 py-2.5 text-xs text-[var(--danger)] flex items-start gap-2 whitespace-pre-wrap">
-            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>{error}</span>
-          </div>
-        </div>
-      )}
 
       {tab === "read" && (
         <div className="flex-1 overflow-y-auto thin-scroll">

@@ -10,7 +10,7 @@ import {
   RotateCcw,
 } from "lucide-react";
 import { apiGet, apiPost } from "../api";
-import type { AttentionData, HelpData, OverviewSpace, SkillBrowseData } from "../types";
+import type { AttentionData, HelpData, OverviewSpace, SkillBrowseData, ToastTone } from "../types";
 import { docHref, skillHref, spaceHref, spaClick } from "../nav";
 import { useMermaid } from "../mermaid";
 
@@ -82,7 +82,7 @@ export const OverviewView: React.FC<{
 export const AttentionView: React.FC<{
   onSelectDoc: (path: string) => void;
   onRefresh: () => void;
-  onToast: (msg: string) => void;
+  onToast: (msg: string, tone?: ToastTone) => void;
 }> = ({ onSelectDoc, onRefresh, onToast }) => {
   const [data, setData] = useState<AttentionData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -264,53 +264,49 @@ export const SkillsView: React.FC<{
   browsePath: string;
   filePath: string;
   onNavigate: (skillPath: string, filePath?: string) => void;
-  onToast: (msg: string) => void;
+  onToast: (msg: string, tone?: ToastTone) => void;
 }> = ({ activeSpace, browsePath, filePath, onNavigate, onToast }) => {
   const [data, setData] = useState<SkillBrowseData | null>(null);
   const [fileView, setFileView] = useState<{ path: string; name: string; html?: string; content: string } | null>(null);
   const [addUrl, setAddUrl] = useState("");
   const [showAdd, setShowAdd] = useState(false);
-  const [error, setError] = useState("");
   const skillProseRef = useRef<HTMLDivElement>(null);
 
   const load = async (p: string) => {
-    setError("");
     try {
       const res = await apiGet<SkillBrowseData>("skill-browse", { path: p });
       setData(res);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "스킬을 불러올 수 없습니다");
+      onToast(err instanceof Error ? err.message : "스킬을 불러올 수 없습니다", "error");
     }
   };
 
   useEffect(() => {
     let cancelled = false;
     if (filePath) {
-      setError("");
       apiGet<{ path: string; name: string; html?: string; content: string }>("skill-file", { path: filePath })
         .then((res) => {
           if (!cancelled) setFileView(res);
         })
         .catch((err) => {
-          if (!cancelled) setError(err instanceof Error ? err.message : "파일을 열 수 없습니다");
+          if (!cancelled) onToast(err instanceof Error ? err.message : "파일을 열 수 없습니다", "error");
         });
       return () => {
         cancelled = true;
       };
     }
     setFileView(null);
-    setError("");
     apiGet<SkillBrowseData>("skill-browse", { path: browsePath })
       .then((res) => {
         if (!cancelled) setData(res);
       })
       .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : "스킬을 불러올 수 없습니다");
+        if (!cancelled) onToast(err instanceof Error ? err.message : "스킬을 불러올 수 없습니다", "error");
       });
     return () => {
       cancelled = true;
     };
-  }, [browsePath, filePath]);
+  }, [browsePath, filePath, onToast]);
 
   useMermaid(skillProseRef, [fileView?.html, filePath]);
 
@@ -320,7 +316,7 @@ export const SkillsView: React.FC<{
       onToast(on ? "스킬을 켰습니다" : "스킬을 껐습니다");
       await load(browsePath);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "변경에 실패했습니다");
+      onToast(err instanceof Error ? err.message : "변경에 실패했습니다", "error");
     }
   };
 
@@ -334,7 +330,7 @@ export const SkillsView: React.FC<{
       onToast("스킬 묶음을 받았습니다");
       await load(browsePath);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "스킬 추가 실패");
+      onToast(err instanceof Error ? err.message : "스킬 추가 실패", "error");
     }
   };
 
@@ -386,8 +382,6 @@ export const SkillsView: React.FC<{
           </button>
         </form>
       )}
-
-      {error && <div className="mb-4 p-3 rounded-lg bg-red-50 dark:bg-red-950/30 text-xs text-[var(--danger)]">{error}</div>}
 
       {filePath && fileView ? (
         <div className="pt-4 border-t border-[var(--border)]">

@@ -241,3 +241,5 @@ export interface HelpData {
   spec_guide: string;
   task_guide: string;
 }
+
+export type ToastTone = "default" | "error";

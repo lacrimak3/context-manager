@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { FileText, Folder, Search, X } from "lucide-react";
 import { apiGet, apiPost } from "../api";
-import type { OverviewSpace, SearchHit, SearchResponse, SpecGroup } from "../types";
+import type { OverviewSpace, SearchHit, SearchResponse, SpecGroup, ToastTone } from "../types";
 import { docHref, spaceHref, spaClick } from "../nav";
 
 export const CommandPalette: React.FC<{
@@ -201,14 +201,14 @@ export const CreateModal: React.FC<{
   defaultSpecId?: string;
   specs: SpecGroup[];
   onClose: () => void;
+  onToast: (msg: string, tone?: ToastTone) => void;
   onCreated: (path: string, isFolder?: boolean) => void;
-}> = ({ open, space, kind, defaultFolder, defaultSpecId, specs, onClose, onCreated }) => {
+}> = ({ open, space, kind, defaultFolder, defaultSpecId, specs, onClose, onToast, onCreated }) => {
   const [title, setTitle] = useState("");
   const [relPath, setRelPath] = useState("");
   const [specId, setSpecId] = useState("");
   const [body, setBody] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState("");
 
   useEffect(() => {
     if (!open) return;
@@ -216,7 +216,6 @@ export const CreateModal: React.FC<{
     setRelPath(defaultFolder ? defaultFolder.replace(/\/+$/, "") + "/" : "");
     setSpecId(defaultSpecId || (specs[0]?.spec.id ?? ""));
     setBody("");
-    setError("");
   }, [open, kind, defaultFolder, defaultSpecId]);
 
   if (!open) return null;
@@ -226,7 +225,6 @@ export const CreateModal: React.FC<{
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitting(true);
-    setError("");
     try {
       if (kind === "folder") {
         const res = await apiPost<{ path: string }>("folder-create", {
@@ -249,7 +247,7 @@ export const CreateModal: React.FC<{
       onCreated(res.path, false);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "생성에 실패했습니다");
+      onToast(err instanceof Error ? err.message : "생성에 실패했습니다", "error");
     } finally {
       setSubmitting(false);
     }
@@ -268,8 +266,6 @@ export const CreateModal: React.FC<{
             <X className="w-4 h-4" />
           </button>
         </div>
-
-        {error && <div className="p-2.5 rounded-lg bg-red-50 dark:bg-red-950/30 text-xs text-red-600">{error}</div>}
 
         <div className="space-y-3 text-xs">
           {kind === "folder" ? (
