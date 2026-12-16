@@ -1,5 +1,6 @@
 import type React from "react";
 import { appPath } from "./base";
+import type { DocTab } from "./types";
 
 export function inferSpaceFromPath(docPath: string): string | null {
   const parts = docPath.split("/");
@@ -9,11 +10,12 @@ export function inferSpaceFromPath(docPath: string): string | null {
   return null;
 }
 
-export function docHref(docPath: string, fallbackSpace?: string): string {
+export function docHref(docPath: string, fallbackSpace?: string, tab?: DocTab): string {
   const ws = inferSpaceFromPath(docPath) ?? fallbackSpace ?? "";
   const p = new URLSearchParams();
   if (ws) p.set("ws", ws);
   p.set("doc", docPath);
+  if (tab && tab !== "read") p.set("tab", tab);
   return appPath("?" + p.toString());
 }
 

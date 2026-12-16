@@ -148,6 +148,14 @@ func (h Home) headCommit() (string, error) {
 	return strings.TrimSpace(out), nil
 }
 
+func (h Home) Revision() string {
+	rev, err := h.headCommit()
+	if err != nil {
+		return ""
+	}
+	return rev
+}
+
 func (h Home) fileAt(rev, rel string) (string, bool, error) {
 	rev = strings.TrimSpace(rev)
 	if rev == "" || strings.HasPrefix(rev, "-") || strings.ContainsAny(rev, " \t\r\n:") {

@@ -243,3 +243,4 @@ export interface HelpData {
 }
 
 export type ToastTone = "default" | "error";
+export type DocTab = "read" | "edit" | "history";

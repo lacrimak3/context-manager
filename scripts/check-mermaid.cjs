@@ -160,7 +160,7 @@ async function run() {
     assert.equal(await page.locator(".ctm-prose .mermaid-diagram.mermaid-error").count(), 1);
     assert.equal(await page.locator("body > [id^='dctm-mermaid-']").count(), 0);
 
-    await page.getByRole("button", { name: "편집", exact: true }).click();
+    await page.getByRole("link", { name: "편집", exact: true }).click();
     await page.getByRole("button", { name: "분할 미리보기", exact: true }).click();
     await page.locator(".ctm-prose .mermaid-diagram svg").first().waitFor({ timeout: 15000 });
     await page.locator(".ctm-prose .mermaid-diagram.mermaid-error").waitFor({ timeout: 15000 });
@@ -179,7 +179,7 @@ async function run() {
     );
     await fits("mermaid edit split preview");
 
-    await page.getByRole("button", { name: "보기", exact: true }).click();
+    await page.getByRole("link", { name: "보기", exact: true }).click();
     await page.locator(".ctm-prose .mermaid-diagram svg").first().waitFor({ timeout: 15000 });
 
     await page.goto(base + "/?view=skills");

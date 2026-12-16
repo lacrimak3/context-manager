@@ -7,7 +7,7 @@ import { CommandPalette, CreateModal } from "./components/Modals";
 import { AttentionView, HelpView, OverviewView, SkillsView } from "./components/OtherViews";
 import { Sidebar, type NavView } from "./components/Sidebar";
 import { SpecsBoardView } from "./components/SpecsBoardView";
-import type { OverviewData, ThemeChoice, ToastTone, TreeNode, WorkspaceTree } from "./types";
+import type { DocTab, OverviewData, ThemeChoice, ToastTone, TreeNode, WorkspaceTree } from "./types";
 
 function applyTheme(choice: ThemeChoice) {
   try {
@@ -51,6 +51,7 @@ interface RouteState {
   view: NavView;
   ws: string;
   doc: string;
+  docTab: DocTab;
   skillPath: string;
   skillFile: string;
 }
@@ -60,18 +61,20 @@ function readUrlState(): RouteState {
   const viewParam = p.get("view") || "";
   const doc = p.get("doc") || (viewParam === "skills" ? "" : p.get("path") || "");
   const ws = p.get("ws") || p.get("id") || (doc ? inferSpaceFromPath(doc) || "" : "");
+  const rawTab = p.get("tab") || "";
+  const docTab: DocTab = rawTab === "edit" || rawTab === "history" ? rawTab : "read";
   if (viewParam === "skills") {
     const rawSkill = p.get("skill") || p.get("path") || "";
     const skillPath = rawSkill === "skills" ? "" : rawSkill;
     const skillFile = p.get("file") || "";
-    return { view: "skills", ws, doc: "", skillPath, skillFile };
+    return { view: "skills", ws, doc: "", docTab: "read", skillPath, skillFile };
   }
-  if (doc) return { view: "doc", ws, doc, skillPath: "", skillFile: "" };
+  if (doc) return { view: "doc", ws, doc, docTab, skillPath: "", skillFile: "" };
   if (viewParam === "specs" || viewParam === "attention" || viewParam === "help" || viewParam === "overview") {
-    return { view: viewParam, ws, doc: "", skillPath: "", skillFile: "" };
+    return { view: viewParam, ws, doc: "", docTab: "read", skillPath: "", skillFile: "" };
   }
-  if (ws) return { view: "doc", ws, doc: "", skillPath: "", skillFile: "" };
-  return { view: "overview", ws: "", doc: "", skillPath: "", skillFile: "" };
+  if (ws) return { view: "doc", ws, doc: "", docTab: "read", skillPath: "", skillFile: "" };
+  return { view: "overview", ws: "", doc: "", docTab: "read", skillPath: "", skillFile: "" };
 }
 
 function buildUrl(state: RouteState): string {
@@ -81,6 +84,9 @@ function buildUrl(state: RouteState): string {
   if (state.ws) url.searchParams.set("ws", state.ws);
   if (state.view === "doc" && state.doc) {
     url.searchParams.set("doc", state.doc);
+    if (state.docTab && state.docTab !== "read") {
+      url.searchParams.set("tab", state.docTab);
+    }
   } else if (state.view === "skills") {
     url.searchParams.set("view", "skills");
     if (state.skillPath && state.skillPath !== "skills") {
@@ -134,6 +140,8 @@ export const App: React.FC = () => {
   } | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const deleteCancelRef = useRef<HTMLButtonElement>(null);
+  const [revTick, setRevTick] = useState(0);
+  const lastRevRef = useRef("");
 
   useEffect(() => {
     try {
@@ -245,9 +253,9 @@ export const App: React.FC = () => {
     if (route.view === "doc" && !route.doc && route.ws && tree && tree.id === route.ws) {
       const first = pickDefaultDoc(tree.knowledge);
       if (first) {
-        navigate({ view: "doc", ws: route.ws, doc: first, skillPath: "", skillFile: "" }, true);
+        navigate({ view: "doc", ws: route.ws, doc: first, docTab: "read", skillPath: "", skillFile: "" }, true);
       } else if (route.ws !== "shared" && tree.specs.length > 0) {
-        navigate({ view: "specs", ws: route.ws, doc: "", skillPath: "", skillFile: "" }, true);
+        navigate({ view: "specs", ws: route.ws, doc: "", docTab: "read", skillPath: "", skillFile: "" }, true);
       }
     }
   }, [route, tree, navigate]);
@@ -297,27 +305,27 @@ export const App: React.FC = () => {
   }, []);
 
   const handleSelectSpace = (space: string) => {
-    navigate({ view: "doc", ws: space, doc: "", skillPath: "", skillFile: "" });
+    navigate({ view: "doc", ws: space, doc: "", docTab: "read", skillPath: "", skillFile: "" });
   };
 
   const handleSelectDoc = (path: string) => {
     const inferred = inferSpaceFromPath(path);
-    navigate({ view: "doc", ws: inferred ?? route.ws, doc: path, skillPath: "", skillFile: "" });
+    navigate({ view: "doc", ws: inferred ?? route.ws, doc: path, docTab: "read", skillPath: "", skillFile: "" });
   };
 
   const handleSelectView = (view: NavView) => {
     if (view === "overview") {
-      navigate({ view: "overview", ws: "", doc: "", skillPath: "", skillFile: "" });
+      navigate({ view: "overview", ws: "", doc: "", docTab: "read", skillPath: "", skillFile: "" });
     } else if (view === "specs") {
-      navigate({ view: "specs", ws: route.ws, doc: "", skillPath: "", skillFile: "" });
+      navigate({ view: "specs", ws: route.ws, doc: "", docTab: "read", skillPath: "", skillFile: "" });
     } else {
-      navigate({ view, ws: route.ws, doc: "", skillPath: "", skillFile: "" });
+      navigate({ view, ws: route.ws, doc: "", docTab: "read", skillPath: "", skillFile: "" });
     }
   };
 
   const handleNavigateSkill = useCallback((skillPath: string, skillFile = "") => {
     const cleanPath = skillPath === "skills" ? "" : skillPath;
-    navigate({ view: "skills", ws: route.ws, doc: "", skillPath: cleanPath, skillFile });
+    navigate({ view: "skills", ws: route.ws, doc: "", docTab: "read", skillPath: cleanPath, skillFile });
   }, [navigate, route.ws]);
 
   const handleCycleTheme = () => {
@@ -331,6 +339,32 @@ export const App: React.FC = () => {
     void loadOverview();
     if (route.ws) void loadTree(route.ws);
   }, [loadOverview, loadTree, route.ws]);
+
+  const refreshAllRef = useRef(refreshAll);
+  refreshAllRef.current = refreshAll;
+
+  useEffect(() => {
+    if (typeof EventSource === "undefined") return;
+    const es = new EventSource(appPath("api/events"));
+    const onRevision = (e: MessageEvent) => {
+      const rev = typeof e.data === "string" ? e.data.trim() : "";
+      if (!rev) return;
+      if (!lastRevRef.current) {
+        lastRevRef.current = rev;
+        return;
+      }
+      if (rev !== lastRevRef.current) {
+        lastRevRef.current = rev;
+        refreshAllRef.current();
+        setRevTick((n) => n + 1);
+      }
+    };
+    es.addEventListener("revision", onRevision as EventListener);
+    return () => {
+      es.removeEventListener("revision", onRevision as EventListener);
+      es.close();
+    };
+  }, []);
 
   const sidebarProps = {
     spaces: overview.spaces,
@@ -422,10 +456,13 @@ export const App: React.FC = () => {
           {route.view === "doc" && route.doc ? (
             <DocView
               path={route.doc}
+              tab={route.docTab}
+              refreshTick={revTick}
+              onSelectTab={(nextTab) => navigate({ ...route, docTab: nextTab })}
               onSelectDoc={handleSelectDoc}
               onRefreshTree={refreshAll}
               onDeleted={() => {
-                navigate({ view: route.ws ? "doc" : "overview", ws: route.ws, doc: "", skillPath: "", skillFile: "" }, true);
+                navigate({ view: route.ws ? "doc" : "overview", ws: route.ws, doc: "", docTab: "read", skillPath: "", skillFile: "" }, true);
               }}
               onOpenCreate={(kind, opts) => setCreateState({ open: true, kind, specId: opts?.specId })}
               onToast={showToast}
@@ -437,12 +474,13 @@ export const App: React.FC = () => {
               onOpenCreate={(kind, opts) => setCreateState({ open: true, kind, specId: opts?.specId })}
             />
           ) : route.view === "attention" ? (
-            <AttentionView onSelectDoc={handleSelectDoc} onRefresh={refreshAll} onToast={showToast} />
+            <AttentionView refreshTick={revTick} onSelectDoc={handleSelectDoc} onRefresh={refreshAll} onToast={showToast} />
           ) : route.view === "skills" ? (
             <SkillsView
               activeSpace={route.ws}
               browsePath={route.skillPath}
               filePath={route.skillFile}
+              refreshTick={revTick}
               onNavigate={handleNavigateSkill}
               onToast={showToast}
             />
@@ -540,7 +578,7 @@ export const App: React.FC = () => {
                       (route.doc === target.path ||
                         (target.kind === "folder" && route.doc.startsWith(target.path + "/")))
                     ) {
-                      navigate({ view: route.ws ? "doc" : "overview", ws: route.ws, doc: "", skillPath: "", skillFile: "" }, true);
+                      navigate({ view: route.ws ? "doc" : "overview", ws: route.ws, doc: "", docTab: "read", skillPath: "", skillFile: "" }, true);
                     }
                     refreshAll();
                     showToast(target.kind === "folder" ? "폴더를 삭제했습니다" : "문서를 삭제했습니다");

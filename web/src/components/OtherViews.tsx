@@ -80,28 +80,29 @@ export const OverviewView: React.FC<{
 };
 
 export const AttentionView: React.FC<{
+  refreshTick: number;
   onSelectDoc: (path: string) => void;
   onRefresh: () => void;
   onToast: (msg: string, tone?: ToastTone) => void;
-}> = ({ onSelectDoc, onRefresh, onToast }) => {
+}> = ({ refreshTick, onSelectDoc, onRefresh, onToast }) => {
   const [data, setData] = useState<AttentionData | null>(null);
   const [loading, setLoading] = useState(true);
   const [selectedCommit, setSelectedCommit] = useState<string>("");
   const [commitDiff, setCommitDiff] = useState<string>("");
 
-  const load = async () => {
-    setLoading(true);
+  const load = async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const res = await apiGet<AttentionData>("attention");
       setData(res);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
   useEffect(() => {
-    void load();
-  }, []);
+    void load(refreshTick > 0);
+  }, [refreshTick]);
 
   const verifyOne = async (path: string) => {
     await apiPost("doc-verify", { path, by: "human" });
@@ -263,9 +264,10 @@ export const SkillsView: React.FC<{
   activeSpace: string;
   browsePath: string;
   filePath: string;
+  refreshTick: number;
   onNavigate: (skillPath: string, filePath?: string) => void;
   onToast: (msg: string, tone?: ToastTone) => void;
-}> = ({ activeSpace, browsePath, filePath, onNavigate, onToast }) => {
+}> = ({ activeSpace, browsePath, filePath, refreshTick, onNavigate, onToast }) => {
   const [data, setData] = useState<SkillBrowseData | null>(null);
   const [fileView, setFileView] = useState<{ path: string; name: string; html?: string; content: string } | null>(null);
   const [addUrl, setAddUrl] = useState("");
@@ -306,7 +308,7 @@ export const SkillsView: React.FC<{
     return () => {
       cancelled = true;
     };
-  }, [browsePath, filePath, onToast]);
+  }, [browsePath, filePath, refreshTick, onToast]);
 
   useMermaid(skillProseRef, [fileView?.html, filePath]);
 

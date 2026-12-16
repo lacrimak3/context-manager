@@ -1,6 +1,8 @@
 package web
 
 import (
+	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -10,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"ctm/internal/core"
 )
@@ -598,4 +601,60 @@ func TestWebBasePath(t *testing.T) {
 	rec = httptest.NewRecorder()
 	subHandler.ServeHTTP(rec, req)
 	equal(t, rec.Code, 200)
+}
+
+func TestWebEventsSSE(t *testing.T) {
+	h := testHome(t)
+	srv := httptest.NewServer(&Web{Home: h})
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/events", nil)
+	check(t, err)
+	res, err := srv.Client().Do(req)
+	check(t, err)
+	defer res.Body.Close()
+	equal(t, res.StatusCode, 200)
+	if !strings.HasPrefix(res.Header.Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("unexpected content-type: %s", res.Header.Get("Content-Type"))
+	}
+
+	revs := make(chan string, 4)
+	go func() {
+		scanner := bufio.NewScanner(res.Body)
+		for scanner.Scan() {
+			line := scanner.Text()
+			if data, ok := strings.CutPrefix(line, "data: "); ok {
+				revs <- data
+			}
+		}
+	}()
+
+	var first string
+	select {
+	case first = <-revs:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for initial revision")
+	}
+	if first == "" {
+		t.Fatal("expected non-empty initial revision")
+	}
+
+	postReq, err := http.NewRequest(http.MethodPost, srv.URL+"/api/doc-create", strings.NewReader(`{"space":"demo","kind":"doc","title":"SSE 테스트","body":"초기 본문","by":"human"}`))
+	check(t, err)
+	postReq.Header.Set("X-CTM", "1")
+	postRes, err := srv.Client().Do(postReq)
+	check(t, err)
+	postRes.Body.Close()
+	equal(t, postRes.StatusCode, 200)
+
+	select {
+	case next := <-revs:
+		if next == "" || next == first {
+			t.Fatalf("expected updated revision different from %q, got %q", first, next)
+		}
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for updated revision event")
+	}
 }

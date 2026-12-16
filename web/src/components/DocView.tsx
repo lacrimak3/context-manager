@@ -14,21 +14,22 @@ import {
   Trash2,
 } from "lucide-react";
 import { apiGet, apiPost, ApiError } from "../api";
-import type { CommitEntry, DocDetail, ToastTone } from "../types";
+import type { CommitEntry, DocDetail, DocTab, ToastTone } from "../types";
 import { TaskStatusIcon } from "./Sidebar";
 import { docHref, isPlainLeftClick, spaClick } from "../nav";
 import { useMermaid } from "../mermaid";
 
 interface DocViewProps {
   path: string;
+  tab: DocTab;
+  refreshTick: number;
+  onSelectTab: (tab: DocTab) => void;
   onSelectDoc: (path: string) => void;
   onRefreshTree: () => void;
   onDeleted: () => void;
   onOpenCreate: (kind: "doc" | "spec" | "task", opts?: { specId?: string }) => void;
   onToast: (msg: string, tone?: ToastTone) => void;
 }
-
-type DocTab = "read" | "edit" | "history";
 
 function resolveRelativeLink(currentPath: string, href: string): string | null {
   if (!href || href.startsWith("#") || /^[a-z]+:/i.test(href)) return null;
@@ -95,6 +96,9 @@ function formatMetaValue(val: unknown): string {
 
 export const DocView: React.FC<DocViewProps> = ({
   path,
+  tab,
+  refreshTick,
+  onSelectTab,
   onSelectDoc,
   onRefreshTree,
   onDeleted,
@@ -104,7 +108,6 @@ export const DocView: React.FC<DocViewProps> = ({
   const [doc, setDoc] = useState<DocDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
-  const [tab, setTab] = useState<DocTab>("read");
   const [draft, setDraft] = useState("");
   const [verifyOnSave, setVerifyOnSave] = useState(true);
   const [splitPreview, setSplitPreview] = useState(false);
@@ -118,24 +121,28 @@ export const DocView: React.FC<DocViewProps> = ({
   const [loadingHistory, setLoadingHistory] = useState(false);
   const proseRef = useRef<HTMLDivElement>(null);
   const previewRef = useRef<HTMLDivElement>(null);
+  const isDirtyRef = useRef(false);
 
-  const loadDoc = async () => {
-    setLoading(true);
-    setLoadError("");
+  const loadDoc = async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+      setLoadError("");
+    }
     try {
       const data = await apiGet<DocDetail>("doc", { path });
       setDoc(data);
       setDraft(data.source || "");
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : "문서를 불러올 수 없습니다");
-      setDoc(null);
+      if (!silent) {
+        setLoadError(err instanceof Error ? err.message : "문서를 불러올 수 없습니다");
+        setDoc(null);
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
   useEffect(() => {
-    setTab("read");
     setMenuOpen(false);
     setHistoryEntries([]);
     setSelectedCommit("");
@@ -145,17 +152,22 @@ export const DocView: React.FC<DocViewProps> = ({
   }, [path]);
 
   useEffect(() => {
+    if (refreshTick === 0) return;
+    if (isDirtyRef.current) return;
+    void loadDoc(true);
+  }, [refreshTick]);
+
+  useEffect(() => {
     if (tab !== "history" || !doc) return;
     let cancelled = false;
-    setLoadingHistory(true);
+    if (historyEntries.length === 0) setLoadingHistory(true);
     apiGet<{ entries: CommitEntry[] }>("doc-history", { path: doc.path })
       .then((res) => {
         if (cancelled) return;
         const list = res.entries || [];
         setHistoryEntries(list);
-        setCompareTarget("__current__");
         if (list.length > 0) {
-          setSelectedCommit(list[0].id);
+          setSelectedCommit((cur) => (cur && list.some((e) => e.id === cur) ? cur : list[0].id));
         }
       })
       .catch(() => {})
@@ -165,7 +177,7 @@ export const DocView: React.FC<DocViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [tab, doc?.path]);
+  }, [tab, doc?.path, refreshTick]);
 
   useEffect(() => {
     if (tab !== "history" || !doc || !selectedCommit) return;
@@ -204,7 +216,7 @@ export const DocView: React.FC<DocViewProps> = ({
       onToast("저장했습니다");
       await loadDoc();
       onRefreshTree();
-      setTab("read");
+      onSelectTab("read");
     } catch (err) {
       onToast(err instanceof Error ? err.message : "저장에 실패했습니다", "error");
     } finally {
@@ -441,8 +453,10 @@ export const DocView: React.FC<DocViewProps> = ({
 
   const canVerify = (doc.layer === "knowledge" || doc.layer === "specs") && doc.trust !== "human-reviewed";
   const canEdit = doc.path !== "knowledge/index.md" && !doc.path.endsWith("/index.md") && doc.path !== "knowledge/log.md";
+  const activeTab: DocTab = tab === "edit" && !canEdit ? "read" : tab;
   const isSpecOrTask = doc.layer === "specs" || doc.layer === "tasks";
   const isDirty = draft !== (doc.source || "");
+  isDirtyRef.current = isDirty;
   const isKnowledge = doc.layer === "knowledge";
   const isCanonicalSpec = doc.layer === "specs" && !!doc.spec;
   const isTask = doc.layer === "tasks";
@@ -481,41 +495,41 @@ export const DocView: React.FC<DocViewProps> = ({
 
           <div className="flex items-center gap-1.5">
             <div className="inline-flex items-center p-0.5 rounded-lg bg-zinc-100 dark:bg-zinc-900 mr-1">
-              <button
-                type="button"
-                onClick={() => setTab("read")}
+              <a
+                href={docHref(doc.path, undefined, "read")}
+                onClick={spaClick(() => onSelectTab("read"))}
                 className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
-                  tab === "read"
+                  activeTab === "read"
                     ? "bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-2xs"
                     : "text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200"
                 }`}
               >
                 보기
-              </button>
+              </a>
               {canEdit && (
-                <button
-                  type="button"
-                  onClick={() => setTab("edit")}
+                <a
+                  href={docHref(doc.path, undefined, "edit")}
+                  onClick={spaClick(() => onSelectTab("edit"))}
                   className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
-                    tab === "edit"
+                    activeTab === "edit"
                       ? "bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-2xs"
                       : "text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200"
                   }`}
                 >
                   편집
-                </button>
+                </a>
               )}
-              <button
-                type="button"
-                onClick={() => setTab("history")}
+              <a
+                href={docHref(doc.path, undefined, "history")}
+                onClick={spaClick(() => onSelectTab("history"))}
                 className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
-                  tab === "history"
+                  activeTab === "history"
                     ? "bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-2xs"
                     : "text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200"
                 }`}
               >
                 이력
-              </button>
+              </a>
             </div>
 
             {canVerify && (
@@ -581,7 +595,7 @@ export const DocView: React.FC<DocViewProps> = ({
         </div>
       </div>
 
-      {tab === "read" && (
+      {activeTab === "read" && (
         <div className="flex-1 overflow-y-auto thin-scroll">
           <div className="max-w-3xl mx-auto px-6 py-6">
             <div className="mb-4 pb-3 border-b border-[var(--border)] flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
@@ -791,7 +805,7 @@ export const DocView: React.FC<DocViewProps> = ({
         </div>
       )}
 
-      {tab === "edit" && (
+      {activeTab === "edit" && (
         <div className="flex-1 flex flex-col min-h-0">
           <div className="flex flex-wrap items-center justify-between gap-2 px-6 py-2 border-b border-[var(--border)] bg-[var(--surface-soft)] text-xs">
             <div className="flex items-center gap-3">
@@ -848,7 +862,7 @@ export const DocView: React.FC<DocViewProps> = ({
         </div>
       )}
 
-      {tab === "history" && (
+      {activeTab === "history" && (
         <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[240px_1fr]">
           <div className="border-r border-[var(--border)] overflow-y-auto thin-scroll divide-y divide-[var(--border)]">
             {loadingHistory ? (

@@ -48,10 +48,14 @@ type Web struct {
 	Help     []HelpPage
 	BasePath string
 
-	initOnce  sync.Once
-	base      string
-	baseErr   error
-	indexHTML []byte
+	initOnce     sync.Once
+	base         string
+	baseErr      error
+	indexHTML    []byte
+	eventsMu     sync.Mutex
+	eventSubs    map[chan string]struct{}
+	eventWatcher bool
+	eventLastRev string
 }
 
 type object = map[string]any
@@ -162,6 +166,10 @@ func (web *Web) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusNotFound, object{"error": "대상 없음"})
 		return
 	}
+	if operation == "events" && r.Method == http.MethodGet {
+		web.serveEvents(w, r)
+		return
+	}
 	var body []byte
 	if r.Method == http.MethodPost {
 		if r.Header.Get("X-CTM") != "1" {
@@ -213,6 +221,120 @@ func (web *Web) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reply(w, http.StatusOK, value)
+	if r.Method == http.MethodPost {
+		web.notifyRevision()
+	}
+}
+
+func (web *Web) broadcastRevisionLocked(rev string) {
+	for ch := range web.eventSubs {
+		select {
+		case ch <- rev:
+		default:
+			select {
+			case <-ch:
+			default:
+			}
+			select {
+			case ch <- rev:
+			default:
+			}
+		}
+	}
+}
+
+func (web *Web) notifyRevision() {
+	rev := web.Home.Revision()
+	if rev == "" {
+		return
+	}
+	web.eventsMu.Lock()
+	changed := rev != web.eventLastRev
+	web.eventLastRev = rev
+	if changed {
+		web.broadcastRevisionLocked(rev)
+	}
+	web.eventsMu.Unlock()
+}
+
+func (web *Web) ensureEventWatcherLocked() {
+	if web.eventWatcher {
+		return
+	}
+	web.eventWatcher = true
+	go func() {
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for range ticker.C {
+			web.eventsMu.Lock()
+			active := len(web.eventSubs) > 0
+			if !active {
+				web.eventWatcher = false
+				web.eventsMu.Unlock()
+				return
+			}
+			web.eventsMu.Unlock()
+			web.notifyRevision()
+		}
+	}()
+}
+
+func (web *Web) serveEvents(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		reply(w, http.StatusInternalServerError, object{"error": "스트림을 지원하지 않습니다"})
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+
+	rev := web.Home.Revision()
+	ch := make(chan string, 1)
+	web.eventsMu.Lock()
+	if web.eventSubs == nil {
+		web.eventSubs = make(map[chan string]struct{})
+	}
+	web.eventSubs[ch] = struct{}{}
+	if rev != "" {
+		web.eventLastRev = rev
+	}
+	web.ensureEventWatcherLocked()
+	web.eventsMu.Unlock()
+	defer func() {
+		web.eventsMu.Lock()
+		delete(web.eventSubs, ch)
+		web.eventsMu.Unlock()
+	}()
+
+	writeEvent := func(value string) bool {
+		if _, err := io.WriteString(w, "event: revision\ndata: "+value+"\n\n"); err != nil {
+			return false
+		}
+		flusher.Flush()
+		return true
+	}
+	if !writeEvent(rev) {
+		return
+	}
+	ping := time.NewTicker(25 * time.Second)
+	defer ping.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case nextRev := <-ch:
+			if !writeEvent(nextRev) {
+				return
+			}
+		case <-ping.C:
+			if _, err := io.WriteString(w, ": ping\n\n"); err != nil {
+				return
+			}
+			flusher.Flush()
+		}
+	}
 }
 
 func (web *Web) api(method, operation string, get func(string) string, body []byte) (any, error) {
