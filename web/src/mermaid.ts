@@ -1,7 +1,13 @@
 import { useEffect, type RefObject } from "react";
 
 interface MermaidAPI {
-  initialize(config: { startOnLoad: boolean; securityLevel: string; theme: string }): void;
+  initialize(config: {
+    startOnLoad: boolean;
+    securityLevel: string;
+    theme: string;
+    fontFamily?: string;
+    themeVariables?: { fontFamily?: string };
+  }): void;
   render(id: string, text: string): Promise<{ svg: string }>;
 }
 
@@ -89,6 +95,12 @@ export async function renderMermaidBlocks(
     return;
   }
   if (isCancelled?.() || !root.isConnected) return;
+  if (document.fonts?.ready) {
+    try {
+      await document.fonts.ready;
+    } catch {}
+  }
+  if (isCancelled?.() || !root.isConnected) return;
 
   for (const target of targets) {
     if (isCancelled?.() || !target.isConnected) continue;
@@ -98,7 +110,14 @@ export async function renderMermaidBlocks(
     try {
       const result = await enqueueMermaid(async () => {
         if (mermaidThemeApplied !== activeTheme) {
-          mermaid.initialize({ startOnLoad: false, securityLevel: "strict", theme: activeTheme });
+          const fontFamily = getComputedStyle(document.body).fontFamily;
+          mermaid.initialize({
+            startOnLoad: false,
+            securityLevel: "strict",
+            theme: activeTheme,
+            fontFamily,
+            themeVariables: { fontFamily },
+          });
           mermaidThemeApplied = activeTheme;
         }
         return mermaid.render(id, source);

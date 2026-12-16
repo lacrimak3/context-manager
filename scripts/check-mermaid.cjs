@@ -38,7 +38,8 @@ function seed() {
     [
       "```mermaid",
       "graph TD",
-      "  Start[시작] --> End[완료]",
+      "  Start[시작] --> Long[\"아주 긴 한글 라벨이 네모 박스 안에 들어가도 위아래나 좌우가 잘리지 않고 정상적으로 표시되어야 합니다\"]",
+      "  Long --> End[완료]",
       "```",
       "",
       "```mermaid",
@@ -112,6 +113,27 @@ async function run() {
 
     await page.goto(base + "/?ws=demo&doc=knowledge/workspaces/demo/mermaid-doc.md");
     await page.locator(".ctm-prose .mermaid-diagram svg").first().waitFor({ timeout: 20000 });
+    const clippedLabels = await page.evaluate(() => {
+      const issues = [];
+      const fos = document.querySelectorAll(".ctm-prose .mermaid-diagram svg foreignObject");
+      for (const fo of fos) {
+        const inner = fo.firstElementChild;
+        if (!inner) continue;
+        const foRect = fo.getBoundingClientRect();
+        if (foRect.width === 0 && foRect.height === 0) continue;
+        if (inner.scrollHeight > foRect.height + 2 || inner.scrollWidth > foRect.width + 2) {
+          issues.push({
+            text: (inner.textContent || "").trim(),
+            scrollW: inner.scrollWidth,
+            rectW: foRect.width,
+            scrollH: inner.scrollHeight,
+            rectH: foRect.height,
+          });
+        }
+      }
+      return issues;
+    });
+    assert.deepEqual(clippedLabels, []);
     await page.locator(".ctm-prose .mermaid-diagram.mermaid-error").waitFor({ timeout: 20000 });
     const errCode = await page.locator(".ctm-prose .mermaid-diagram.mermaid-error code").innerText();
     assert.match(errCode, /Broken -->/);

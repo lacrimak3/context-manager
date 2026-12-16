@@ -179,6 +179,25 @@
   max-width: none;
   height: auto;
   margin: 0 auto;
+  font-size: 16px;
+  line-height: 1.5;
+  word-break: normal;
+}
+.ctm-prose .mermaid-diagram svg p {
+  margin: 0;
+}
+.ctm-prose .mermaid-diagram svg ul,
+.ctm-prose .mermaid-diagram svg ol {
+  margin: 0;
+  padding-left: 1.25em;
+}
+.ctm-prose .mermaid-diagram svg li {
+  margin: 0;
+}
+.ctm-prose .mermaid-diagram svg code {
+  padding: 0;
+  background: transparent;
+  font-size: inherit;
 }
 .ctm-prose .mermaid-diagram.mermaid-error {
   padding: 0.75rem 1rem;
