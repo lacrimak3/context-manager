@@ -142,19 +142,7 @@ func stringsNode(items []string) *yaml.Node {
 func appendVerified(source, by string, at time.Time, staleAfter string) (string, error) {
 	return updateFrontmatter(source, func(mapping *yaml.Node) error {
 		entry := actorTimeNode(ActorTime{By: by, At: at.UTC().Format(time.RFC3339)})
-		existing := findMappingNode(mapping, "verified")
-		var seq *yaml.Node
-		switch {
-		case existing != nil && existing.Kind == yaml.SequenceNode:
-			seq = existing
-		case existing != nil && existing.Kind == yaml.MappingNode:
-			seq = &yaml.Node{Kind: yaml.SequenceNode, Content: []*yaml.Node{existing}}
-		case existing != nil && existing.Kind == yaml.ScalarNode && strings.TrimSpace(existing.Value) != "":
-			seq = &yaml.Node{Kind: yaml.SequenceNode, Content: []*yaml.Node{actorTimeNode(ActorTime{By: "process:legacy", At: strings.TrimSpace(existing.Value)})}}
-		default:
-			seq = &yaml.Node{Kind: yaml.SequenceNode}
-		}
-		seq.Content = append(seq.Content, entry)
+		seq := &yaml.Node{Kind: yaml.SequenceNode, Content: []*yaml.Node{entry}}
 		setMappingNode(mapping, "verified", seq)
 		if staleAfter != "" {
 			setMappingNode(mapping, "stale_after", stringNode(staleAfter))

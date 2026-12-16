@@ -295,6 +295,13 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 		}
 		return object{"entries": entries}, nil
 	case operation == "doc-diff" && !post:
+		if fromID, toID := get("from"), get("to"); fromID != "" && toID != "" {
+			fromEntry, toEntry, diff, err := h.DocRangeDiff(get("path"), fromID, toID)
+			if err != nil {
+				return nil, err
+			}
+			return object{"from": fromEntry, "to": toEntry, "diff": diff}, nil
+		}
 		entry, diff, err := h.DocCommitDiff(get("path"), get("id"))
 		if err != nil {
 			return nil, err

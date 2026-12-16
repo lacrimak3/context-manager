@@ -100,6 +100,45 @@ func (h Home) DocCommitDiff(rel, id string) (*CommitEntry, string, error) {
 	return nil, "", errf("%w: 이력 %s", ErrNotFound, id)
 }
 
+func (h Home) DocRangeDiff(rel, fromID, toID string) (*CommitEntry, *CommitEntry, string, error) {
+	if !commitIDPattern.MatchString(fromID) {
+		return nil, nil, "", errf("이력 ID를 확인하세요: %s", fromID)
+	}
+	if !commitIDPattern.MatchString(toID) {
+		return nil, nil, "", errf("이력 ID를 확인하세요: %s", toID)
+	}
+	resolved, err := h.resolvePath(rel, "")
+	if err != nil {
+		return nil, nil, "", err
+	}
+	entries, err := h.History("", resolved, 200)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	var fromEntry, toEntry *CommitEntry
+	for i := range entries {
+		if fromEntry == nil && strings.HasPrefix(entries[i].ID, fromID) {
+			e := entries[i]
+			fromEntry = &e
+		}
+		if toEntry == nil && strings.HasPrefix(entries[i].ID, toID) {
+			e := entries[i]
+			toEntry = &e
+		}
+	}
+	if fromEntry == nil {
+		return nil, nil, "", errf("%w: 이력 %s", ErrNotFound, fromID)
+	}
+	if toEntry == nil {
+		return nil, nil, "", errf("%w: 이력 %s", ErrNotFound, toID)
+	}
+	if fromEntry.ID == toEntry.ID {
+		return fromEntry, toEntry, "", nil
+	}
+	diff, err := h.git(nil, "diff", "--no-color", "--no-ext-diff", "--no-renames", fromEntry.ID, toEntry.ID, "--", resolved)
+	return fromEntry, toEntry, diff, err
+}
+
 func (h Home) RevertCommit(id string) (*CommitEntry, error) {
 	if !commitIDPattern.MatchString(id) {
 		return nil, errf("이력 ID를 확인하세요: %s", id)

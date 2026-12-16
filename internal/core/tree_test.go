@@ -65,6 +65,16 @@ func TestWorkspaceTreeSpecTasksAndRawSave(t *testing.T) {
 	if !strings.Contains(diff, "+수정된 본문") {
 		t.Fatalf("expected diff to contain updated line, got:\n%s", diff)
 	}
+	fromEntry, toEntry, rangeDiff, err := h.DocRangeDiff(doc.Path, entries[len(entries)-1].ID, entries[0].ID)
+	check(t, err)
+	equal(t, fromEntry.ID, entries[len(entries)-1].ID)
+	equal(t, toEntry.ID, entries[0].ID)
+	if !strings.Contains(rangeDiff, "-초안 본문") || !strings.Contains(rangeDiff, "+수정된 본문") {
+		t.Fatalf("expected range diff to show old -> new, got:\n%s", rangeDiff)
+	}
+	_, _, sameDiff, err := h.DocRangeDiff(doc.Path, entries[0].ID, entries[0].ID)
+	check(t, err)
+	equal(t, sameDiff, "")
 
 	folderPath, err := h.CreateFolder("demo", "notes/sub")
 	check(t, err)

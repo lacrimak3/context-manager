@@ -226,8 +226,8 @@ func TestBaseMergeConcept(t *testing.T) {
 	check(t, err)
 	equal(t, verifiedAfterOnlyVerify.Title, "확인 기록 외 변경 없음")
 	equal(t, verifiedAfterOnlyVerify.Trust, TrustHumanReviewed)
-	if len(verifiedAfterOnlyVerify.Verified) < 2 {
-		t.Fatalf("expected prior verified entry preserved, got %+v", verifiedAfterOnlyVerify.Verified)
+	if len(verifiedAfterOnlyVerify.Verified) != 1 || verifiedAfterOnlyVerify.Verified[0].By != "human" {
+		t.Fatalf("expected latest single verified entry, got %+v", verifiedAfterOnlyVerify.Verified)
 	}
 
 	_, err = h.UpdateConcept(doc.Path, ConceptInput{Title: Some("없는 커밋"), Base: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"})

@@ -148,6 +148,8 @@ func TestOKFLifecycleTrustDemotionAndLinks(t *testing.T) {
 	check(t, err)
 	equal(t, humanVerified.Trust, TrustHumanReviewed)
 	equal(t, humanVerified.Demoted, false)
+	equal(t, len(humanVerified.Verified), 1)
+	equal(t, humanVerified.Verified[0].By, "human:reviewer")
 
 	write(t, h, doc.Path, strings.Replace(humanVerified.Source, "type: runbook", "type: runbook\nx-custom: keep-me", 1))
 	time.Sleep(1100 * time.Millisecond)

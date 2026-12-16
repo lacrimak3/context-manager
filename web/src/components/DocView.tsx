@@ -113,6 +113,7 @@ export const DocView: React.FC<DocViewProps> = ({
   const [menuOpen, setMenuOpen] = useState(false);
   const [historyEntries, setHistoryEntries] = useState<CommitEntry[]>([]);
   const [selectedCommit, setSelectedCommit] = useState<string>("");
+  const [compareTarget, setCompareTarget] = useState<string>("__current__");
   const [diffText, setDiffText] = useState("");
   const [loadingHistory, setLoadingHistory] = useState(false);
   const proseRef = useRef<HTMLDivElement>(null);
@@ -138,6 +139,7 @@ export const DocView: React.FC<DocViewProps> = ({
     setMenuOpen(false);
     setHistoryEntries([]);
     setSelectedCommit("");
+    setCompareTarget("__current__");
     setDiffText("");
     void loadDoc();
   }, [path]);
@@ -151,6 +153,7 @@ export const DocView: React.FC<DocViewProps> = ({
         if (cancelled) return;
         const list = res.entries || [];
         setHistoryEntries(list);
+        setCompareTarget("__current__");
         if (list.length > 0) {
           setSelectedCommit(list[0].id);
         }
@@ -167,7 +170,15 @@ export const DocView: React.FC<DocViewProps> = ({
   useEffect(() => {
     if (tab !== "history" || !doc || !selectedCommit) return;
     let cancelled = false;
-    apiGet<{ diff: string }>("doc-diff", { path: doc.path, id: selectedCommit })
+    const latestId = historyEntries[0]?.id || "";
+    const useParent =
+      compareTarget === "__parent__" ||
+      (compareTarget === "__current__" && (!latestId || selectedCommit === latestId));
+    const targetId = compareTarget === "__current__" ? latestId : compareTarget;
+    const params: Record<string, string> = useParent
+      ? { path: doc.path, id: selectedCommit }
+      : { path: doc.path, from: selectedCommit, to: targetId };
+    apiGet<{ diff: string }>("doc-diff", params)
       .then((res) => {
         if (!cancelled) setDiffText(res.diff || "");
       })
@@ -177,7 +188,7 @@ export const DocView: React.FC<DocViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [tab, doc?.path, selectedCommit]);
+  }, [tab, doc?.path, selectedCommit, compareTarget, historyEntries]);
 
   const handleSave = async () => {
     if (!doc || saving) return;
@@ -845,28 +856,78 @@ export const DocView: React.FC<DocViewProps> = ({
             ) : historyEntries.length === 0 ? (
               <div className="p-4 text-xs text-[var(--tertiary)]">이력 없음</div>
             ) : (
-              historyEntries.map((entry) => (
-                <button
-                  key={entry.id}
-                  type="button"
-                  onClick={() => setSelectedCommit(entry.id)}
-                  className={`w-full text-left px-4 py-2.5 transition-colors ${
-                    selectedCommit === entry.id ? "bg-[var(--selected)]" : "hover:bg-[var(--hover)]"
-                  }`}
-                >
-                  <div className="text-xs font-medium truncate">{entry.subject}</div>
-                  <div className="text-[11px] text-[var(--tertiary)] mt-0.5 flex items-center justify-between">
-                    <span>{formatTime(entry.at)}</span>
-                    <span className="font-mono">{entry.id.slice(0, 7)}</span>
-                  </div>
-                </button>
-              ))
+              historyEntries.map((entry, idx) => {
+                const isLatest = idx === 0;
+                const isCompareTarget = compareTarget === entry.id;
+                return (
+                  <button
+                    key={entry.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedCommit(entry.id);
+                      if (compareTarget === entry.id) {
+                        setCompareTarget("__current__");
+                      }
+                    }}
+                    className={`w-full text-left px-4 py-2.5 transition-colors ${
+                      selectedCommit === entry.id ? "bg-[var(--selected)]" : "hover:bg-[var(--hover)]"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="text-xs font-medium truncate">{entry.subject}</span>
+                      {isLatest && (
+                        <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-zinc-200/70 dark:bg-zinc-700/70 text-[var(--secondary)]">
+                          현재
+                        </span>
+                      )}
+                      {!isLatest && isCompareTarget && (
+                        <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/15 text-[var(--blue)]">
+                          비교
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-[var(--tertiary)] mt-0.5 flex items-center justify-between">
+                      <span>{formatTime(entry.at)}</span>
+                      <span className="font-mono">{entry.id.slice(0, 7)}</span>
+                    </div>
+                  </button>
+                );
+              })
             )}
           </div>
           <div className="overflow-y-auto thin-scroll p-5">
             {selectedCommit && (
-              <div className="flex items-center justify-between mb-3">
-                <span className="text-xs font-mono text-[var(--tertiary)]">{selectedCommit.slice(0, 10)}</span>
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="font-mono text-[var(--secondary)]">{selectedCommit.slice(0, 7)}</span>
+                  <span className="text-[var(--tertiary)]">→</span>
+                  <select
+                    aria-label="비교 대상"
+                    value={
+                      compareTarget === "__current__" && selectedCommit === (historyEntries[0]?.id || "")
+                        ? "__parent__"
+                        : compareTarget
+                    }
+                    onChange={(e) => setCompareTarget(e.target.value)}
+                    className="text-xs bg-zinc-100 dark:bg-zinc-800 rounded-md px-2 py-1 text-[var(--text)] focus:outline-none max-w-[260px]"
+                  >
+                    {historyEntries[0] && selectedCommit !== historyEntries[0].id && (
+                      <option value="__current__">현재 버전 ({historyEntries[0].id.slice(0, 7)})</option>
+                    )}
+                    <option value="__parent__">직전 대비 (이 커밋)</option>
+                    {historyEntries
+                      .filter(
+                        (e, idx) =>
+                          e.id !== selectedCommit &&
+                          !(idx === 0 && selectedCommit !== e.id)
+                      )
+                      .map((e) => (
+                        <option key={e.id} value={e.id}>
+                          {e.id.slice(0, 7)} · {formatTime(e.at)} · {e.subject.slice(0, 22)}
+                        </option>
+                      ))}
+                  </select>
+                </div>
                 <button
                   type="button"
                   onClick={() => handleRevert(selectedCommit)}
