@@ -845,7 +845,7 @@ func (h Home) ReadDetail(target, space string) (*DocDetail, error) {
 func docEditability(detail *DocDetail) (bool, string) {
 	doc := detail.Doc
 	if doc.Layer == "okf" {
-		return false, "목차와 변경 로그는 자동으로 관리되므로 직접 편집할 수 없습니다"
+		return false, "목차는 자동으로 관리되므로 직접 편집할 수 없습니다"
 	}
 	if doc.MetaErr != "" {
 		return false, "문서 속성이 손상되어 편집할 수 없습니다: " + doc.MetaErr
@@ -888,7 +888,7 @@ type Resource struct {
 
 func (h Home) Resources() ([]Resource, error) {
 	resources := []Resource{}
-	for _, reserved := range []string{knowledgeRoot + "/index.md", knowledgeRoot + "/log.md"} {
+	for _, reserved := range []string{knowledgeRoot + "/index.md"} {
 		if _, err := os.Stat(h.path(reserved)); err == nil {
 			resources = append(resources, Resource{
 				Path: reserved,

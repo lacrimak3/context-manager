@@ -8,7 +8,7 @@ OKF(Open Knowledge Format) v0.3 지식 번들, 스펙, 작업, 스킬을 한 홈
 OKF 지식 번들(`knowledge/`), 스펙(`specs/`), 작업(`tasks/`), 스킬(`skills/`)이 들어 있는 Git 저장소다.
 
 **Knowledge bundle / 지식 번들**:
-`<홈>/knowledge/` 아래에 모인 표준 OKF v0.3 디렉터리 트리다. `index.md`, `log.md`, 공용 지식, 워크스페이스별 지식을 포함한다.
+`<홈>/knowledge/` 아래에 모인 표준 OKF v0.3 디렉터리 트리다. `index.md`, 공용 지식, 워크스페이스별 지식을 포함한다.
 
 **Workspace / 워크스페이스**:
 에이전트가 하나의 작업 맥락으로 다루는 단위다. 여러 에이전트가 같은 워크스페이스를 함께 쓸 수 있다.

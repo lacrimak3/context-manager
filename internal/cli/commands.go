@@ -24,7 +24,7 @@ func (a *app) specCommand() *cobra.Command {
 		RunE: func(*cobra.Command, []string) error {
 			return fmt.Errorf("spec add, update, resolve, list, show, done, rm, guide 중 하나를 지정하세요")
 		}}
-	const scopeUsage = "워크스페이스 이름 (기본: CTM_SCOPE)"
+	const scopeUsage = "워크스페이스 이름 (기본: CTM_SCOPE 또는 현재 폴더 바인딩)"
 	specFields := func(cmd *cobra.Command, update bool) func() (core.SpecInput, error) {
 		flags := cmd.Flags()
 		flags.String("description", "", "한 줄 요약")
@@ -359,7 +359,7 @@ func (a *app) taskCommand() *cobra.Command {
 		RunE: func(*cobra.Command, []string) error {
 			return fmt.Errorf("task add, update, check, uncheck, list, show, next, done, guide 중 하나를 지정하세요")
 		}}
-	const scopeUsage = "워크스페이스 이름 (기본: CTM_SCOPE)"
+	const scopeUsage = "워크스페이스 이름 (기본: CTM_SCOPE 또는 현재 폴더 바인딩)"
 	fields := func(cmd *cobra.Command, update bool) func() core.TaskInput {
 		flags := cmd.Flags()
 		flags.String("description", "", "한 줄 요약")

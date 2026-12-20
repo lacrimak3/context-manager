@@ -213,12 +213,6 @@ func (h Home) initOKFFiles() error {
 			return err
 		}
 	}
-	logPath := knowledgeRoot + "/log.md"
-	if _, err := os.Stat(h.path(logPath)); os.IsNotExist(err) {
-		if err := writeFile(h.path(logPath), "# Log\n"); err != nil {
-			return err
-		}
-	}
 	return nil
 }
 
@@ -396,7 +390,7 @@ func isReservedOKF(rel string) bool {
 		return false
 	}
 	base := path.Base(rel)
-	return base == "index.md" || base == "log.md"
+	return base == "index.md"
 }
 
 func locate(rel string) (space, layer, rest string, ok bool) {

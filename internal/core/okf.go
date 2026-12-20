@@ -329,46 +329,6 @@ func (h Home) SyncIndexes() ([]string, error) {
 	return touched, h.commit("목차 동기화", touched...)
 }
 
-func (h Home) appendLog(entry string) (string, error) {
-	logPath := knowledgeRoot + "/log.md"
-	dayHeading := "## " + time.Now().Format("2006-01-02")
-	bullet := "- " + strings.Join(strings.Fields(entry), " ")
-	raw, err := os.ReadFile(h.path(logPath))
-	if err != nil && !os.IsNotExist(err) {
-		return "", err
-	}
-	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
-	if strings.TrimSpace(text) == "" {
-		text = "# Log\n\n" + dayHeading + "\n" + bullet + "\n"
-		return logPath, writeFile(h.path(logPath), text)
-	}
-	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
-	out := make([]string, 0, len(lines)+3)
-	inserted := false
-	for _, line := range lines {
-		out = append(out, line)
-		if !inserted && strings.TrimSpace(line) == dayHeading {
-			out = append(out, bullet)
-			inserted = true
-		}
-	}
-	if !inserted {
-		out = make([]string, 0, len(lines)+4)
-		placed := false
-		for _, line := range lines {
-			if !placed && strings.HasPrefix(line, "## ") {
-				out = append(out, dayHeading, bullet, "")
-				placed = true
-			}
-			out = append(out, line)
-		}
-		if !placed {
-			out = append(out, "", dayHeading, bullet)
-		}
-	}
-	return logPath, writeFile(h.path(logPath), strings.Join(out, "\n")+"\n")
-}
-
 var conceptStatuses = []string{"active", "draft", "deprecated"}
 
 type ConceptInput struct {
@@ -545,15 +505,11 @@ func (h Home) writeConceptUnlocked(target, baseSource string, existed bool, in C
 	if err != nil {
 		return nil, err
 	}
-	action, verb := "Created", "지식 추가"
+	verb := "지식 추가"
 	if existed {
-		action, verb = "Updated", "지식 수정"
+		verb = "지식 수정"
 	}
-	logPath, err := h.appendLog(action + " `" + target + "` (" + by + ")")
-	if err != nil {
-		return nil, err
-	}
-	paths := append([]string{target, logPath}, synced...)
+	paths := append([]string{target}, synced...)
 	if err := h.commit(verb+": "+target, paths...); err != nil {
 		return nil, err
 	}
@@ -725,19 +681,11 @@ func (h Home) VerifyDoc(target, space, by, staleAfter, reason string) (*Doc, err
 		}
 		return h.parseDoc(rel, updated), nil
 	}
-	entry := "Verified `" + rel + "` (" + by + ")"
-	if reason != "" {
-		entry += ": " + reason
-	}
-	logPath, err := h.appendLog(entry)
-	if err != nil {
-		return nil, err
-	}
 	message := "지식 검증: " + rel
 	if reason != "" {
 		message += "\n\n" + reason
 	}
-	if err := h.commit(message, rel, logPath); err != nil {
+	if err := h.commit(message, rel); err != nil {
 		return nil, err
 	}
 	return h.parseDoc(rel, updated), nil
@@ -789,19 +737,11 @@ func (h Home) UnverifyDoc(target, space, reason string) (*Doc, error) {
 		}
 		return h.parseDoc(rel, updated), nil
 	}
-	entry := "Unverified `" + rel + "`"
-	if reason != "" {
-		entry += ": " + reason
-	}
-	logPath, err := h.appendLog(entry)
-	if err != nil {
-		return nil, err
-	}
 	message := "지식 확인 해제: " + rel
 	if reason != "" {
 		message += "\n\n" + reason
 	}
-	if err := h.commit(message, rel, logPath); err != nil {
+	if err := h.commit(message, rel); err != nil {
 		return nil, err
 	}
 	return h.parseDoc(rel, updated), nil
@@ -861,18 +801,8 @@ func (h Home) DeprecateDoc(target, space, supersededBy, reason string) (*Doc, er
 	if err != nil {
 		return nil, err
 	}
-	entry := "Deprecated `" + rel + "`"
-	if supRel != "" {
-		entry += " (superseded by `" + supRel + "`)"
-	}
-	if reason = strings.TrimSpace(reason); reason != "" {
-		entry += ": " + reason
-	}
-	logPath, err := h.appendLog(entry)
-	if err != nil {
-		return nil, err
-	}
-	paths := append([]string{rel, logPath}, synced...)
+	reason = strings.TrimSpace(reason)
+	paths := append([]string{rel}, synced...)
 	message := "지식 폐기: " + rel
 	if reason != "" {
 		message += "\n\n" + reason
@@ -923,15 +853,8 @@ func (h Home) RestoreDoc(target, space, reason string) (*Doc, error) {
 	if err != nil {
 		return nil, err
 	}
-	entry := "Restored `" + rel + "`"
-	if reason = strings.TrimSpace(reason); reason != "" {
-		entry += ": " + reason
-	}
-	logPath, err := h.appendLog(entry)
-	if err != nil {
-		return nil, err
-	}
-	paths := append([]string{rel, logPath}, synced...)
+	reason = strings.TrimSpace(reason)
+	paths := append([]string{rel}, synced...)
 	message := "지식 복구: " + rel
 	if reason != "" {
 		message += "\n\n" + reason
@@ -998,15 +921,6 @@ func (h Home) DeleteDoc(target, space, reason string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		entry := "Deleted `" + rel + "`"
-		if reason = strings.TrimSpace(reason); reason != "" {
-			entry += ": " + reason
-		}
-		logPath, err := h.appendLog(entry)
-		if err != nil {
-			return "", err
-		}
-		paths = append(paths, logPath)
 		paths = append(paths, synced...)
 	}
 	return rel, h.commit("문서 삭제: "+rel, paths...)

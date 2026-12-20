@@ -159,12 +159,10 @@ func (h Home) RevertCommit(id string) (*CommitEntry, error) {
 	if err != nil {
 		return nil, err
 	}
-	logPath, err := h.appendLog("Reverted `" + entry.ID[:10] + "` (" + entry.Subject + ")")
-	if err != nil {
-		return nil, err
-	}
-	if err := h.commit("목차 갱신", append(synced, logPath)...); err != nil {
-		return nil, err
+	if len(synced) > 0 {
+		if err := h.commit("목차 갱신", synced...); err != nil {
+			return nil, err
+		}
 	}
 	return entry, nil
 }

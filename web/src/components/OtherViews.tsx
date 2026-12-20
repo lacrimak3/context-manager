@@ -31,13 +31,6 @@ export const OverviewView: React.FC<{
           >
             목차
           </a>
-          <a
-            href={docHref("knowledge/log.md")}
-            onClick={spaClick(() => onSelectDoc("knowledge/log.md"))}
-            className="px-2.5 py-1.5 rounded-lg text-[13px] font-semibold text-[var(--secondary)] hover:bg-[var(--hover)] hover:text-[var(--text)]"
-          >
-            변경 로그
-          </a>
         </div>
       </div>
 

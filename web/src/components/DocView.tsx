@@ -452,7 +452,7 @@ export const DocView: React.FC<DocViewProps> = ({
   }
 
   const canVerify = (doc.layer === "knowledge" || doc.layer === "specs") && doc.trust !== "human-reviewed";
-  const canEdit = doc.path !== "knowledge/index.md" && !doc.path.endsWith("/index.md") && doc.path !== "knowledge/log.md";
+  const canEdit = doc.path !== "knowledge/index.md" && !doc.path.endsWith("/index.md");
   const activeTab: DocTab = tab === "edit" && !canEdit ? "read" : tab;
   const isSpecOrTask = doc.layer === "specs" || doc.layer === "tasks";
   const isDirty = draft !== (doc.source || "");

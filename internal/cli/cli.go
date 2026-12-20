@@ -49,11 +49,24 @@ func (a *app) print(structured bool, value any, text func()) error {
 
 func (a *app) line(format string, args ...any) { fmt.Fprintf(a.out, format+"\n", args...) }
 
-func scopeText(cmd *cobra.Command) string {
+func explicitScopeText(cmd *cobra.Command) string {
 	if value, _ := cmd.Flags().GetString("scope"); cmd.Flags().Changed("scope") {
 		return value
 	}
 	return os.Getenv("CTM_SCOPE")
+}
+
+func scopeText(cmd *cobra.Command) string {
+	if value, _ := cmd.Flags().GetString("scope"); cmd.Flags().Changed("scope") {
+		return value
+	}
+	if value := os.Getenv("CTM_SCOPE"); strings.TrimSpace(value) != "" {
+		return value
+	}
+	if binding, found, err := core.BindingLookup(""); err == nil && found && core.ValidateWorkspace(binding.Workspace) == nil {
+		return binding.Workspace
+	}
+	return ""
 }
 
 func space(cmd *cobra.Command) (string, error) { return core.ParseSpace(scopeText(cmd)) }
@@ -95,9 +108,10 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 	withJSON := func(cmd *cobra.Command) *bool {
 		return cmd.Flags().Bool("json", false, "JSON 결과 출력")
 	}
-	const oneOrShared = "워크스페이스 이름 또는 shared (기본: CTM_SCOPE)"
-	const queryUsage = "워크스페이스 이름(공용 포함), shared, all 또는 쉼표로 연결한 범위 (기본: CTM_SCOPE, 없으면 all)"
-	const listUsage = "워크스페이스 이름, shared, all 또는 쉼표로 연결한 범위 (기본: CTM_SCOPE, 없으면 all)"
+	const oneOrShared = "워크스페이스 이름 또는 shared (기본: CTM_SCOPE 또는 현재 폴더 바인딩)"
+	const queryUsage = "워크스페이스 이름(공용 포함), shared, all 또는 쉼표로 연결한 범위 (기본: CTM_SCOPE 또는 현재 폴더 바인딩, 없으면 all; 바인딩된 폴더에서 전체 검색은 --scope all)"
+	const listUsage = "워크스페이스 이름, shared, all 또는 쉼표로 연결한 범위 (기본: CTM_SCOPE 또는 현재 폴더 바인딩, 없으면 all; 바인딩된 폴더에서 전체 목록은 --scope all)"
+	const pathScopeUsage = "경로를 해석할 워크스페이스 (기본: CTM_SCOPE 또는 현재 폴더 바인딩)"
 
 	start := withScope(&cobra.Command{Use: "start", Short: "세션 시작 진입 문서와 필수 지침", Args: cobra.NoArgs,
 		Long: "워크스페이스 진입 문서(knowledge/workspaces/<워크스페이스>/start.md)와 필수 지침을 보여줍니다.\n" +
@@ -113,7 +127,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 			return fmt.Errorf("--scope와 --if-bound는 함께 지정할 수 없습니다")
 		}
 		var id string
-		if strings.TrimSpace(scopeText(cmd)) != "" {
+		if strings.TrimSpace(explicitScopeText(cmd)) != "" {
 			var err error
 			id, err = workspace(cmd)
 			if err != nil {
@@ -153,8 +167,8 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 	}
 
 	search := withScope(&cobra.Command{Use: "search [QUERY]", Short: "지식·스펙·작업 검색", Args: cobra.MaximumNArgs(1),
-		Long:    "지식 문서에서 낱말과 필터로 찾습니다. 인라인 문법(scope:, type:, trust:, status:, tag:/#tag, include:specs, include:tasks, include:deprecated, match:all)을 지원합니다.",
-		Example: "  ctm search --scope my-workspace \"staging 초기화\"\n  ctm search \"#ops type:runbook\"\n  ctm search --trust human-reviewed --type decision \"인증\""}, queryUsage)
+		Long:    "지식 문서에서 낱말과 필터로 찾습니다. 바인딩된 폴더에서는 연결된 워크스페이스와 공용을 기본 검색하며, 전체 워크스페이스를 찾으려면 --scope all을 지정합니다. 인라인 문법(scope:, type:, trust:, status:, tag:/#tag, include:specs, include:tasks, include:deprecated, match:all)을 지원합니다.",
+		Example: "  ctm search \"staging 초기화\"\n  ctm search --scope all \"staging 초기화\"\n  ctm search \"#ops type:runbook\"\n  ctm search --trust human-reviewed --type decision \"인증\""}, queryUsage)
 	searchJSON := withJSON(search)
 	searchTypes := search.Flags().StringSlice("type", nil, "문서 종류 필터 (예: concept, decision, runbook)")
 	searchTrust := search.Flags().String("trust", "", "확인 상태 필터: human-reviewed, machine-confirmed, unverified, verified, demoted, stale")
@@ -227,8 +241,8 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 		})
 	}
 
-	read := withScope(&cobra.Command{Use: "read PATH", Short: "문서·목차·변경 로그 읽기", Args: cobra.ExactArgs(1),
-		Long: "지정 경로의 문서를 읽습니다. 지식 문서는 종류와 확인 상태를 함께 보여줍니다."}, "경로를 해석할 워크스페이스 (기본: CTM_SCOPE)")
+	read := withScope(&cobra.Command{Use: "read PATH", Short: "문서·목차 읽기", Args: cobra.ExactArgs(1),
+		Long: "지정 경로의 문서를 읽습니다. 지식 문서는 종류와 확인 상태를 함께 보여줍니다."}, pathScopeUsage)
 	readJSON := withJSON(read)
 	read.RunE = func(cmd *cobra.Command, args []string) error {
 		id, _ := core.ParseSpace(scopeText(cmd))
@@ -286,8 +300,8 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 	}
 
 	ls := withScope(&cobra.Command{Use: "ls [DIR]", Short: "워크스페이스·폴더·문서 목록", Args: cobra.MaximumNArgs(1),
-		Long:    "지정 경로 직속의 하위 폴더와 문서를 보여줍니다. -R을 지정하면 하위 폴더의 매칭 문서를 평면 목록으로 보여줍니다.",
-		Example: "  ctm ls\n  ctm ls workspaces\n  ctm ls --scope my-workspace\n  ctm ls --scope my-workspace -R"}, listUsage)
+		Long:    "지정 경로 직속의 하위 폴더와 문서를 보여줍니다. 바인딩된 폴더에서는 연결된 워크스페이스가 기본 적용되며, 전체를 보려면 --scope all을 지정합니다. -R을 지정하면 하위 폴더의 매칭 문서를 평면 목록으로 보여줍니다.",
+		Example: "  ctm ls\n  ctm ls --scope all\n  ctm ls workspaces\n  ctm ls --scope my-workspace -R"}, listUsage)
 	lsJSON := withJSON(ls)
 	lsTypes := ls.Flags().StringSlice("type", nil, "문서 종류 필터")
 	lsTrust := ls.Flags().String("trust", "", "확인 상태 필터")
@@ -344,7 +358,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 	}
 
 	writeCmd := withScope(&cobra.Command{Use: "write PATH", Short: "지식 문서 작성 또는 수정", Args: cobra.ExactArgs(1),
-		Long:    "지식 문서를 만들거나 고칩니다. 확인된 문서를 수정하면 확인 상태가 풀립니다. 목차와 변경 로그도 함께 갱신됩니다.\n\n문서 간 링크는 `/`로 시작하는 절대 경로로 적습니다(예: `[제목](/workspaces/<ws>/doc.md)`, `[공용](/shared/rules.md)`, `[스펙](/specs/<ws>/<slug>/spec.md)` 또는 `search`/`read` 경로 앞에 `/`를 붙인 `/knowledge/...`). 코드 파일 경로는 마크다운 링크 대신 백틱이나 `--source`에 적습니다.",
+		Long:    "지식 문서를 만들거나 고칩니다. 확인된 문서를 수정하면 확인 상태가 풀립니다. 목차도 함께 갱신됩니다.\n\n문서 간 링크는 `/`로 시작하는 절대 경로로 적습니다(예: `[제목](/workspaces/<ws>/doc.md)`, `[공용](/shared/rules.md)`, `[스펙](/specs/<ws>/<slug>/spec.md)` 또는 `search`/`read` 경로 앞에 `/`를 붙인 `/knowledge/...`). 코드 파일 경로는 마크다운 링크 대신 백틱이나 `--source`에 적습니다.",
 		Example: `  ctm write --scope my-workspace staging.md --type runbook --title "Staging DB" --description "staging 초기화 시각" --source "docs/ops.md" --body "매일 03:00에 초기화된다."`}, oneOrShared)
 	wType := writeCmd.Flags().String("type", "", "문서 종류 (기본: concept)")
 	wTitle := writeCmd.Flags().String("title", "", "문서 제목")
@@ -434,7 +448,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 
 	verifyCmd := withScope(&cobra.Command{Use: "verify PATH...", Short: "지식·스펙 문서에 확인 기록 남기기", Args: cobra.MinimumNArgs(1),
 		Long:    "지식 또는 스펙 문서에 확인자와 시각을 기록합니다. --by는 필수이며 human, agent:<이름>, process:<이름> 형식으로 지정합니다.",
-		Example: `  ctm verify --scope my-workspace staging.md --by human --reason "실제 설정 파일 대조 완료"`}, "경로를 해석할 워크스페이스 (기본: CTM_SCOPE)")
+		Example: `  ctm verify --scope my-workspace staging.md --by human --reason "실제 설정 파일 대조 완료"`}, pathScopeUsage)
 	vBy := verifyCmd.Flags().String("by", "", "확인자 (필수: human, agent:<이름>, process:<이름>)")
 	vStale := verifyCmd.Flags().String("stale-after", "", "새 만료 일시 (ISO 8601)")
 	vReason := verifyCmd.Flags().String("reason", "", "확인 근거 또는 메모")
@@ -458,7 +472,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 	}
 
 	deprecateCmd := withScope(&cobra.Command{Use: "deprecate PATH", Short: "지식 문서 폐기 및 대체 문서 지정", Args: cobra.ExactArgs(1),
-		Example: `  ctm deprecate --scope my-workspace old.md --superseded-by new.md --reason "v2 아키텍처로 대체"`}, "경로를 해석할 워크스페이스 (기본: CTM_SCOPE)")
+		Example: `  ctm deprecate --scope my-workspace old.md --superseded-by new.md --reason "v2 아키텍처로 대체"`}, pathScopeUsage)
 	dSup := deprecateCmd.Flags().String("superseded-by", "", "대체 문서 경로")
 	dReason := deprecateCmd.Flags().String("reason", "", "폐기 이유")
 	deprecateCmd.RunE = func(cmd *cobra.Command, args []string) error {
@@ -475,7 +489,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 		return nil
 	}
 
-	rmCmd := withScope(&cobra.Command{Use: "rm PATH", Short: "지식 문서 또는 폴더 삭제", Args: cobra.ExactArgs(1)}, "경로를 해석할 워크스페이스 (기본: CTM_SCOPE)")
+	rmCmd := withScope(&cobra.Command{Use: "rm PATH", Short: "지식 문서 또는 폴더 삭제", Args: cobra.ExactArgs(1)}, pathScopeUsage)
 	rmReason := rmCmd.Flags().String("reason", "", "삭제 이유")
 	rmRecursive := rmCmd.Flags().BoolP("recursive", "r", false, "폴더와 하위 문서 함께 삭제")
 	rmCmd.RunE = func(cmd *cobra.Command, args []string) error {
@@ -497,7 +511,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 		return nil
 	}
 
-	neighborsCmd := withScope(&cobra.Command{Use: "neighbors PATH", Short: "연결된 문서와 역링크 보기", Args: cobra.ExactArgs(1)}, "경로를 해석할 워크스페이스 (기본: CTM_SCOPE)")
+	neighborsCmd := withScope(&cobra.Command{Use: "neighbors PATH", Short: "연결된 문서와 역링크 보기", Args: cobra.ExactArgs(1)}, pathScopeUsage)
 	neighborsJSON := withJSON(neighborsCmd)
 	neighborsCmd.RunE = func(cmd *cobra.Command, args []string) error {
 		id, _ := core.ParseSpace(scopeText(cmd))
@@ -590,21 +604,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 			return nil
 		}}
 
-	logCmd := &cobra.Command{Use: "log", Short: "변경 로그(log.md) 보기", Args: cobra.NoArgs,
-		RunE: func(*cobra.Command, []string) error {
-			h, err := a.open()
-			if err != nil {
-				return err
-			}
-			doc, err := h.Read("knowledge/log.md", "")
-			if err != nil {
-				return run(err)
-			}
-			fmt.Fprint(a.out, doc.Source)
-			return nil
-		}}
-
-	historyCmd := withScope(&cobra.Command{Use: "history [PATH]", Short: "변경 이력과 diff 보기", Args: cobra.MaximumNArgs(1)}, "경로를 해석할 워크스페이스 (기본: CTM_SCOPE)")
+	historyCmd := withScope(&cobra.Command{Use: "history [PATH]", Short: "변경 이력과 diff 보기", Args: cobra.MaximumNArgs(1)}, pathScopeUsage)
 	historyJSON := withJSON(historyCmd)
 	historyLimit := historyCmd.Flags().Int("limit", 20, "최대 결과 수")
 	historyShow := historyCmd.Flags().String("show", "", "특정 이력 ID의 diff 보기")
@@ -727,7 +727,7 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 	assign("explore", start, ls, search, read, neighborsCmd)
 	assign("knowledge", writeCmd, verifyCmd, deprecateCmd, rmCmd)
 	assign("work", a.specCommand(), a.taskCommand(), a.skillCommand())
-	assign("audit", validateCmd, syncCmd, logCmd, historyCmd, revertCmd)
+	assign("audit", validateCmd, syncCmd, historyCmd, revertCmd)
 	assign("system", webCmd, a.bindCommand(), setup, info)
 	root.SetHelpCommand(&cobra.Command{Hidden: true, GroupID: "system"})
 	return root

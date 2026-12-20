@@ -144,11 +144,10 @@ func TestListKnowledgeFoldersAndFilters(t *testing.T) {
 	equal(t, rootList.Folders[0].Docs, 1)
 	equal(t, rootList.Folders[1].Name, "workspaces")
 	equal(t, rootList.Folders[1].Docs, 5)
-	equal(t, len(rootList.Docs), 2)
+	equal(t, len(rootList.Docs), 1)
 	equal(t, rootList.Docs[0].Path, "knowledge/index.md")
 	equal(t, rootList.Docs[0].Layer, "okf")
 	equal(t, rootList.Docs[0].Trust, "")
-	equal(t, rootList.Docs[1].Path, "knowledge/log.md")
 
 	wsOpen, err := h.ListKnowledge(ListOptions{Scope: Scope{Spaces: []string{"demo"}}, Status: "open"})
 	check(t, err)

@@ -393,14 +393,6 @@ func (h Home) DeleteFolder(target, space, reason string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	entry := "Deleted folder `" + rel + "`"
-	if reason = strings.TrimSpace(reason); reason != "" {
-		entry += ": " + reason
-	}
-	logPath, err := h.appendLog(entry)
-	if err != nil {
-		return "", err
-	}
-	paths := append([]string{rel, logPath}, synced...)
+	paths := append([]string{rel}, synced...)
 	return rel, h.commit("폴더 삭제: "+rel, paths...)
 }

@@ -71,9 +71,6 @@ func TestOKFAgentFlow(t *testing.T) {
 	if out := ok(t, "validate", "--drift"); !strings.Contains(out, "문제 없음") {
 		t.Fatalf("validate:\n%s", out)
 	}
-	if out := ok(t, "log"); !strings.Contains(out, "Verified `knowledge/workspaces/demo/staging.md` (human:reviewer): 운영팀 확인") {
-		t.Fatalf("log:\n%s", out)
-	}
 	ok(t, "spec", "add", "sort-fix", "검색 정렬 개선", "--description", "동점 정렬 안정화", "--req", "동점 순서가 일정하다", "--decision", "경로 오름차순으로 동점 해소", "--question", "대소문자 구분 여부")
 	ok(t, "spec", "resolve", "sort-fix", "Q1", "대소문자 무시")
 	ok(t, "verify", "sort-fix", "--by", "human:reviewer")
@@ -324,7 +321,7 @@ func TestStartEntryAndLs(t *testing.T) {
 		t.Fatalf("ls demo -R:\n%s", lsRec)
 	}
 	lsRoot := ok(t, "ls", "--scope", "all")
-	if !strings.Contains(lsRoot, "knowledge/shared/") || !strings.Contains(lsRoot, "knowledge/workspaces/") || !strings.Contains(lsRoot, "knowledge/index.md") || !strings.Contains(lsRoot, "knowledge/log.md") {
+	if !strings.Contains(lsRoot, "knowledge/shared/") || !strings.Contains(lsRoot, "knowledge/workspaces/") || !strings.Contains(lsRoot, "knowledge/index.md") {
 		t.Fatalf("ls root:\n%s", lsRoot)
 	}
 	lsJSON := ok(t, "ls", "--scope", "demo", "--json")
@@ -500,8 +497,24 @@ func TestStartAutoBind(t *testing.T) {
 	if code, _, _ := ctmRun(t, "start", "--scope", "ws-flag", "--if-bound"); code != 2 {
 		t.Fatalf("start --scope --if-bound should exit 2, got %d", code)
 	}
-	if code, _, _ := ctmRun(t, "task", "list"); code != 2 {
-		t.Fatalf("task list must not auto-bind from bindings.json: got %d", code)
+	if out := ok(t, "task", "list"); !strings.Contains(out, "작업 없음") {
+		t.Fatalf("task list should auto-bind from bindings.json:\n%s", out)
+	}
+	if out := ok(t, "write", "web-note.md", "--title", "웹 메모", "--body", "바인딩 자동 스코프 테스트"); !strings.Contains(out, "knowledge/workspaces/ws-web/web-note.md") {
+		t.Fatalf("write should auto-bind to ws-web:\n%s", out)
+	}
+	ok(t, "write", "--scope", "ws-app", "app-note.md", "--title", "앱 메모", "--body", "바인딩 자동 스코프 테스트")
+	if out := ok(t, "search", "자동"); !strings.Contains(out, "ws-web/web-note.md") || strings.Contains(out, "ws-app/app-note.md") {
+		t.Fatalf("search inside bound folder should default to ws-web:\n%s", out)
+	}
+	if out := ok(t, "search", "--scope", "all", "자동"); !strings.Contains(out, "ws-web/web-note.md") || !strings.Contains(out, "ws-app/app-note.md") {
+		t.Fatalf("search --scope all should search all workspaces:\n%s", out)
+	}
+	if out := ok(t, "ls"); !strings.Contains(out, "ws-web/web-note.md") || strings.Contains(out, "knowledge/shared/") {
+		t.Fatalf("ls inside bound folder should default to ws-web:\n%s", out)
+	}
+	if out := ok(t, "ls", "--scope", "all"); !strings.Contains(out, "knowledge/shared/") || !strings.Contains(out, "knowledge/workspaces/") {
+		t.Fatalf("ls --scope all should list root:\n%s", out)
 	}
 
 	if err := os.WriteFile(bindingsFile, []byte("{corrupt"), 0644); err != nil {

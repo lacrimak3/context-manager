@@ -10,7 +10,6 @@ ctm은 코딩 에이전트(Claude Code, Codex, Cursor 등)를 위해 **OKF(Open 
 <홈>/
   knowledge/                 표준 OKF v0.3 지식 번들 (단일 통합 저장소)
     index.md                 번들 루트 목차 (okf_version: "0.3")
-    log.md                   최신순 변경·검증 이력 (ISO 8601)
     shared/                  공용 지식 (하위 index.md + 개념 문서 + 에셋)
     workspaces/<이름>/        워크스페이스별 지식 (하위 index.md + 개념 문서 + 에셋)
   specs/<이름>/<슬러그>/      진행 중인 변화의 스펙 (spec.md + 보조 문서)

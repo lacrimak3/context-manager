@@ -23,6 +23,7 @@ func seedContractHome(t *testing.T) core.Home {
 	homeDir := filepath.Join(root, "home")
 	t.Setenv("CTM_HOME", homeDir)
 	t.Setenv("CTM_SCOPE", "")
+	t.Setenv("CTM_BINDINGS", filepath.Join(root, "bindings.json"))
 	t.Setenv("CTM_SKILL_TARGETS", filepath.Join(root, "agents"))
 	h := core.Home{Dir: homeDir}
 	if err := h.Open(); err != nil {

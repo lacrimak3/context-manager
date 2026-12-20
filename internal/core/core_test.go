@@ -78,7 +78,6 @@ func TestScopesAndOKFPaths(t *testing.T) {
 		"specs/demo/raw-ingest/design.md":      true,
 		"tasks/demo/t1.md":                     true,
 		"knowledge/index.md":                   false,
-		"knowledge/log.md":                     false,
 		"knowledge/shared/index.md":            false,
 		"knowledge/workspaces/demo/index.md":   false,
 		"knowledge/workspaces/demo/a.txt":      false,
@@ -88,7 +87,6 @@ func TestScopesAndOKFPaths(t *testing.T) {
 		equal(t, documentPath(rel), want)
 	}
 	equal(t, readablePath("knowledge/index.md"), true)
-	equal(t, readablePath("knowledge/log.md"), true)
 }
 
 func TestOKFLifecycleTrustDemotionAndLinks(t *testing.T) {
@@ -175,12 +173,6 @@ func TestOKFLifecycleTrustDemotionAndLinks(t *testing.T) {
 	check(t, err)
 	equal(t, dep.Status, "deprecated")
 	equal(t, dep.SupersededBy, "deploy-v2.md")
-
-	logDoc, err := h.Read("knowledge/log.md", "")
-	check(t, err)
-	if !strings.Contains(logDoc.Source, "Verified `"+doc.Path+"` (human:reviewer)") || !strings.Contains(logDoc.Source, "Deprecated `"+doc.Path+"`") {
-		t.Fatalf("log.md:\n%s", logDoc.Source)
-	}
 }
 
 func TestBM25SearchAndFilters(t *testing.T) {
@@ -906,11 +898,6 @@ func TestStatusControlsAndAttention(t *testing.T) {
 	equal(t, unverified.Trust, TrustUnverified)
 	equal(t, unverified.Demoted, false)
 	equal(t, len(unverified.Verified), 0)
-	logDoc, err := h.Read("knowledge/log.md", "")
-	check(t, err)
-	if !strings.Contains(logDoc.Source, "Unverified `"+doc.Path+"`: 재검토 필요") {
-		t.Fatalf("expected unverify entry in log.md:\n%s", logDoc.Source)
-	}
 	hist, err := h.History("", doc.Path, 1)
 	check(t, err)
 	if len(hist) == 0 || !strings.Contains(hist[0].Subject, "지식 확인 해제") {
@@ -938,11 +925,6 @@ func TestStatusControlsAndAttention(t *testing.T) {
 	check(t, err)
 	if strings.Contains(wsIdx.Source, "## Deprecated") || !strings.Contains(wsIdx.Source, "guide.md") {
 		t.Fatalf("restored doc should move back to Concepts in index.md:\n%s", wsIdx.Source)
-	}
-	logDoc, err = h.Read("knowledge/log.md", "")
-	check(t, err)
-	if !strings.Contains(logDoc.Source, "Restored `"+doc.Path+"`: 다시 사용") {
-		t.Fatalf("expected restore entry in log.md:\n%s", logDoc.Source)
 	}
 }
 
@@ -1038,7 +1020,6 @@ func TestCoreAdapterQueryAPIs(t *testing.T) {
 		resPaths[r.Path] = true
 	}
 	equal(t, resPaths["knowledge/index.md"], true)
-	equal(t, resPaths["knowledge/log.md"], true)
 	equal(t, resPaths[docA.Path], true)
 	equal(t, resPaths[spec.Path], true)
 	equal(t, resPaths[t1.Path], false)
@@ -1224,7 +1205,7 @@ func TestStructuredConceptWriteAndUpdateContract(t *testing.T) {
 	if !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected ErrNotFound, got %v", err)
 	}
-	for _, badPath := range []string{"knowledge/index.md", "knowledge/log.md", "specs/demo/a/spec.md", "tasks/demo/t1.md"} {
+	for _, badPath := range []string{"knowledge/index.md", "specs/demo/a/spec.md", "tasks/demo/t1.md"} {
 		_, err = h.UpdateConcept(badPath, ConceptInput{Title: Some("불가")})
 		if err == nil || errors.Is(err, ErrNotFound) {
 			t.Fatalf("path %s should fail with non-NotFound error, got %v", badPath, err)
