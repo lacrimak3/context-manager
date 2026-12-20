@@ -451,14 +451,14 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 	}
 
 	verifyCmd := withScope(&cobra.Command{Use: "verify PATH...", Short: "지식·스펙 문서에 확인 기록 남기기", Args: cobra.MinimumNArgs(1),
-		Long:    "지식 또는 스펙 문서에 확인자와 시각을 기록합니다. --by는 필수이며 human, agent:<이름>, process:<이름> 형식으로 지정합니다.",
-		Example: `  ctm verify --scope my-workspace staging.md --by human --reason "실제 설정 파일 대조 완료"`}, pathScopeUsage)
-	vBy := verifyCmd.Flags().String("by", "", "확인자 (필수: human, agent:<이름>, process:<이름>)")
+		Long:    "지식 또는 스펙 문서에 확인자와 시각을 기록합니다. --by는 필수이며 agent:<이름>, process:<이름> 형식으로 지정합니다.",
+		Example: `  ctm verify --scope my-workspace staging.md --by agent:codex --reason "실제 설정 파일 대조 완료"`}, pathScopeUsage)
+	vBy := verifyCmd.Flags().String("by", "", "확인자 (필수: agent:<이름>, process:<이름>)")
 	vStale := verifyCmd.Flags().String("stale-after", "", "새 만료 일시 (ISO 8601)")
 	vReason := verifyCmd.Flags().String("reason", "", "확인 근거 또는 메모")
 	verifyCmd.RunE = func(cmd *cobra.Command, args []string) error {
 		if strings.TrimSpace(*vBy) == "" {
-			return fmt.Errorf("--by에 확인자를 지정하세요 (예: human, agent:이름, process:이름)")
+			return fmt.Errorf("--by에 확인자를 지정하세요 (예: agent:이름, process:이름)")
 		}
 		id, _ := core.ParseSpace(scopeText(cmd))
 		h, err := a.open()
