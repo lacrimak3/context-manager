@@ -349,7 +349,11 @@ func NewCommand(out, stderr io.Writer) *cobra.Command {
 				if badge := core.TrustBadge(doc.Trust, doc.Demoted, doc.Stale); badge != "" {
 					meta = append(meta, badge)
 				}
-				a.line("%s  [%s] %s", doc.Path, strings.Join(meta, " · "), doc.Title)
+				line := fmt.Sprintf("%s  [%s] %s", doc.Path, strings.Join(meta, " · "), doc.Title)
+				if desc := strings.Join(strings.Fields(doc.Description), " "); desc != "" {
+					line += " — " + desc
+				}
+				a.line("%s", line)
 			}
 			if len(res.Folders) == 0 && len(res.Docs) == 0 {
 				a.line("문서 없음")

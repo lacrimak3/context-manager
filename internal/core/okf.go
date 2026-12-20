@@ -151,7 +151,43 @@ func appendVerified(source, by string, at time.Time, staleAfter string) (string,
 	})
 }
 
-func renderRootIndex(workspaces []string) string {
+type indexSubdir struct {
+	Name    string
+	Summary string
+}
+
+func formatSubdirSummary(docs []*Doc) string {
+	active := make([]*Doc, 0, len(docs))
+	for _, doc := range docs {
+		if !strings.EqualFold(doc.Status, "deprecated") {
+			active = append(active, doc)
+		}
+	}
+	if len(active) == 0 {
+		return ""
+	}
+	sort.Slice(active, func(i, j int) bool { return active[i].Path < active[j].Path })
+	const maxTitles = 3
+	limit := len(active)
+	if limit > maxTitles {
+		limit = maxTitles
+	}
+	titles := make([]string, 0, limit)
+	for _, doc := range active[:limit] {
+		title := strings.TrimSpace(doc.Title)
+		if title == "" {
+			title = strings.TrimSuffix(path.Base(doc.Path), ".md")
+		}
+		titles = append(titles, shorten(title, 40))
+	}
+	summary := fmt.Sprintf("(문서 %d건) — %s", len(active), strings.Join(titles, ", "))
+	if len(active) > maxTitles {
+		summary += fmt.Sprintf(" 외 %d건", len(active)-maxTitles)
+	}
+	return summary
+}
+
+func renderRootIndex(sharedSummary string, workspaces []indexSubdir) string {
 	var b strings.Builder
 	b.WriteString("---\n")
 	b.WriteString("okf_version: \"" + OKFVersion + "\"\n")
@@ -159,24 +195,36 @@ func renderRootIndex(workspaces []string) string {
 	b.WriteString("description: Workspace and shared knowledge bundle managed by ctm.\n")
 	b.WriteString("---\n\n")
 	b.WriteString("# Knowledge\n\n")
-	b.WriteString("## Shared\n")
-	b.WriteString("- [Shared](./shared/index.md)\n")
+	b.WriteString("## 공용\n")
+	if sharedSummary != "" {
+		b.WriteString("- [공용](./shared/index.md) " + sharedSummary + "\n")
+	} else {
+		b.WriteString("- [공용](./shared/index.md)\n")
+	}
 	if len(workspaces) > 0 {
-		b.WriteString("\n## Workspaces\n")
+		b.WriteString("\n## 워크스페이스\n")
 		for _, ws := range workspaces {
-			b.WriteString("- [" + ws + "](./workspaces/" + ws + "/index.md)\n")
+			if ws.Summary != "" {
+				b.WriteString("- [" + ws.Name + "](./workspaces/" + ws.Name + "/index.md) " + ws.Summary + "\n")
+			} else {
+				b.WriteString("- [" + ws.Name + "](./workspaces/" + ws.Name + "/index.md)\n")
+			}
 		}
 	}
 	return b.String()
 }
 
-func renderDirIndex(heading string, subdirs []string, docs []*Doc) string {
+func renderDirIndex(heading string, subdirs []indexSubdir, docs []*Doc) string {
 	var b strings.Builder
 	b.WriteString("# " + heading + "\n")
 	if len(subdirs) > 0 {
-		b.WriteString("\n## Sections\n")
+		b.WriteString("\n## 폴더\n")
 		for _, sub := range subdirs {
-			b.WriteString("- [" + sub + "](./" + sub + "/index.md)\n")
+			if sub.Summary != "" {
+				b.WriteString("- [" + sub.Name + "](./" + sub.Name + "/index.md) " + sub.Summary + "\n")
+			} else {
+				b.WriteString("- [" + sub.Name + "](./" + sub.Name + "/index.md)\n")
+			}
 		}
 	}
 	active := []*Doc{}
@@ -189,13 +237,13 @@ func renderDirIndex(heading string, subdirs []string, docs []*Doc) string {
 		}
 	}
 	if len(active) > 0 {
-		b.WriteString("\n## Concepts\n")
+		b.WriteString("\n## 문서\n")
 		for _, doc := range active {
 			b.WriteString(indexDocLine(doc))
 		}
 	}
 	if len(deprecated) > 0 {
-		b.WriteString("\n## Deprecated\n")
+		b.WriteString("\n## 폐기\n")
 		for _, doc := range deprecated {
 			b.WriteString(indexDocLine(doc))
 		}
@@ -230,6 +278,7 @@ func (h Home) buildIndexes() (map[string]string, error) {
 	sort.Strings(knowledgeSpaces)
 
 	dirDocs := map[string][]*Doc{}
+	dirSubtreeDocs := map[string][]*Doc{}
 	dirSubs := map[string]map[string]bool{}
 	dirHeading := map[string]string{
 		knowledgeRoot + "/shared": "Shared",
@@ -250,7 +299,11 @@ func (h Home) buildIndexes() (map[string]string, error) {
 		dirDocs[dir] = append(dirDocs[dir], doc)
 		ensureDir(dir)
 		root := knowledgeSpaceRoot(doc.Space)
-		for cur := dir; cur != root && strings.HasPrefix(cur, root+"/"); cur = path.Dir(cur) {
+		for cur := dir; ; cur = path.Dir(cur) {
+			dirSubtreeDocs[cur] = append(dirSubtreeDocs[cur], doc)
+			if cur == root || !strings.HasPrefix(cur, root+"/") {
+				break
+			}
 			parent := path.Dir(cur)
 			ensureDir(parent)
 			if dirSubs[parent] == nil {
@@ -259,8 +312,15 @@ func (h Home) buildIndexes() (map[string]string, error) {
 			dirSubs[parent][path.Base(cur)] = true
 		}
 	}
+	wsSubdirs := make([]indexSubdir, 0, len(knowledgeSpaces))
+	for _, ws := range knowledgeSpaces {
+		wsSubdirs = append(wsSubdirs, indexSubdir{
+			Name:    ws,
+			Summary: formatSubdirSummary(dirSubtreeDocs[knowledgeSpaceRoot(ws)]),
+		})
+	}
 	files := map[string]string{
-		knowledgeRoot + "/index.md": renderRootIndex(knowledgeSpaces),
+		knowledgeRoot + "/index.md": renderRootIndex(formatSubdirSummary(dirSubtreeDocs[knowledgeRoot+"/shared"]), wsSubdirs),
 	}
 	dirs := make([]string, 0, len(dirHeading))
 	for dir := range dirHeading {
@@ -268,11 +328,18 @@ func (h Home) buildIndexes() (map[string]string, error) {
 	}
 	sort.Strings(dirs)
 	for _, dir := range dirs {
-		subs := make([]string, 0, len(dirSubs[dir]))
+		subNames := make([]string, 0, len(dirSubs[dir]))
 		for sub := range dirSubs[dir] {
-			subs = append(subs, sub)
+			subNames = append(subNames, sub)
 		}
-		sort.Strings(subs)
+		sort.Strings(subNames)
+		subs := make([]indexSubdir, 0, len(subNames))
+		for _, sub := range subNames {
+			subs = append(subs, indexSubdir{
+				Name:    sub,
+				Summary: formatSubdirSummary(dirSubtreeDocs[dir+"/"+sub]),
+			})
+		}
 		docs := dirDocs[dir]
 		sort.Slice(docs, func(i, j int) bool { return docs[i].Path < docs[j].Path })
 		files[dir+"/index.md"] = renderDirIndex(dirHeading[dir], subs, docs)

@@ -203,7 +203,7 @@ func (h Home) Open() error {
 func (h Home) initOKFFiles() error {
 	rootIndex := knowledgeRoot + "/index.md"
 	if _, err := os.Stat(h.path(rootIndex)); os.IsNotExist(err) {
-		if err := writeFile(h.path(rootIndex), renderRootIndex(nil)); err != nil {
+		if err := writeFile(h.path(rootIndex), renderRootIndex("", nil)); err != nil {
 			return err
 		}
 	}

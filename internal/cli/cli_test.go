@@ -38,7 +38,7 @@ func ok(t *testing.T, args ...string) string {
 
 func TestOKFAgentFlow(t *testing.T) {
 	setup(t)
-	if out := ok(t, "start"); !strings.Contains(out, "워크스페이스: demo") || !strings.Contains(out, "ctm -h") || !strings.Contains(out, "knowledge/workspaces/demo/index.md") {
+	if out := ok(t, "start"); !strings.Contains(out, "워크스페이스: demo") || !strings.Contains(out, "ctm -h") || !strings.Contains(out, "ctm read index.md") {
 		t.Fatalf("start:\n%s", out)
 	}
 	if out := ok(t, "write", "staging.md", "--type", "runbook", "--title", "Staging DB", "--description", "staging DB 초기화 시각", "--source", "사용자 발언", "--tag", "ops", "--body", "staging DB는 매일 03:00에 초기화된다."); !strings.Contains(out, "knowledge/workspaces/demo/staging.md") || !strings.Contains(out, "unverified") {
@@ -62,7 +62,7 @@ func TestOKFAgentFlow(t *testing.T) {
 	if out := ok(t, "read", "staging.md"); !strings.Contains(out, "03:00") || !strings.Contains(out, "human-reviewed") {
 		t.Fatalf("read:\n%s", out)
 	}
-	if out := ok(t, "ls", "--type", "runbook", "--trust", "verified", "--tag", "OPS"); !strings.Contains(out, "staging.md") || !strings.Contains(out, "human-reviewed") {
+	if out := ok(t, "ls", "--type", "runbook", "--trust", "verified", "--tag", "OPS"); !strings.Contains(out, "staging.md") || !strings.Contains(out, "human-reviewed") || !strings.Contains(out, "staging DB 초기화 시각") {
 		t.Fatalf("ls filtered:\n%s", out)
 	}
 	if out := ok(t, "ls", "--trust", "unverified"); !strings.Contains(out, "문서 없음") {

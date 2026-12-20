@@ -923,7 +923,7 @@ func TestStatusControlsAndAttention(t *testing.T) {
 	equal(t, restored.SupersededBy, "")
 	wsIdx, err := h.Read("knowledge/workspaces/demo/index.md", "")
 	check(t, err)
-	if strings.Contains(wsIdx.Source, "## Deprecated") || !strings.Contains(wsIdx.Source, "guide.md") {
+	if strings.Contains(wsIdx.Source, "## 폐기") || !strings.Contains(wsIdx.Source, "## 문서") || !strings.Contains(wsIdx.Source, "guide.md") {
 		t.Fatalf("restored doc should move back to Concepts in index.md:\n%s", wsIdx.Source)
 	}
 }
@@ -1158,7 +1158,7 @@ func TestStructuredConceptWriteAndUpdateContract(t *testing.T) {
 	check(t, err)
 	wsIdxDep, err := h.Read("knowledge/workspaces/demo/index.md", "")
 	check(t, err)
-	if !strings.Contains(wsIdxDep.Source, "## Deprecated") {
+	if !strings.Contains(wsIdxDep.Source, "## 폐기") {
 		t.Fatalf("expected Deprecated section:\n%s", wsIdxDep.Source)
 	}
 	restored, err := h.UpdateConcept(doc.Path, ConceptInput{Status: Some("active"), By: "human"})
@@ -1169,7 +1169,7 @@ func TestStructuredConceptWriteAndUpdateContract(t *testing.T) {
 	equal(t, restored.Trust, TrustHumanReviewed)
 	wsIdxAfter, err := h.Read("knowledge/workspaces/demo/index.md", "")
 	check(t, err)
-	if strings.Contains(wsIdxAfter.Source, "## Deprecated") {
+	if strings.Contains(wsIdxAfter.Source, "## 폐기") {
 		t.Fatalf("expected doc moved out of Deprecated:\n%s", wsIdxAfter.Source)
 	}
 

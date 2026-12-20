@@ -30,7 +30,7 @@ func TestStartEntryLifecycle(t *testing.T) {
 		t.Fatalf("expected nil Entry without start.md, got %+v", summary.Entry)
 	}
 	rendered := FormatStart(summary, Guide("start", "demo"))
-	if !strings.Contains(rendered, "워크스페이스: demo") || !strings.Contains(rendered, "ctm -h") || !strings.Contains(rendered, "knowledge/workspaces/demo/index.md") || !strings.Contains(rendered, "knowledge/shared/index.md") {
+	if !strings.Contains(rendered, "워크스페이스: demo") || !strings.Contains(rendered, "ctm -h") || !strings.Contains(rendered, "ctm read index.md") || !strings.Contains(rendered, "--scope shared") {
 		t.Fatalf("unexpected start output:\n%s", rendered)
 	}
 	for _, forbidden := range []string{"guide.md", "스펙 A", "작업 A", "sp-a"} {
@@ -238,5 +238,43 @@ func TestListKnowledgeFoldersAndFilters(t *testing.T) {
 	}
 	if _, err := h.ListKnowledge(ListOptions{Scope: Scope{Spaces: []string{"demo"}}, Dir: "start.md"}); !errors.Is(err, ErrInvalidPath) {
 		t.Fatalf("file as dir: got %v, want ErrInvalidPath", err)
+	}
+}
+
+func TestIndexFolderSummaryAndHeadings(t *testing.T) {
+	h := testHome(t)
+	for _, item := range []struct {
+		path  string
+		title string
+	}{
+		{"arch/a.md", "인증 설계"},
+		{"arch/b.md", "DB 스키마"},
+		{"arch/c.md", "배포 구조"},
+		{"arch/nested/d.md", "캐시 전략"},
+		{"guide.md", "기본 가이드"},
+	} {
+		_, err := h.WriteConcept("demo", item.path, ConceptInput{
+			Type: Some("concept"), Title: Some(item.title), Body: Some("본문"),
+		})
+		check(t, err)
+	}
+
+	wsIdx, err := h.Read("knowledge/workspaces/demo/index.md", "")
+	check(t, err)
+	for _, want := range []string{
+		"## 폴더",
+		"- [arch](./arch/index.md) (문서 4건) — 인증 설계, DB 스키마, 배포 구조 외 1건",
+		"## 문서",
+		"- [기본 가이드](./guide.md)",
+	} {
+		if !strings.Contains(wsIdx.Source, want) {
+			t.Fatalf("missing %q in workspace index.md:\n%s", want, wsIdx.Source)
+		}
+	}
+
+	rootIdx, err := h.Read("knowledge/index.md", "")
+	check(t, err)
+	if !strings.Contains(rootIdx.Source, "## 워크스페이스") || !strings.Contains(rootIdx.Source, "- [demo](./workspaces/demo/index.md) (문서 5건) —") {
+		t.Fatalf("unexpected root index.md:\n%s", rootIdx.Source)
 	}
 }
