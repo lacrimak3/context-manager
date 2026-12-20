@@ -513,7 +513,9 @@ func TestWebSpaceFolderAndStartPreview(t *testing.T) {
 	equal(t, trailingDir["dir"].(string), "arch")
 	equal(t, len(trailingDir["docs"].([]any)), 2)
 
-	_, err = h.TaskAdd("taskonly", "작업만 있는 워크스페이스", core.TaskInput{DoneWhen: core.Some([]string{"확인"})})
+	_, err = h.SpecAdd("taskonly", "sp-only", "작업용 스펙", core.SpecInput{})
+	check(t, err)
+	_, err = h.TaskAdd("taskonly", "작업만 있는 워크스페이스", core.TaskInput{Spec: core.Some("sp-only"), DoneWhen: core.Some([]string{"확인"})})
 	check(t, err)
 	check(t, os.RemoveAll(filepath.Join(h.Dir, "knowledge", "workspaces", "taskonly")))
 	status, taskOnlySpace := call("GET", "/api/space?id=taskonly&status=open", "", false)

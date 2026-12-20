@@ -18,7 +18,7 @@ func TestStartEntryLifecycle(t *testing.T) {
 	check(t, err)
 	_, err = h.SpecAdd("demo", "sp-a", "스펙 A", SpecInput{Requirements: Some([]string{"요구 1"})})
 	check(t, err)
-	_, err = h.TaskAdd("demo", "작업 A", TaskInput{DoneWhen: Some([]string{"조건 1"})})
+	_, err = h.TaskAdd("demo", "작업 A", TaskInput{Spec: Some("sp-a"), DoneWhen: Some([]string{"조건 1"})})
 	check(t, err)
 
 	summary, err := h.Start("demo")

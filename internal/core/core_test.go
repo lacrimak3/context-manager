@@ -281,9 +281,9 @@ func TestSearchInlineParserAndContract(t *testing.T) {
 		Description: Some("스펙 검색 테스트"),
 	})
 	check(t, err)
-	t1, err := h.TaskAdd("demo", "선행 작업", TaskInput{})
+	t1, err := h.TaskAdd("demo", "선행 작업", TaskInput{Spec: Some("search-spec")})
 	check(t, err)
-	t2, err := h.TaskAdd("demo", "차단된 작업", TaskInput{DependsOn: Some([]string{t1.ID})})
+	t2, err := h.TaskAdd("demo", "차단된 작업", TaskInput{Spec: Some("search-spec"), DependsOn: Some([]string{t1.ID})})
 	check(t, err)
 
 	res, err := h.Search(SearchOptions{Query: "검색", Scope: Scope{All: true}})
@@ -452,30 +452,34 @@ func TestTasks(t *testing.T) {
 	h := testHome(t)
 	_, err := h.TaskAdd("demo", " ", TaskInput{})
 	fails(t, err, "제목")
+	_, err = h.TaskAdd("demo", "스펙 없는 작업", TaskInput{})
+	fails(t, err, "--spec")
+	_, err = h.SpecAdd("demo", "sort-spec", "검색 정렬 스펙", SpecInput{})
+	check(t, err)
 	goal, next := "동점 순서가 일정해야 한다", "internal/ctm/search.go 정렬 함수 확인"
 	conditions := []string{"테스트 통과", "문서 갱신"}
-	task, err := h.TaskAdd("demo", "검색 정렬 수정", TaskInput{Goal: Some(goal), Next: Some(next), DoneWhen: Some(conditions)})
+	task, err := h.TaskAdd("demo", "검색 정렬 수정", TaskInput{Spec: Some("sort-spec"), Goal: Some(goal), Next: Some(next), DoneWhen: Some(conditions)})
 	check(t, err)
 	equal(t, task.ID, "검색-정렬-수정")
-	equal(t, task.Path, "tasks/demo/검색-정렬-수정.md")
+	equal(t, task.Path, "specs/demo/sort-spec/tasks/검색-정렬-수정.md")
 	equal(t, task.Status, "todo")
 	equal(t, task.Frontier, true)
 	equal(t, task.CheckTotal, 2)
 	equal(t, task.CheckDone, 0)
 	equal(t, task.Next, next)
 
-	dupTitleTask, err := h.TaskAdd("demo", "검색 정렬 수정", TaskInput{})
+	dupTitleTask, err := h.TaskAdd("demo", "검색 정렬 수정", TaskInput{Spec: Some("sort-spec")})
 	check(t, err)
 	equal(t, dupTitleTask.ID, "검색-정렬-수정-2")
 	_, err = h.TaskDone("demo", dupTitleTask.ID, "", "")
 	check(t, err)
 
-	explicitTask, err := h.TaskAdd("demo", "명시 슬러그 작업", TaskInput{ID: Some("custom-slug")})
+	explicitTask, err := h.TaskAdd("demo", "명시 슬러그 작업", TaskInput{Spec: Some("sort-spec"), ID: Some("custom-slug")})
 	check(t, err)
 	equal(t, explicitTask.ID, "custom-slug")
-	_, err = h.TaskAdd("demo", "중복 슬러그", TaskInput{ID: Some("custom-slug")})
+	_, err = h.TaskAdd("demo", "중복 슬러그", TaskInput{Spec: Some("sort-spec"), ID: Some("custom-slug")})
 	fails(t, err, "이미 존재")
-	_, err = h.TaskAdd("demo", "잘못된 슬러그", TaskInput{ID: Some("bad/id")})
+	_, err = h.TaskAdd("demo", "잘못된 슬러그", TaskInput{Spec: Some("sort-spec"), ID: Some("bad/id")})
 	fails(t, err, "작업 ID")
 	_, err = h.TaskDone("demo", explicitTask.ID, "", "")
 	check(t, err)
@@ -506,7 +510,7 @@ func TestTasks(t *testing.T) {
 	check(t, err)
 	equal(t, task.CheckDone, 2)
 
-	second, err := h.TaskAdd("demo", "두 번째", TaskInput{DependsOn: Some([]string{task.ID})})
+	second, err := h.TaskAdd("demo", "두 번째", TaskInput{Spec: Some("sort-spec"), DependsOn: Some([]string{task.ID})})
 	check(t, err)
 	equal(t, second.Blocked, true)
 	equal(t, second.Frontier, false)
@@ -699,7 +703,9 @@ func TestSpecTaskReviewFixes(t *testing.T) {
 	_, err = h.SpecResolveQuestion("demo", "alpha", "Q1", "중복", "human:reviewer")
 	fails(t, err, "이미 해소")
 
-	extTask, err := h.TaskAdd("demo", "외부 후속 작업", TaskInput{DependsOn: Some([]string{t1.ID})})
+	_, err = h.SpecAdd("demo", "ext-spec", "외부 스펙", SpecInput{})
+	check(t, err)
+	extTask, err := h.TaskAdd("demo", "외부 후속 작업", TaskInput{Spec: Some("ext-spec"), DependsOn: Some([]string{t1.ID})})
 	check(t, err)
 
 	_, err = h.DeleteDoc(spec.Path, "", "삭제 시도")
@@ -1272,6 +1278,7 @@ func TestStructuredSpecTaskCheckAndDocDetailContract(t *testing.T) {
 	fails(t, err, "손상")
 
 	task, err := h.TaskAdd("demo", "체크 테스트", TaskInput{
+		Spec:     Some("edit-spec"),
 		Goal:     Some("목표 내용"),
 		Current:  Some("현재 내용"),
 		Next:     Some("다음 내용"),

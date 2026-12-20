@@ -423,22 +423,8 @@ func TestBaseMergeTask(t *testing.T) {
 		t.Fatalf("spec conflict should return ErrConflict (409) instead of 400 validation error, got %v", err)
 	}
 
-	_, tDoc3, err := h.TaskShow("demo", task.ID)
-	check(t, err)
-	base3 := tDoc3.Base
 	_, err = h.TaskUpdate("demo", task.ID, TaskInput{Spec: Some(""), Covers: Some([]string{})})
-	check(t, err)
-	_, err = h.SpecRemove("demo", s2.ID, "정리")
-	check(t, err)
-	mergedAfterDetach, err := h.TaskUpdate("", task.Path, TaskInput{
-		Spec:   Some(s2.ID),
-		Covers: Some([]string{"R1"}),
-		Goal:   Some("분리 후 목표 수정"),
-		Base:   base3,
-	})
-	check(t, err)
-	equal(t, mergedAfterDetach.Spec, "")
-	equal(t, len(mergedAfterDetach.Covers), 0)
+	fails(t, err, "스펙 연결을 해제할 수 없습니다")
 
 	_, tDoc4, err := h.TaskShow("demo", task.ID)
 	check(t, err)

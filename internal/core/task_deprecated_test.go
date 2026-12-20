@@ -7,7 +7,10 @@ import (
 
 func TestTaskDeprecatedLifecycleAndLocks(t *testing.T) {
 	h := testHome(t)
+	_, err := h.SpecAdd("demo", "dep-spec", "폐기 스펙", SpecInput{})
+	check(t, err)
 	task, err := h.TaskAdd("demo", "취소될 작업", TaskInput{
+		Spec:     Some("dep-spec"),
 		ID:       Some("cancel-me"),
 		Goal:     Some("초기 목표"),
 		DoneWhen: Some([]string{"조건 1", "조건 2"}),
@@ -47,7 +50,10 @@ func TestTaskDeprecatedLifecycleAndLocks(t *testing.T) {
 
 func TestTaskDeprecatedVisibilityOrderingAndSearch(t *testing.T) {
 	h := testHome(t)
+	_, err := h.SpecAdd("demo", "vis-spec", "노출 스펙", SpecInput{})
+	check(t, err)
 	openTask, err := h.TaskAdd("demo", "열린 작업", TaskInput{
+		Spec:     Some("vis-spec"),
 		ID:       Some("t-open"),
 		Goal:     Some("열린 목표 depkey"),
 		DoneWhen: Some([]string{"완료 1"}),
@@ -55,6 +61,7 @@ func TestTaskDeprecatedVisibilityOrderingAndSearch(t *testing.T) {
 	})
 	check(t, err)
 	doneTask, err := h.TaskAdd("demo", "완료 작업", TaskInput{
+		Spec:     Some("vis-spec"),
 		ID:       Some("t-done"),
 		Goal:     Some("완료 목표 depkey"),
 		DoneWhen: Some([]string{"완료 1"}),
@@ -67,6 +74,7 @@ func TestTaskDeprecatedVisibilityOrderingAndSearch(t *testing.T) {
 	check(t, err)
 
 	depTask, err := h.TaskAdd("demo", "폐기 작업", TaskInput{
+		Spec:      Some("vis-spec"),
 		ID:        Some("t-dep"),
 		DependsOn: Some([]string{openTask.ID}),
 		Goal:      Some("폐기 목표 depkey"),
@@ -168,7 +176,10 @@ func TestTaskDeprecatedSpecAndDependencyIntegration(t *testing.T) {
 	_, err = h.TaskUpdate("demo", taskB.ID, TaskInput{Status: Some("deprecated")})
 	check(t, err)
 
+	otherSpec, err := h.SpecAdd("demo", "other-dep-spec", "후속 스펙", SpecInput{})
+	check(t, err)
 	taskC, err := h.TaskAdd("demo", "후속 작업", TaskInput{
+		Spec:      Some(otherSpec.ID),
 		ID:        Some("task-c"),
 		DependsOn: Some([]string{taskB.ID}),
 		Goal:      Some("후속"),

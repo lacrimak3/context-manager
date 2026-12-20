@@ -60,7 +60,12 @@ func seedDoneReopenHome(t *testing.T) doneReopenFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	otherSpec, err := h.SpecAdd("demo", "other-spec", "별도 스펙", core.SpecInput{By: "human:reviewer", Verify: true})
+	if err != nil {
+		t.Fatal(err)
+	}
 	other, err := h.TaskAdd("demo", "별도 작업", core.TaskInput{
+		Spec:     core.Some(otherSpec.ID),
 		DoneWhen: core.Some([]string{"독립 조건"}),
 	})
 	if err != nil {

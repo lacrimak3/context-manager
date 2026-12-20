@@ -193,7 +193,10 @@ func TestStructuredEditVerifyAndCheckText(t *testing.T) {
 		t.Fatalf("expected human-reviewed after verify-only spec update:\n%s", out)
 	}
 
-	id := strings.Fields(ok(t, "task", "add", "체크 대조", "--done-when", "항목 하나", "--done-when", "항목 둘"))[0]
+	if code, _, stderr := ctmRun(t, "task", "add", "스펙 없음"); code != 1 || !strings.Contains(stderr, "--spec") {
+		t.Fatalf("task add without --spec should fail: code=%d stderr=%s", code, stderr)
+	}
+	id := strings.Fields(ok(t, "task", "add", "체크 대조", "--spec", "s1", "--done-when", "항목 하나", "--done-when", "항목 둘"))[0]
 	if code, _, stderr := ctmRun(t, "task", "check", id, "1", "2", "--text", "항목 하나"); code != 2 || !strings.Contains(stderr, "--text") {
 		t.Fatalf("mismatched --text count should be usage error: code=%d stderr=%s", code, stderr)
 	}

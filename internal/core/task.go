@@ -819,7 +819,10 @@ func (h Home) TaskAdd(space, title string, in TaskInput) (Task, error) {
 	}
 	specID := ""
 	if in.Spec.Set {
-		specID = in.Spec.Value
+		specID = strings.TrimSpace(in.Spec.Value)
+	}
+	if specID == "" {
+		return Task{}, errf("작업은 스펙에 속해야 합니다. --spec에 스펙 ID를 지정하세요")
 	}
 	id := ""
 	if in.ID.Set && strings.TrimSpace(in.ID.Value) != "" {
@@ -850,10 +853,7 @@ func (h Home) TaskAdd(space, title string, in TaskInput) (Task, error) {
 	if _, err := h.validateTaskRelations(space, id, specID, covers, deps, true); err != nil {
 		return Task{}, err
 	}
-	rel := taskSpaceRoot(space) + "/" + id + ".md"
-	if specID != "" {
-		rel = specTasksDir(space, specID) + "/" + id + ".md"
-	}
+	rel := specTasksDir(space, specID) + "/" + id + ".md"
 	base := header([2]string{"type", "task"}, [2]string{"title", title}, [2]string{"status", "todo"}, [2]string{"x-id", id}, [2]string{"x-priority", "normal"}) +
 		"\n# " + title + "\n\n## " + sectionGoal + "\n\n## " + sectionDone + "\n\n## " + sectionCurrent + "\n\n## " + sectionNext + "\n"
 	source, err := applyTask(base, in, time.Now().UTC())
@@ -907,7 +907,10 @@ func (h Home) TaskUpdate(space, target string, in TaskInput) (Task, error) {
 	}
 	specID := task.Spec
 	if in.Spec.Set {
-		specID = in.Spec.Value
+		specID = strings.TrimSpace(in.Spec.Value)
+		if specID == "" {
+			return Task{}, errf("작업에서 스펙 연결을 해제할 수 없습니다")
+		}
 	}
 	covers := task.Covers
 	if in.Covers.Set {

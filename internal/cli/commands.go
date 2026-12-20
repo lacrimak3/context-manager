@@ -363,7 +363,11 @@ func (a *app) taskCommand() *cobra.Command {
 	fields := func(cmd *cobra.Command, update bool) func() core.TaskInput {
 		flags := cmd.Flags()
 		flags.String("description", "", "한 줄 요약")
-		flags.String("spec", "", "연결할 스펙 ID")
+		if update {
+			flags.String("spec", "", "연결할 스펙 ID")
+		} else {
+			flags.String("spec", "", "연결할 스펙 ID (필수)")
+		}
 		flags.StringSlice("covers", nil, "다루는 스펙 항목 ID (예: R1,R3)")
 		flags.StringSlice("depends-on", nil, "선행 작업 ID (다른 스펙 포함, 예: raw-storage-cli)")
 		flags.String("goal", "", "목표와 범위 밖")

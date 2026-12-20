@@ -72,9 +72,9 @@ func seedContractHome(t *testing.T) core.Home {
 	must(err)
 	_, err = h.SpecAdd("demo", "init-spec", "초기화 개선 스펙", core.SpecInput{Description: core.Some("초기화 스펙 설명")})
 	must(err)
-	t1, err := h.TaskAdd("demo", "초기화 선행 작업", core.TaskInput{})
+	t1, err := h.TaskAdd("demo", "초기화 선행 작업", core.TaskInput{Spec: core.Some("init-spec")})
 	must(err)
-	_, err = h.TaskAdd("demo", "초기화 후속 작업", core.TaskInput{DependsOn: core.Some([]string{t1.ID})})
+	_, err = h.TaskAdd("demo", "초기화 후속 작업", core.TaskInput{Spec: core.Some("init-spec"), DependsOn: core.Some([]string{t1.ID})})
 	must(err)
 	for i := 0; i < 23; i++ {
 		_, err = h.WriteConcept("bulk", fmt.Sprintf("b-%02d.md", i), core.ConceptInput{
