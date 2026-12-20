@@ -474,7 +474,7 @@ export const DocView: React.FC<DocViewProps> = ({
       onClick={() => copyValue(value)}
       title="클릭하여 복사"
       aria-label={`${label} 복사: ${value}`}
-      className="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 font-mono text-[11.5px] text-zinc-700 dark:text-zinc-200 transition-colors max-w-full"
+      className="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 font-mono text-[11.5px] text-zinc-700 dark:text-zinc-200 transition-colors min-w-0 max-w-full"
     >
       <span className="truncate">{value}</span>
       {copiedValue === value ? (
@@ -486,7 +486,7 @@ export const DocView: React.FC<DocViewProps> = ({
   );
 
   return (
-    <div className="flex flex-col h-full">
+    <div className="flex flex-col h-full min-w-0">
       <div className="sticky top-0 z-10 bg-white/90 dark:bg-zinc-900/90 backdrop-blur border-b border-zinc-200 dark:border-zinc-800 px-5 py-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 min-w-0">
@@ -600,8 +600,8 @@ export const DocView: React.FC<DocViewProps> = ({
           <div className="max-w-3xl mx-auto px-6 py-6">
             <div className="mb-4 pb-3 border-b border-[var(--border)] flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
               {docId && (
-                <div className="inline-flex items-center gap-1.5 min-w-0">
-                  <span className="text-[var(--tertiary)]">ID</span>
+                <div className="inline-flex items-center gap-1.5 min-w-0 max-w-full">
+                  <span className="text-[var(--tertiary)] shrink-0">ID</span>
                   {copyChip(docId, "ID")}
                 </div>
               )}
