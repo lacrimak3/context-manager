@@ -12,6 +12,7 @@ import {
 import { apiGet, apiPost } from "../api";
 import type { AttentionData, HelpData, OverviewSpace, SkillBrowseData, ToastTone } from "../types";
 import { docHref, skillHref, spaceHref, spaClick } from "../nav";
+import { DiffView } from "./DiffView";
 import { useMermaid } from "../mermaid";
 
 export const OverviewView: React.FC<{
@@ -224,9 +225,9 @@ export const AttentionView: React.FC<{
                   </button>
                 </div>
                 {selectedCommit === entry.id && (
-                  <pre className="mt-2.5 p-3 rounded-lg bg-[var(--surface-soft)] text-[11.5px] font-mono overflow-x-auto max-h-80">
-                    {commitDiff || "변경 없음"}
-                  </pre>
+                  <div className="mt-2.5">
+                    <DiffView diffText={commitDiff} maxHeightClass="max-h-96 overflow-y-auto" />
+                  </div>
                 )}
               </div>
             ))}

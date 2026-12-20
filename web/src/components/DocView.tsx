@@ -4,6 +4,8 @@ import {
   Archive,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Columns2,
   Copy,
   MoreHorizontal,
@@ -16,6 +18,7 @@ import {
 import { apiGet, apiPost, ApiError } from "../api";
 import type { CommitEntry, DocDetail, DocTab, ToastTone } from "../types";
 import { TaskStatusIcon } from "./Sidebar";
+import { DiffView } from "./DiffView";
 import { docHref, isPlainLeftClick, spaClick } from "../nav";
 import { useMermaid } from "../mermaid";
 
@@ -119,6 +122,9 @@ export const DocView: React.FC<DocViewProps> = ({
   const [compareTarget, setCompareTarget] = useState<string>("__current__");
   const [diffText, setDiffText] = useState("");
   const [loadingHistory, setLoadingHistory] = useState(false);
+  const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false);
+  const [compareMenuOpen, setCompareMenuOpen] = useState(false);
+  const compareMenuRef = useRef<HTMLDivElement>(null);
   const proseRef = useRef<HTMLDivElement>(null);
   const previewRef = useRef<HTMLDivElement>(null);
   const isDirtyRef = useRef(false);
@@ -182,6 +188,7 @@ export const DocView: React.FC<DocViewProps> = ({
   useEffect(() => {
     if (tab !== "history" || !doc || !selectedCommit) return;
     let cancelled = false;
+    setCompareMenuOpen(false);
     const latestId = historyEntries[0]?.id || "";
     const useParent =
       compareTarget === "__parent__" ||
@@ -201,6 +208,24 @@ export const DocView: React.FC<DocViewProps> = ({
       cancelled = true;
     };
   }, [tab, doc?.path, selectedCommit, compareTarget, historyEntries]);
+
+  useEffect(() => {
+    if (!compareMenuOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (compareMenuRef.current && !compareMenuRef.current.contains(e.target as Node)) {
+        setCompareMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setCompareMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onMouseDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [compareMenuOpen]);
 
   const handleSave = async () => {
     if (!doc || saving) return;
@@ -862,9 +887,50 @@ export const DocView: React.FC<DocViewProps> = ({
         </div>
       )}
 
-      {activeTab === "history" && (
-        <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[240px_1fr]">
-          <div className="border-r border-[var(--border)] overflow-y-auto thin-scroll divide-y divide-[var(--border)]">
+      {activeTab === "history" && (() => {
+        const activeEntry = historyEntries.find((e) => e.id === selectedCommit) ?? historyEntries[0];
+        return (
+        <div className="flex-1 min-h-0 flex flex-col md:grid md:grid-cols-[240px_1fr]">
+          <div className="md:hidden shrink-0 border-b border-[var(--border)] bg-[var(--surface)]">
+            <button
+              type="button"
+              aria-expanded={mobileHistoryOpen}
+              onClick={() => setMobileHistoryOpen((v) => !v)}
+              className="w-full flex items-center justify-between gap-2 px-3 py-2.5 text-left hover:bg-[var(--hover)] transition-colors"
+            >
+              <div className="min-w-0 flex-1">
+                {loadingHistory ? (
+                  <div className="text-xs text-[var(--tertiary)]">이력 불러오는 중</div>
+                ) : activeEntry ? (
+                  <>
+                    <div className="text-xs font-medium truncate">{activeEntry.subject}</div>
+                    <div className="text-[11px] text-[var(--tertiary)] mt-0.5 flex items-center gap-1.5">
+                      <span>{formatTime(activeEntry.at)}</span>
+                      <span>·</span>
+                      <span className="font-mono">{activeEntry.id.slice(0, 7)}</span>
+                      <span>·</span>
+                      <span>이력 {historyEntries.length}건</span>
+                    </div>
+                  </>
+                ) : (
+                  <div className="text-xs text-[var(--tertiary)]">이력 없음</div>
+                )}
+              </div>
+              <span className="shrink-0 inline-flex items-center gap-1 text-[11px] font-medium text-[var(--secondary)]">
+                <span>{mobileHistoryOpen ? "닫기" : "목록"}</span>
+                {mobileHistoryOpen ? (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                )}
+              </span>
+            </button>
+          </div>
+          <div
+            className={`${
+              mobileHistoryOpen ? "block max-h-[42vh] border-b" : "hidden"
+            } md:block md:max-h-none md:border-b-0 md:border-r border-[var(--border)] overflow-y-auto thin-scroll divide-y divide-[var(--border)] shrink-0`}
+          >
             {loadingHistory ? (
               <div className="p-4 text-xs text-[var(--tertiary)]">불러오는 중</div>
             ) : historyEntries.length === 0 ? (
@@ -879,6 +945,7 @@ export const DocView: React.FC<DocViewProps> = ({
                     type="button"
                     onClick={() => {
                       setSelectedCommit(entry.id);
+                      setMobileHistoryOpen(false);
                       if (compareTarget === entry.id) {
                         setCompareTarget("__current__");
                       }
@@ -909,38 +976,126 @@ export const DocView: React.FC<DocViewProps> = ({
               })
             )}
           </div>
-          <div className="overflow-y-auto thin-scroll p-5">
-            {selectedCommit && (
+          <div className="flex-1 min-h-0 overflow-y-auto thin-scroll p-3 md:p-5">
+            {selectedCommit && (() => {
+              const latestEntry = historyEntries[0];
+              const effectiveCompare =
+                compareTarget === "__current__" && selectedCommit === (latestEntry?.id || "")
+                  ? "__parent__"
+                  : compareTarget;
+              const otherEntries = historyEntries.filter(
+                (e, idx) => e.id !== selectedCommit && !(idx === 0 && selectedCommit !== e.id)
+              );
+              const compareLabel =
+                effectiveCompare === "__parent__"
+                  ? "직전 대비 (이 커밋)"
+                  : effectiveCompare === "__current__" && latestEntry
+                    ? `현재 버전 (${latestEntry.id.slice(0, 7)})`
+                    : (() => {
+                        const target = historyEntries.find((e) => e.id === effectiveCompare);
+                        return target ? `${target.subject} (${target.id.slice(0, 7)})` : "비교 대상 선택";
+                      })();
+              return (
               <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <span className="font-mono text-[var(--secondary)]">{selectedCommit.slice(0, 7)}</span>
+                <div className="flex flex-wrap items-center gap-2 text-xs min-w-0">
+                  <span className="font-mono px-1.5 py-0.5 rounded bg-[var(--hover)] text-[var(--secondary)]">
+                    {selectedCommit.slice(0, 7)}
+                  </span>
                   <span className="text-[var(--tertiary)]">→</span>
-                  <select
-                    aria-label="비교 대상"
-                    value={
-                      compareTarget === "__current__" && selectedCommit === (historyEntries[0]?.id || "")
-                        ? "__parent__"
-                        : compareTarget
-                    }
-                    onChange={(e) => setCompareTarget(e.target.value)}
-                    className="text-xs bg-zinc-100 dark:bg-zinc-800 rounded-md px-2 py-1 text-[var(--text)] focus:outline-none max-w-[260px]"
-                  >
-                    {historyEntries[0] && selectedCommit !== historyEntries[0].id && (
-                      <option value="__current__">현재 버전 ({historyEntries[0].id.slice(0, 7)})</option>
+                  <div ref={compareMenuRef} className="relative min-w-0">
+                    <button
+                      type="button"
+                      aria-label="비교 대상"
+                      aria-haspopup="listbox"
+                      aria-expanded={compareMenuOpen}
+                      onClick={() => setCompareMenuOpen((v) => !v)}
+                      className="inline-flex items-center justify-between gap-2 px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--hover)] text-xs font-medium text-[var(--text)] transition-colors max-w-[210px] sm:max-w-[280px]"
+                    >
+                      <span className="truncate">{compareLabel}</span>
+                      <ChevronDown
+                        className={`w-3.5 h-3.5 shrink-0 text-[var(--tertiary)] transition-transform ${
+                          compareMenuOpen ? "rotate-180" : ""
+                        }`}
+                      />
+                    </button>
+                    {compareMenuOpen && (
+                      <div
+                        role="listbox"
+                        aria-label="비교 대상 목록"
+                        className="absolute left-0 mt-1.5 w-[280px] sm:w-[320px] max-w-[calc(100vw-2rem)] max-h-72 overflow-y-auto thin-scroll rounded-xl bg-[var(--surface)] border border-[var(--border)] shadow-lg py-1 z-30"
+                      >
+                        {latestEntry && selectedCommit !== latestEntry.id && (
+                          <button
+                            type="button"
+                            role="option"
+                            aria-selected={effectiveCompare === "__current__"}
+                            onClick={() => {
+                              setCompareTarget("__current__");
+                              setCompareMenuOpen(false);
+                            }}
+                            className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors ${
+                              effectiveCompare === "__current__"
+                                ? "bg-[var(--selected)] text-[var(--blue)] font-medium"
+                                : "text-[var(--text)] hover:bg-[var(--hover)]"
+                            }`}
+                          >
+                            <span className="truncate">현재 버전 ({latestEntry.id.slice(0, 7)})</span>
+                            {effectiveCompare === "__current__" && <Check className="w-3.5 h-3.5 shrink-0" />}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          role="option"
+                          aria-selected={effectiveCompare === "__parent__"}
+                          onClick={() => {
+                            setCompareTarget("__parent__");
+                            setCompareMenuOpen(false);
+                          }}
+                          className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors ${
+                            effectiveCompare === "__parent__"
+                              ? "bg-[var(--selected)] text-[var(--blue)] font-medium"
+                              : "text-[var(--text)] hover:bg-[var(--hover)]"
+                          }`}
+                        >
+                          <span className="truncate">직전 대비 (이 커밋)</span>
+                          {effectiveCompare === "__parent__" && <Check className="w-3.5 h-3.5 shrink-0" />}
+                        </button>
+                        {otherEntries.length > 0 && (
+                          <div className="my-1 border-t border-[var(--border)]" />
+                        )}
+                        {otherEntries.map((e) => {
+                          const isSelected = effectiveCompare === e.id;
+                          return (
+                            <button
+                              key={e.id}
+                              type="button"
+                              role="option"
+                              aria-selected={isSelected}
+                              onClick={() => {
+                                setCompareTarget(e.id);
+                                setCompareMenuOpen(false);
+                              }}
+                              className={`w-full flex items-start justify-between gap-2 px-3 py-2 text-left transition-colors ${
+                                isSelected
+                                  ? "bg-[var(--selected)] text-[var(--blue)]"
+                                  : "text-[var(--text)] hover:bg-[var(--hover)]"
+                              }`}
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="text-xs font-medium truncate">{e.subject}</div>
+                                <div className="text-[11px] text-[var(--tertiary)] mt-0.5 flex items-center gap-1.5">
+                                  <span>{formatTime(e.at)}</span>
+                                  <span>·</span>
+                                  <span className="font-mono">{e.id.slice(0, 7)}</span>
+                                </div>
+                              </div>
+                              {isSelected && <Check className="w-3.5 h-3.5 shrink-0 mt-0.5" />}
+                            </button>
+                          );
+                        })}
+                      </div>
                     )}
-                    <option value="__parent__">직전 대비 (이 커밋)</option>
-                    {historyEntries
-                      .filter(
-                        (e, idx) =>
-                          e.id !== selectedCommit &&
-                          !(idx === 0 && selectedCommit !== e.id)
-                      )
-                      .map((e) => (
-                        <option key={e.id} value={e.id}>
-                          {e.id.slice(0, 7)} · {formatTime(e.at)} · {e.subject.slice(0, 22)}
-                        </option>
-                      ))}
-                  </select>
+                  </div>
                 </div>
                 <button
                   type="button"
@@ -951,26 +1106,13 @@ export const DocView: React.FC<DocViewProps> = ({
                   <span>되돌리기</span>
                 </button>
               </div>
-            )}
-            <pre className="text-xs font-mono leading-relaxed p-4 rounded-lg bg-[var(--surface-soft)] overflow-x-auto">
-              {(diffText || "변경 없음").split("\n").map((line, i) => {
-                const cls = line.startsWith("+") && !line.startsWith("+++")
-                  ? "text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 block px-1 -mx-1"
-                  : line.startsWith("-") && !line.startsWith("---")
-                  ? "text-red-700 dark:text-red-400 bg-red-500/10 block px-1 -mx-1"
-                  : line.startsWith("@@")
-                  ? "text-[var(--blue)] block"
-                  : "text-[var(--secondary)] block";
-                return (
-                  <span key={i} className={cls}>
-                    {line || " "}
-                  </span>
-                );
-              })}
-            </pre>
+              );
+            })()}
+            <DiffView diffText={diffText} showFileHeaders={false} />
           </div>
         </div>
-      )}
+        );
+      })()}
     </div>
   );
 };
