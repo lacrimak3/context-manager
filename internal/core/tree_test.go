@@ -5,44 +5,29 @@ import (
 	"testing"
 )
 
-func TestWorkspaceTreeSpecTasksAndRawSave(t *testing.T) {
+func TestWorkspaceTreeAndRawSave(t *testing.T) {
 	h := testHome(t)
-	_, err := h.WriteConcept("demo", "arch/backend/api.md", ConceptInput{
+	_, err := h.WriteDoc("demo", "arch/backend/api.md", DocInput{
 		Type:  Some("concept"),
 		Title: Some("API 설계"),
 		Body:  Some("# API 설계\n\n초안 본문\n"),
 		By:    "human",
 	})
 	check(t, err)
-
-	sp, err := h.SpecAdd("demo", "redesign", "웹 개편", SpecInput{
-		Intent: Some("트리 탐색과 스펙 통합"),
+	_, err = h.WriteDoc("demo", "specs/redesign/spec.md", DocInput{
+		Type:   Some("spec"),
+		Title:  Some("웹 개편"),
+		Status: Some("draft"),
+		Body:   Some("# 웹 개편\n"),
 		By:     "human",
 	})
 	check(t, err)
 
-	tk, err := h.TaskAdd("demo", "사이드바 구현", TaskInput{
-		Spec: Some(sp.ID),
-		Goal: Some("좌측 트리 구현"),
-		By:   "human",
-	})
-	check(t, err)
-	if !strings.HasPrefix(tk.Path, "specs/demo/redesign/tasks/") {
-		t.Fatalf("expected spec-bound task inside spec folder, got %s", tk.Path)
-	}
-
 	tree, err := h.WorkspaceTree("demo")
 	check(t, err)
 	equal(t, tree.ID, "demo")
-	if len(tree.Knowledge) == 0 || tree.Knowledge[0].Kind != "folder" || tree.Knowledge[0].Name != "arch" {
-		t.Fatalf("expected nested arch folder, got %+v", tree.Knowledge)
-	}
-	arch := tree.Knowledge[0]
-	if len(arch.Children) == 0 || arch.Children[0].Name != "backend" {
-		t.Fatalf("expected backend subfolder, got %+v", arch.Children)
-	}
-	if len(tree.Specs) != 1 || tree.Specs[0].Spec.ID != "redesign" || len(tree.Specs[0].Tasks) != 1 {
-		t.Fatalf("expected 1 spec group with 1 task, got %+v", tree.Specs)
+	if len(tree.Nodes) == 0 || tree.Nodes[0].Kind != "folder" || tree.Nodes[0].Name != "arch" {
+		t.Fatalf("expected nested arch folder, got %+v", tree.Nodes)
 	}
 
 	doc, err := h.Read("arch/backend/api.md", "demo")

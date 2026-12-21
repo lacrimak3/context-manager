@@ -4,7 +4,7 @@ This workspace develops the Go `ctm` CLI. Use `workspace` for the unit of workin
 
 ## User-facing documentation
 
-사용자용 문서는 CTM 안에서 보는 명령 도움말(`-h`), `ctm setup` 출력, 명령이 출력하는 안내(`internal/core/builtin`), 웹 도움말과 그 안의 템플릿·예시다.
+사용자용 문서는 CTM 안에서 보는 명령 도움말(`-h`), `ctm setup` 출력, 명령이 출력하는 안내(`internal/core/builtin`), 플러그인 가이드(`ctm <플러그인> guide`), 웹 도움말과 그 안의 템플릿·예시다.
 
 - 사용자용 문서는 현재 사용자가 해야 할 행동과 결과만 설명한다. 불필요한 배경, 구현 상세, 변경 이력, 반복 설명을 넣지 않는다. 내부 시스템 경로는 노출하지 않는다.
 - `ctm setup`이 출력하는 에이전트 템플릿은 처음 읽는 에이전트에게 필요한 최소 맥락과 진입 명령만 담는다. 기능을 추가할 때마다 상세 설명을 덧붙여 길게 늘리지 않는다.
@@ -25,15 +25,21 @@ Before creating or changing web layouts, navigation, controls, or UI copy, follo
 
 - Keep README-linked usage and development documents in the repository. Investigation, design, and decision records belong in CTM memory.
 - Implement the CLI in pure Go. Use Git for history and approval; do not add a database, index, or model unless plain files stop being enough.
-- Ship one ctm executable with embedded instructions and web assets. ctm installs no skills of its own.
+- Ship one ctm executable with embedded instructions, plugin guides, and web assets. ctm installs no skills of its own.
 - Keep Markdown files and explicit settings as the source of truth. Anything derived must be rebuildable, and losing ctm's bookkeeping under `.ctm/` must lose no memory.
-- Keep all domain rules, validation, search query parsing, 3-way base-commit merge, and lifecycle transitions in `internal/core`. `internal/cli` and `internal/web` are thin adapters (import boundaries are enforced by `internal/lint`).
+- Structure the backend in three tiers:
+  - `internal/store`: pure Markdown file I/O, lossless YAML frontmatter parsing/serialization (`Doc.Meta`), markdown links, generic `List`/`Search` with arbitrary frontmatter filtering (`Meta`), Git history, and 3-way `base` merge.
+  - `internal/okf`: OKF v0.3 standard fields, trust tier (`unverified`, `machine-confirmed`, `human-reviewed`, `demoted`, `stale`), `index.md` rendering, and base validation.
+  - `internal/core`: `Home` facade, `Doc`, skill library, bindings, and plugin interfaces/registry (`Plugin`, `WriteChecker`, `WebPlugin`). `internal/core` must never import `internal/plugins`, `internal/cli`, or `internal/web`.
+  - `internal/plugins/*`: domain plugins (default `spec`, `task`, wired via `internal/plugins/defaults`).
+  - `internal/cli`, `internal/web`: thin adapters with no concrete plugin imports (boundaries enforced by `internal/lint/imports_test.go`).
 - Every command works directly on the home folder. `ctm web` is a thin HTTP/UI adapter over `internal/core`; no command depends on it running. Missing a subcommand is a usage error, and there is no stdin command loop.
-- Home content has three OKF v0.3 layers decided by folder: `knowledge/` (knowledge bundle), `specs/` (in-progress change specs), and `tasks/` (execution tasks). All changes commit immediately to Git; trust tiers (`unverified`, `machine-confirmed`, `human-reviewed`) are computed from `verified[].at >= generated.at`.
-- Use structured write contracts in CLI, and route web raw-markdown saves (`SaveRawDoc`) and structured lifecycle/checklist actions through `internal/core` so frontmatter, `index.md` sync, and Git commits stay consistent. Concurrent edit protection uses optional `base` commit 3-way merge. `done` transitions go only through rule-validated completion paths, while reopening from `done` is allowed across all interfaces.
+- All documents live under a single `knowledge/` layer (`knowledge/shared/` and `knowledge/workspaces/<ws>/`). Domain semantics (`spec`, `task`) are implemented solely by plugins via `Match`, `Guide`, `Inspect`, `Validate`, optional `CheckWrite` (blocking on `error` issues, warning on `warning` issues), optional `cli.CommandPlugin`, and optional `WebPlugin`.
+- All changes commit immediately to Git. Concurrent edit protection uses optional `base` commit 3-way merge. `TransformRawDoc` provides atomic locked read-modify-write for plugin web actions.
 - Do not distinguish people from agents by how a command is run. A person's control is seeing what was decided, verifying, and undoing it via Git history.
 - The skill library keeps received sources unmodified and exposes only enabled skills. Only touch links that ctm created in an agent's skill folder.
 - Record workspace selection in machine-local bindings (`ctm bind`), agent instructions, or command arguments. Do not add per-workspace configuration files inside project directories.
-- Do not write comments in code (Go, JS, CSS, HTML). Only Go directives such as `//go:embed` are allowed. `go test ./...` fails on any other comment.
+- Do not write comments in code (Go, JS, CSS, HTML, TS, TSX). Only Go directives such as `//go:embed` are allowed. `go test ./...` fails on any other comment.
 - `ctm web` supports runtime `--base-path` (e.g. `/ctm`). In `web/src/`, never hardcode root-relative `/...` URLs or concatenate a raw base string; always go through `api.ts`, `nav.ts`, or `appPath()` in `web/src/base.ts`.
-- Run formatting, linting, and meaningful behavior tests for implementation changes.
+- Keep core frontend components (`App.tsx`, `Sidebar.tsx`, `DocView.tsx`, `Modals.tsx`, `OtherViews.tsx`) free of concrete domain plugin logic; register domain views, sidebar sections, tree decorators, document extensions, and creation templates in `web/src/plugins/`.
+- Run formatting, linting, frontend build, and meaningful behavior tests for implementation changes.

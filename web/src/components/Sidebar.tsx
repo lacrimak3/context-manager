@@ -1,13 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   BookOpen,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
   ChevronsUpDown,
-  Circle,
-  CircleDashed,
-  CircleDot,
   FileText,
   Folder,
   FolderOpen,
@@ -25,27 +21,28 @@ import {
   Star,
   Sun,
   Trash2,
-  XCircle,
 } from "lucide-react";
-import type { OverviewSpace, SpecGroup, Task, ThemeChoice, TreeNode, WorkspaceTree } from "../types";
+import type { OverviewSpace, ThemeChoice, TreeNode, WorkspaceTree } from "../types";
 import { docHref, spaceHref, spaClick, viewHref } from "../nav";
-
-export type NavView = "overview" | "doc" | "specs" | "attention" | "skills" | "help";
+import { allCreateTemplates, allSidebarSections, decorateTreeNode } from "../plugins/registry";
+import type { PluginHostActions } from "../plugins/types";
 
 interface SidebarProps {
   spaces: OverviewSpace[];
   activeSpace: string;
   tree: WorkspaceTree | null;
   loadingTree: boolean;
-  activeView: NavView;
+  activeView: string;
   activeDocPath: string;
   attentionCount: number;
+  refreshTick: number;
   theme: ThemeChoice;
+  host: PluginHostActions;
   onSelectSpace: (space: string) => void;
   onSelectDoc: (path: string) => void;
-  onSelectView: (view: NavView) => void;
+  onSelectView: (view: string) => void;
   onOpenSearch: () => void;
-  onOpenCreate: (kind: "doc" | "folder" | "spec" | "task", opts?: { folder?: string; specId?: string }) => void;
+  onOpenCreate: (kind: string, opts?: { folder?: string; meta?: Record<string, string> }) => void;
   onDeleteDoc: (path: string, label: string) => void;
   onDeleteFolder: (path: string, name: string, docCount?: number) => void;
   onCycleTheme: () => void;
@@ -58,10 +55,6 @@ function statusDotColor(status?: string, demoted?: boolean, trust?: string): str
   switch (status) {
     case "done":
       return "bg-emerald-500";
-    case "doing":
-      return "bg-indigo-500";
-    case "waiting":
-      return "bg-amber-500";
     case "deprecated":
       return "bg-zinc-400";
     case "draft":
@@ -70,21 +63,6 @@ function statusDotColor(status?: string, demoted?: boolean, trust?: string): str
       return trust === "human-reviewed" ? "bg-emerald-500" : "bg-zinc-400";
     default:
       return "bg-zinc-400";
-  }
-}
-
-export function TaskStatusIcon({ status, className = "w-3.5 h-3.5 shrink-0" }: { status: string; className?: string }) {
-  switch (status) {
-    case "done":
-      return <CheckCircle2 className={`${className} text-emerald-500`} />;
-    case "doing":
-      return <CircleDot className={`${className} text-indigo-500`} />;
-    case "waiting":
-      return <CircleDashed className={`${className} text-amber-500`} />;
-    case "deprecated":
-      return <XCircle className={`${className} text-zinc-400`} />;
-    default:
-      return <Circle className={`${className} text-zinc-400`} />;
   }
 }
 
@@ -110,7 +88,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   activeView,
   activeDocPath,
   attentionCount,
+  refreshTick,
   theme,
+  host,
   onSelectSpace,
   onSelectDoc,
   onSelectView,
@@ -123,10 +103,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCloseMobile,
 }) => {
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
-  const [expandedSpecs, setExpandedSpecs] = useState<Record<string, boolean>>({});
-  const [showKnowledge, setShowKnowledge] = useState(true);
-  const [showSpecs, setShowSpecs] = useState(true);
-  const [showClosedSpecs, setShowClosedSpecs] = useState(false);
+  const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>({});
+  const [showDocs, setShowDocs] = useState(true);
   const [contextMenu, setContextMenu] = useState<{
     kind: "folder" | "doc";
     path: string;
@@ -137,35 +115,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
     y: number;
   } | null>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!contextMenu) return;
-    const onDown = (e: MouseEvent) => {
-      if (contextMenuRef.current && !contextMenuRef.current.contains(e.target as Node)) {
-        setContextMenu(null);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setContextMenu(null);
-    };
-    document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [contextMenu]);
-
-  const openMenuAt = (
-    item: { kind: "folder" | "doc"; path: string; name: string; relFolder?: string; docCount?: number },
-    x: number,
-    y: number
-  ) => {
-    const clampedX = Math.max(8, Math.min(x, window.innerWidth - 176));
-    const clampedY = Math.max(8, Math.min(y, window.innerHeight - 168));
-    setContextMenu({ ...item, x: clampedX, y: clampedY });
-  };
-  const [showOrphans, setShowOrphans] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [spaceFilter, setSpaceFilter] = useState("");
   const [pinnedSpaces, setPinnedSpaces] = useState<string[]>(() => {
@@ -186,6 +135,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
   });
   const switcherRef = useRef<HTMLDivElement>(null);
   const filterInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (contextMenuRef.current && !contextMenuRef.current.contains(e.target as Node)) {
+        setContextMenu(null);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setContextMenu(null);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [contextMenu]);
 
   useEffect(() => {
     if (!activeSpace) return;
@@ -217,6 +184,34 @@ export const Sidebar: React.FC<SidebarProps> = ({
       document.removeEventListener("keydown", onKey);
     };
   }, [switcherOpen]);
+
+  useEffect(() => {
+    if (!tree || !activeDocPath) return;
+    const ancestors = collectAncestorFolders(tree.nodes || [], activeDocPath);
+    if (ancestors.length > 0) {
+      setExpandedFolders((prev) => {
+        const next = { ...prev };
+        let changed = false;
+        for (const p of ancestors) {
+          if (!next[p]) {
+            next[p] = true;
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }
+  }, [tree, activeDocPath]);
+
+  const openMenuAt = (
+    item: { kind: "folder" | "doc"; path: string; name: string; relFolder?: string; docCount?: number },
+    x: number,
+    y: number,
+  ) => {
+    const clampedX = Math.max(8, Math.min(x, window.innerWidth - 176));
+    const clampedY = Math.max(8, Math.min(y, window.innerHeight - 168));
+    setContextMenu({ ...item, x: clampedX, y: clampedY });
+  };
 
   const togglePin = (id: string) => {
     setPinnedSpaces((prev) => {
@@ -253,6 +248,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
         .filter((s): s is OverviewSpace => Boolean(s)),
     [recentSpaces, pinnedSpaces, spaceMap],
   );
+
+  const visibleNodes = tree?.nodes || [];
+
+  const sidebarSections = useMemo(
+    () => (activeSpace ? allSidebarSections(activeSpace) : []),
+    [activeSpace],
+  );
+
+  const createTemplates = useMemo(() => allCreateTemplates(), []);
 
   const renderSpaceRow = (s: OverviewSpace) => {
     const isPinned = pinnedSpaces.includes(s.id);
@@ -300,63 +304,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
     );
   };
 
-  useEffect(() => {
-    if (!tree || !activeDocPath) return;
-    const ancestors = collectAncestorFolders(tree.knowledge, activeDocPath);
-    if (ancestors.length > 0) {
-      setExpandedFolders((prev) => {
-        const next = { ...prev };
-        let changed = false;
-        for (const p of ancestors) {
-          if (!next[p]) {
-            next[p] = true;
-            changed = true;
-          }
-        }
-        return changed ? next : prev;
-      });
-    }
-    for (const grp of tree.specs) {
-      if (grp.tasks.some((t) => t.path === activeDocPath)) {
-        setExpandedSpecs((prev) => (prev[grp.spec.id] ? prev : { ...prev, [grp.spec.id]: true }));
-        if (grp.spec.status === "done" || grp.spec.status === "deprecated") {
-          setShowClosedSpecs(true);
-        }
-      }
-    }
-  }, [tree, activeDocPath]);
-
-  const toggleFolder = (path: string) => {
-    setExpandedFolders((prev) => ({ ...prev, [path]: !prev[path] }));
-  };
-
-  const toggleSpec = (id: string) => {
-    setExpandedSpecs((prev) => ({ ...prev, [id]: !prev[id] }));
-  };
-
   const handleDocClick = (path: string) => {
     onSelectDoc(path);
     onCloseMobile?.();
   };
 
-  const handleViewClick = (view: NavView) => {
+  const handleViewClick = (view: string) => {
     onSelectView(view);
     onCloseMobile?.();
   };
 
-  const activeSpecs: SpecGroup[] = [];
-  const closedSpecs: SpecGroup[] = [];
-  if (tree) {
-    for (const grp of tree.specs) {
-      if (grp.spec.status === "done" || grp.spec.status === "deprecated") {
-        closedSpecs.push(grp);
-      } else {
-        activeSpecs.push(grp);
-      }
-    }
-  }
-
-  const renderKnowledgeNode = (node: TreeNode, depth: number) => {
+  const renderTreeNode = (node: TreeNode, depth: number) => {
     const padLeft = 10 + depth * 14;
     if (node.kind === "folder") {
       const open = !!expandedFolders[node.path];
@@ -373,7 +331,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div
             className="group flex items-center gap-1 pr-1 py-1 rounded-md text-[13px] text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800/70 cursor-pointer select-none"
             style={{ paddingLeft: `${padLeft}px` }}
-            onClick={() => toggleFolder(node.path)}
+            onClick={() => setExpandedFolders((prev) => ({ ...prev, [node.path]: !prev[node.path] }))}
             onContextMenu={(e) => {
               e.preventDefault();
               openMenuAt(folderItem, e.clientX, e.clientY);
@@ -409,13 +367,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </button>
           </div>
           {open && node.children && node.children.length > 0 && (
-            <div>{node.children.map((child) => renderKnowledgeNode(child, depth + 1))}</div>
+            <div>{node.children.map((child) => renderTreeNode(child, depth + 1))}</div>
           )}
         </div>
       );
     }
 
     const isActive = activeView === "doc" && activeDocPath === node.path;
+    const dec = decorateTreeNode(node);
     const isDeprecated = node.status === "deprecated";
     const bareName = node.name.replace(/\.(md|markdown)$/i, "");
     const showTitle = Boolean(node.title && node.title !== node.name && node.title !== bareName);
@@ -443,8 +402,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
           style={{ paddingLeft: `${padLeft + 14}px` }}
           className="flex items-center gap-1.5 flex-1 min-w-0 py-1 text-left text-[13px]"
         >
-          <FileText className={`w-3.5 h-3.5 shrink-0 ${isActive ? "text-indigo-500" : "text-zinc-400 dark:text-zinc-500"}`} />
-          <span className={`truncate shrink-0 max-w-[65%] ${isDeprecated ? "line-through opacity-60" : ""}`}>
+          {dec?.icon ?? (
+            <FileText className={`w-3.5 h-3.5 shrink-0 ${isActive ? "text-indigo-500" : "text-zinc-400 dark:text-zinc-500"}`} />
+          )}
+          <span className={`truncate shrink-0 max-w-[65%] ${isDeprecated || dec?.strikethrough ? "line-through opacity-60" : ""}`}>
             {node.name}
           </span>
           {showTitle && (
@@ -452,6 +413,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               {node.title}
             </span>
           )}
+          {dec?.badge}
           {(node.demoted || node.status === "draft") && (
             <span
               className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusDotColor(node.status, node.demoted, node.trust)}`}
@@ -470,102 +432,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
         >
           <MoreHorizontal className="w-3.5 h-3.5" />
         </button>
-      </div>
-    );
-  };
-
-  const renderSpecGroup = (grp: SpecGroup) => {
-    const sp = grp.spec;
-    const open = !!expandedSpecs[sp.id];
-    const isSpecActive = activeView === "doc" && activeDocPath === sp.path;
-    const doneTasks = grp.tasks.filter((t) => t.status === "done").length;
-    const totalTasks = grp.tasks.length;
-    return (
-      <div key={sp.id}>
-        <div
-          className={`flex items-center gap-1 pl-2 pr-1 py-1 rounded-md text-[13px] transition-colors ${
-            isSpecActive
-              ? "bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300 font-medium"
-              : "text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800/70"
-          }`}
-        >
-          <button
-            type="button"
-            aria-label={open ? "작업 접기" : "작업 펼치기"}
-            onClick={() => toggleSpec(sp.id)}
-            className="p-0.5 rounded hover:bg-zinc-200/80 dark:hover:bg-zinc-700/80 text-zinc-400 shrink-0"
-          >
-            {open ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-          </button>
-          <a
-            href={docHref(sp.path, activeSpace)}
-            onClick={spaClick(() => handleDocClick(sp.path))}
-            className="flex items-center gap-1.5 flex-1 min-w-0 text-left"
-          >
-            <span className={`w-2 h-2 rounded-full shrink-0 ${statusDotColor(sp.status, sp.demoted, sp.trust)}`} />
-            <span className={`truncate flex-1 ${sp.status === "deprecated" ? "line-through opacity-60" : ""}`}>
-              {sp.title || sp.id}
-            </span>
-          </a>
-          {totalTasks > 0 && (
-            <span className="text-[11px] px-1.5 py-0.2 rounded-full bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400 tabular-nums shrink-0">
-              {doneTasks}/{totalTasks}
-            </span>
-          )}
-          <button
-            type="button"
-            aria-label="이 스펙에 작업 추가"
-            onClick={(e) => {
-              e.stopPropagation();
-              onOpenCreate("task", { specId: sp.id });
-            }}
-            className="flex items-center justify-center w-5 h-5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 shrink-0"
-          >
-            <Plus className="w-3 h-3" />
-          </button>
-        </div>
-        {open && (
-          <div className="ml-4 pl-2 border-l border-zinc-200 dark:border-zinc-800 my-0.5 space-y-0.5">
-            {grp.tasks.length === 0 ? (
-              <div className="px-2 py-1 text-[12px] text-zinc-400 dark:text-zinc-500 flex items-center justify-between">
-                <span>작업 없음</span>
-                <button
-                  type="button"
-                  onClick={() => onOpenCreate("task", { specId: sp.id })}
-                  className="text-indigo-600 dark:text-indigo-400 hover:underline"
-                >
-                  + 추가
-                </button>
-              </div>
-            ) : (
-              grp.tasks.map((task: Task) => {
-                const isTaskActive = activeView === "doc" && activeDocPath === task.path;
-                return (
-                  <a
-                    key={task.path}
-                    href={docHref(task.path, activeSpace)}
-                    onClick={spaClick(() => handleDocClick(task.path))}
-                    className={`w-full flex items-center gap-1.5 px-2 py-1 rounded-md text-left text-[12.5px] transition-colors ${
-                      isTaskActive
-                        ? "bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300 font-medium"
-                        : "text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800/70"
-                    }`}
-                  >
-                    <TaskStatusIcon status={task.status} className="w-3.5 h-3.5 shrink-0" />
-                    <span className={`truncate flex-1 ${task.status === "done" || task.status === "deprecated" ? "line-through opacity-60" : ""}`}>
-                      {task.title || task.id}
-                    </span>
-                    {task.check_total > 0 && (
-                      <span className="text-[10.5px] text-zinc-400 tabular-nums shrink-0">
-                        {task.check_done}/{task.check_total}
-                      </span>
-                    )}
-                  </a>
-                );
-              })
-            )}
-          </div>
-        )}
       </div>
     );
   };
@@ -677,7 +543,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
         <button
           type="button"
-          onClick={onOpenSearch}
+          onClick={() => {
+            onOpenSearch();
+            onCloseMobile?.();
+          }}
           className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-xs text-zinc-500 dark:text-zinc-400 bg-zinc-100/80 dark:bg-zinc-800/80 hover:bg-zinc-200/70 dark:hover:bg-zinc-800 transition-colors"
         >
           <Search className="w-3.5 h-3.5 shrink-0" />
@@ -713,12 +582,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <div className="flex items-center justify-between px-1.5 mb-1">
                 <button
                   type="button"
-                  onClick={() => setShowKnowledge((v) => !v)}
+                  onClick={() => setShowDocs((v) => !v)}
                   className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200"
                 >
-                  {showKnowledge ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                  {showDocs ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
                   <BookOpen className="w-3 h-3" />
-                  <span>지식</span>
+                  <span>문서</span>
                 </button>
                 <div className="flex items-center gap-0.5">
                   <button
@@ -731,7 +600,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   </button>
                   <button
                     type="button"
-                    aria-label="새 지식 문서"
+                    aria-label="새 문서"
                     onClick={() => onOpenCreate("doc")}
                     className="p-0.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500"
                   >
@@ -739,12 +608,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   </button>
                 </div>
               </div>
-              {showKnowledge && (
+              {showDocs && (
                 <div className="space-y-0.5">
                   {loadingTree && !tree ? (
                     <div className="px-3 py-2 text-xs text-zinc-400">불러오는 중</div>
-                  ) : tree && tree.knowledge.length > 0 ? (
-                    tree.knowledge.map((node) => renderKnowledgeNode(node, 0))
+                  ) : visibleNodes.length > 0 ? (
+                    visibleNodes.map((node) => renderTreeNode(node, 0))
                   ) : (
                     <div className="px-3 py-1.5 text-xs text-zinc-400">문서 없음</div>
                   )}
@@ -752,101 +621,64 @@ export const Sidebar: React.FC<SidebarProps> = ({
               )}
             </div>
 
-            {activeSpace !== "shared" && (
-              <div>
-                <div className="flex items-center justify-between px-1.5 mb-1">
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => setShowSpecs((v) => !v)}
-                      className="text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
-                      aria-label="스펙 목록 접기/펼치기"
-                    >
-                      {showSpecs ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
-                    </button>
-                    <a
-                      href={viewHref("specs", activeSpace)}
-                      onClick={spaClick(() => handleViewClick("specs"))}
-                      className={`flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider transition-colors ${
-                        activeView === "specs"
-                          ? "text-indigo-600 dark:text-indigo-400"
-                          : "text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200"
-                      }`}
-                    >
-                      <LayoutGrid className="w-3 h-3" />
-                      <span>스펙 & 작업</span>
-                    </a>
-                  </div>
-                  <button
-                    type="button"
-                    title="새 스펙"
-                    aria-label="새 스펙"
-                    onClick={() => onOpenCreate("spec")}
-                    className="p-0.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-                {showSpecs && (
-                  <div className="space-y-0.5">
-                    {activeSpecs.length === 0 && closedSpecs.length === 0 ? (
-                      <div className="px-3 py-1.5 text-xs text-zinc-400">스펙 없음</div>
-                    ) : (
-                      <>
-                        {activeSpecs.map(renderSpecGroup)}
-                        {closedSpecs.length > 0 && (
-                          <div className="pt-1">
-                            <button
-                              type="button"
-                              onClick={() => setShowClosedSpecs((v) => !v)}
-                              className="w-full flex items-center gap-1.5 px-2 py-1 text-[11.5px] text-zinc-400 dark:text-zinc-500 hover:text-zinc-600 dark:hover:text-zinc-300"
-                            >
-                              {showClosedSpecs ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
-                              <span>완료 · 폐기 ({closedSpecs.length})</span>
-                            </button>
-                            {showClosedSpecs && <div className="space-y-0.5 mt-0.5">{closedSpecs.map(renderSpecGroup)}</div>}
-                          </div>
-                        )}
-                      </>
-                    )}
-                    {tree && tree.orphan_tasks.length > 0 && (
-                      <div className="pt-1">
-                        <button
-                          type="button"
-                          onClick={() => setShowOrphans((v) => !v)}
-                          className="w-full flex items-center gap-1.5 px-2 py-1 text-[11.5px] text-zinc-400 dark:text-zinc-500 hover:text-zinc-600 dark:hover:text-zinc-300"
+            {sidebarSections.map((sec) => {
+              const isOpen = expandedSections[sec.id] !== false;
+              const matchCreate = sec.createKind ? createTemplates.find((t) => t.kind === sec.createKind) : undefined;
+              return (
+                <div key={sec.id}>
+                  <div className="flex items-center justify-between px-1.5 mb-1">
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setExpandedSections((prev) => ({ ...prev, [sec.id]: !isOpen }))}
+                        className="text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+                        aria-label={`${sec.title} 접기/펼치기`}
+                      >
+                        {isOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                      </button>
+                      {sec.viewId ? (
+                        <a
+                          href={viewHref(sec.viewId, activeSpace)}
+                          onClick={spaClick(() => handleViewClick(sec.viewId!))}
+                          className={`flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider transition-colors ${
+                            activeView === sec.viewId
+                              ? "text-indigo-600 dark:text-indigo-400"
+                              : "text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200"
+                          }`}
                         >
-                          {showOrphans ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
-                          <span>미연결 작업 ({tree.orphan_tasks.length})</span>
-                        </button>
-                        {showOrphans && (
-                          <div className="space-y-0.5 mt-0.5 pl-2">
-                            {tree.orphan_tasks.map((task) => {
-                              const isTaskActive = activeView === "doc" && activeDocPath === task.path;
-                              return (
-                                <a
-                                  key={task.path}
-                                  href={docHref(task.path, activeSpace)}
-                                  onClick={spaClick(() => handleDocClick(task.path))}
-                                  className={`w-full flex items-center gap-1.5 px-2 py-1 rounded-md text-left text-[12.5px] ${
-                                    isTaskActive
-                                      ? "bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300 font-medium"
-                                      : "text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800/70"
-                                  }`}
-                                >
-                                  <TaskStatusIcon status={task.status} />
-                                  <span className="truncate flex-1">{task.title || task.id}</span>
-                                </a>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
+                          <LayoutGrid className="w-3 h-3" />
+                          <span>{sec.title}</span>
+                        </a>
+                      ) : (
+                        <span className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                          {sec.title}
+                        </span>
+                      )}
+                    </div>
+                    {matchCreate && (
+                      <button
+                        type="button"
+                        title={matchCreate.label}
+                        aria-label={matchCreate.label}
+                        onClick={() => onOpenCreate(matchCreate.kind)}
+                        className="p-0.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
                     )}
                   </div>
-                )}
-              </div>
-            )}
+                  {isOpen &&
+                    sec.render({
+                      activeSpace,
+                      activeView,
+                      activeDocPath,
+                      refreshTick,
+                      host,
+                      closeMobile: onCloseMobile,
+                    })}
+                </div>
+              );
+            })}
           </>
         )}
       </div>

@@ -10,10 +10,12 @@ import {
   RotateCcw,
 } from "lucide-react";
 import { apiGet, apiPost } from "../api";
-import type { AttentionData, HelpData, OverviewSpace, SkillBrowseData, ToastTone } from "../types";
+import type { AttentionData, GuideDoc, HelpData, HelpPage, OverviewSpace, SkillBrowseData, ToastTone } from "../types";
 import { docHref, skillHref, spaceHref, spaClick } from "../nav";
 import { DiffView } from "./DiffView";
 import { useMermaid } from "../mermaid";
+import { findPlugin, getPlugins } from "../plugins/registry";
+import type { PluginHelpItem } from "../plugins/types";
 
 export const OverviewView: React.FC<{
   spaces: OverviewSpace[];
@@ -23,7 +25,7 @@ export const OverviewView: React.FC<{
   return (
     <div className="max-w-3xl mx-auto px-6 py-7">
       <div className="flex items-center justify-between gap-3 mb-4">
-        <h1 className="text-2xl font-bold tracking-tight">지식</h1>
+        <h1 className="text-2xl font-bold tracking-tight">문서</h1>
         <div className="flex items-center gap-1">
           <a
             href={docHref("knowledge/index.md")}
@@ -36,38 +38,38 @@ export const OverviewView: React.FC<{
       </div>
 
       <div className="border-t border-[var(--border)] divide-y divide-[var(--border)]">
-        {spaces.map((sp) => (
-          <a
-            key={sp.id}
-            href={spaceHref(sp.id)}
-            onClick={spaClick(() => onSelectSpace(sp.id))}
-            className="w-full flex items-center gap-3 py-3.5 px-2 hover:bg-[var(--hover)] rounded-lg text-left transition-colors"
-          >
-            <Folder className="w-5 h-5 text-[var(--tertiary)] shrink-0" />
-            <div className="flex-1 min-w-0">
-              <div className="flex items-center gap-2">
-                <span className="text-[15px] font-semibold truncate">
-                  {sp.id === "shared" ? "shared" : sp.id}
-                </span>
-                {sp.attention > 0 && (
-                  <span className="text-[11px] px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 font-semibold tabular-nums">
-                    확인 {sp.attention}
-                  </span>
-                )}
+        {spaces.map((sp) => {
+          const typeEntries = Object.entries(sp.by_type || {}).sort(([a], [b]) => a.localeCompare(b));
+          return (
+            <a
+              key={sp.id}
+              href={spaceHref(sp.id)}
+              onClick={spaClick(() => onSelectSpace(sp.id))}
+              className="w-full flex items-center gap-3 py-3.5 px-2 hover:bg-[var(--hover)] rounded-lg text-left transition-colors"
+            >
+              <Folder className="w-5 h-5 text-[var(--tertiary)] shrink-0" />
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="text-[15px] font-semibold truncate">{sp.id}</span>
+                  {sp.attention > 0 && (
+                    <span className="text-[11px] px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 font-semibold tabular-nums">
+                      확인 {sp.attention}
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--tertiary)] tabular-nums mt-0.5">
+                  <span>문서 {sp.docs}</span>
+                  {typeEntries.map(([t, n]) => (
+                    <span key={t}>
+                      {t} {n}
+                    </span>
+                  ))}
+                </div>
               </div>
-              <div className="flex items-center gap-3 text-xs text-[var(--tertiary)] tabular-nums mt-0.5">
-                <span>지식 {sp.docs}</span>
-                {sp.id !== "shared" && (
-                  <>
-                    <span>스펙 {sp.specs}</span>
-                    <span>작업 {sp.tasks}</span>
-                  </>
-                )}
-              </div>
-            </div>
-            <ChevronRight className="w-4 h-4 text-[var(--tertiary)] shrink-0" />
-          </a>
-        ))}
+              <ChevronRight className="w-4 h-4 text-[var(--tertiary)] shrink-0" />
+            </a>
+          );
+        })}
       </div>
     </div>
   );
@@ -89,6 +91,8 @@ export const AttentionView: React.FC<{
     try {
       const res = await apiGet<AttentionData>("attention");
       setData(res);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : "확인 목록을 불러올 수 없습니다", "error");
     } finally {
       if (!silent) setLoading(false);
     }
@@ -99,10 +103,14 @@ export const AttentionView: React.FC<{
   }, [refreshTick]);
 
   const verifyOne = async (path: string) => {
-    await apiPost("doc-verify", { path, by: "human" });
-    onToast("확인 표시했습니다");
-    await load();
-    onRefresh();
+    try {
+      await apiPost("doc-verify", { path, by: "human" });
+      onToast("확인 표시했습니다");
+      await load();
+      onRefresh();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : "확인 표시에 실패했습니다", "error");
+    }
   };
 
   const openDiff = async (id: string) => {
@@ -111,18 +119,26 @@ export const AttentionView: React.FC<{
       setCommitDiff("");
       return;
     }
-    setSelectedCommit(id);
-    const res = await apiGet<{ diff: string }>("history-diff", { id });
-    setCommitDiff(res.diff || "");
+    try {
+      setSelectedCommit(id);
+      const res = await apiGet<{ diff: string }>("history-diff", { id });
+      setCommitDiff(res.diff || "");
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : "변경 내용을 불러올 수 없습니다", "error");
+    }
   };
 
   const revert = async (id: string) => {
     if (!window.confirm("이 커밋을 되돌릴까요?")) return;
-    await apiPost("history-revert", { id });
-    onToast("되돌렸습니다");
-    setSelectedCommit("");
-    await load();
-    onRefresh();
+    try {
+      await apiPost("history-revert", { id });
+      onToast("되돌렸습니다");
+      setSelectedCommit("");
+      await load();
+      onRefresh();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : "되돌리기에 실패했습니다", "error");
+    }
   };
 
   if (loading && !data) {
@@ -172,6 +188,20 @@ export const AttentionView: React.FC<{
           </div>
         )}
       </section>
+
+      {data && data.skills && data.skills.length > 0 && (
+        <section>
+          <h2 className="text-sm font-semibold mb-2">스킬 업데이트 ({data.skills.length})</h2>
+          <div className="border-t border-[var(--border)] divide-y divide-[var(--border)]">
+            {data.skills.map((sk) => (
+              <div key={sk.source} className="py-2.5 px-1 text-xs">
+                <div className="font-medium">{sk.source}</div>
+                {sk.summary && <div className="text-[var(--tertiary)] mt-0.5">{sk.summary}</div>}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {data && data.issues.length > 0 && (
         <section>
@@ -492,13 +522,28 @@ export const SkillsView: React.FC<{
   );
 };
 
+interface MergedPluginHelp {
+  name: string;
+  guide?: GuideDoc;
+  commands: HelpPage[];
+  items: PluginHelpItem[];
+}
+
 export const HelpView: React.FC = () => {
   const [data, setData] = useState<HelpData | null>(null);
+  const [helpError, setHelpError] = useState("");
   const [section, setSection] = useState<string>("setup");
   const contentRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    apiGet<HelpData>("help").then(setData).catch(() => {});
+    apiGet<HelpData>("help")
+      .then((res) => {
+        setData(res);
+        setHelpError("");
+      })
+      .catch((err) => {
+        setHelpError(err instanceof Error ? err.message : "도움말을 불러올 수 없습니다");
+      });
   }, []);
 
   useEffect(() => {
@@ -507,12 +552,10 @@ export const HelpView: React.FC = () => {
     }
   }, [section]);
 
-  const guides: [string, string, string][] = data
+  const coreGuides: [string, string, string][] = data
     ? [
         ["setup", "ctm setup", data.setup],
         ["start", "ctm start 안내", data.start_guide],
-        ["spec-guide", "스펙 작성 가이드", data.spec_guide],
-        ["task-guide", "작업 작성 가이드", data.task_guide],
       ]
     : [];
 
@@ -532,8 +575,58 @@ export const HelpView: React.FC = () => {
     return groups;
   }, [data]);
 
+  const pluginEntries = useMemo<MergedPluginHelp[]>(() => {
+    const out: MergedPluginHelp[] = [];
+    const seen = new Set<string>();
+    for (const bp of data?.plugins || []) {
+      const items = findPlugin(bp.name)?.help?.items || [];
+      out.push({
+        name: bp.name,
+        guide: bp.guide,
+        commands: bp.commands || [],
+        items,
+      });
+      seen.add(bp.name);
+    }
+    for (const p of getPlugins()) {
+      if (seen.has(p.name) || !p.help?.items?.length) continue;
+      out.push({
+        name: p.name,
+        commands: [],
+        items: p.help.items,
+      });
+    }
+    return out;
+  }, [data]);
+
+  let activePlugin: MergedPluginHelp | undefined;
+  let activePluginCmd: HelpPage | undefined;
+  let activePluginItem: PluginHelpItem | undefined;
+  if (section.startsWith("plugin-guide:")) {
+    const name = section.slice("plugin-guide:".length);
+    activePlugin = pluginEntries.find((p) => p.name === name);
+  } else if (section.startsWith("plugin-cmd:")) {
+    const rest = section.slice("plugin-cmd:".length);
+    const sep = rest.indexOf(":");
+    if (sep >= 0) {
+      const name = rest.slice(0, sep);
+      const cmdName = rest.slice(sep + 1);
+      activePlugin = pluginEntries.find((p) => p.name === name);
+      activePluginCmd = activePlugin?.commands.find((c) => c.command === cmdName);
+    }
+  } else if (section.startsWith("plugin-item:")) {
+    const rest = section.slice("plugin-item:".length);
+    const sep = rest.indexOf(":");
+    if (sep >= 0) {
+      const name = rest.slice(0, sep);
+      const itemId = rest.slice(sep + 1);
+      activePlugin = pluginEntries.find((p) => p.name === name);
+      activePluginItem = activePlugin?.items.find((i) => i.id === itemId);
+    }
+  }
+
   const activeText =
-    guides.find(([k]) => k === section)?.[2] ||
+    coreGuides.find(([k]) => k === section)?.[2] ||
     data?.pages.find((p) => p.command === section)?.content ||
     "";
 
@@ -546,13 +639,36 @@ export const HelpView: React.FC = () => {
           onChange={(e) => setSection(e.target.value)}
           className="w-full text-sm font-medium bg-[var(--surface)] border border-[var(--border)] rounded-lg px-2.5 py-1.5"
         >
-          <optgroup label="가이드">
-            {guides.map(([key, label]) => (
+          <optgroup label="기본 안내">
+            {coreGuides.map(([key, label]) => (
               <option key={key} value={key}>
                 {label}
               </option>
             ))}
           </optgroup>
+          {pluginEntries.length > 0 && (
+            <optgroup label="플러그인">
+              {pluginEntries.map((p) => (
+                <React.Fragment key={p.name}>
+                  {p.commands.map((cmd) => (
+                    <option key={`plugin-cmd:${p.name}:${cmd.command}`} value={`plugin-cmd:${p.name}:${cmd.command}`}>
+                      {cmd.parent ? `  ${cmd.command}` : cmd.command}
+                    </option>
+                  ))}
+                  {p.guide && (
+                    <option value={`plugin-guide:${p.name}`}>
+                      {`${p.commands.length > 0 ? "  " : ""}${p.guide.title || p.name}`}
+                    </option>
+                  )}
+                  {p.items.map((item) => (
+                    <option key={`plugin-item:${p.name}:${item.id}`} value={`plugin-item:${p.name}:${item.id}`}>
+                      {`${p.commands.length > 0 ? "  " : ""}${item.label}`}
+                    </option>
+                  ))}
+                </React.Fragment>
+              ))}
+            </optgroup>
+          )}
           {groupedPages.map(([group, pages]) => (
             <optgroup key={group} label={group}>
               {pages.map((p) => (
@@ -569,7 +685,7 @@ export const HelpView: React.FC = () => {
         aria-label="도움말 목록"
         className="hidden md:block w-56 shrink-0 h-full overflow-y-auto thin-scroll border-r border-[var(--border)] bg-[var(--surface-soft)] p-3 space-y-0.5"
       >
-        {guides.map(([key, label]) => (
+        {coreGuides.map(([key, label]) => (
           <button
             key={key}
             type="button"
@@ -584,6 +700,65 @@ export const HelpView: React.FC = () => {
             {label}
           </button>
         ))}
+        {pluginEntries.length > 0 && (
+          <div className="pt-3 mt-3 border-t border-[var(--border)] space-y-0.5">
+            <div className="px-2.5 pb-1 text-[11px] font-semibold text-[var(--tertiary)]">플러그인</div>
+            {pluginEntries.map((p) => (
+              <div key={p.name} className="space-y-0.5">
+                {p.commands.map((cmd) => {
+                  const key = `plugin-cmd:${p.name}:${cmd.command}`;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      aria-current={section === key ? "page" : undefined}
+                      onClick={() => setSection(key)}
+                      className={`w-full text-left ${cmd.parent ? "pl-5 pr-2.5" : "px-2.5"} py-1.5 rounded-lg text-xs font-mono truncate ${
+                        section === key
+                          ? "bg-[var(--selected)] text-[var(--blue)] font-medium"
+                          : "text-[var(--secondary)] hover:bg-[var(--hover)] hover:text-[var(--text)]"
+                      }`}
+                    >
+                      {cmd.command}
+                    </button>
+                  );
+                })}
+                {p.guide && (
+                  <button
+                    type="button"
+                    aria-current={section === `plugin-guide:${p.name}` ? "page" : undefined}
+                    onClick={() => setSection(`plugin-guide:${p.name}`)}
+                    className={`w-full text-left ${p.commands.length > 0 ? "pl-5 pr-2.5" : "px-2.5"} py-1.5 rounded-lg text-xs truncate ${
+                      section === `plugin-guide:${p.name}`
+                        ? "bg-[var(--selected)] text-[var(--blue)] font-medium"
+                        : "text-[var(--secondary)] hover:bg-[var(--hover)] hover:text-[var(--text)]"
+                    }`}
+                  >
+                    {p.guide.title || p.name}
+                  </button>
+                )}
+                {p.items.map((item) => {
+                  const key = `plugin-item:${p.name}:${item.id}`;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      aria-current={section === key ? "page" : undefined}
+                      onClick={() => setSection(key)}
+                      className={`w-full text-left ${p.commands.length > 0 ? "pl-5 pr-2.5" : "px-2.5"} py-1.5 rounded-lg text-xs truncate ${
+                        section === key
+                          ? "bg-[var(--selected)] text-[var(--blue)] font-medium"
+                          : "text-[var(--secondary)] hover:bg-[var(--hover)] hover:text-[var(--text)]"
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+        )}
         {groupedPages.map(([group, pages]) => (
           <div key={group} className="pt-3 mt-3 border-t border-[var(--border)] space-y-0.5">
             <div className="px-2.5 pb-1 text-[11px] font-semibold text-[var(--tertiary)]">{group}</div>
@@ -608,9 +783,27 @@ export const HelpView: React.FC = () => {
 
       <div ref={contentRef} className="flex-1 h-full overflow-y-auto thin-scroll px-6 py-6">
         <div className="max-w-3xl mx-auto">
-          <pre className="text-[13px] font-mono leading-relaxed whitespace-pre-wrap break-words">
-            {activeText || "불러오는 중"}
-          </pre>
+          {section.startsWith("plugin-cmd:") && activePlugin && activePluginCmd ? (
+            <pre className="text-[13px] font-mono leading-relaxed whitespace-pre-wrap break-words">
+              {activePluginCmd.content}
+            </pre>
+          ) : section.startsWith("plugin-guide:") && activePlugin && activePlugin.guide ? (
+            <pre className="text-[13px] font-mono leading-relaxed whitespace-pre-wrap break-words">
+              {activePlugin.guide.content}
+            </pre>
+          ) : section.startsWith("plugin-item:") && activePlugin && activePluginItem ? (
+            activePluginItem.render ? (
+              activePluginItem.render()
+            ) : (
+              <pre className="text-[13px] font-mono leading-relaxed whitespace-pre-wrap break-words">
+                {activePluginItem.content || ""}
+              </pre>
+            )
+          ) : (
+            <pre className="text-[13px] font-mono leading-relaxed whitespace-pre-wrap break-words">
+              {activeText || helpError || "불러오는 중"}
+            </pre>
+          )}
         </div>
       </div>
     </div>

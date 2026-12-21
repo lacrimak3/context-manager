@@ -3,9 +3,11 @@ export type ThemeChoice = "system" | "light" | "dark";
 export interface OverviewSpace {
   id: string;
   docs: number;
-  specs: number;
-  tasks: number;
+  by_type?: Record<string, number>;
   attention: number;
+  unverified?: number;
+  demoted?: number;
+  stale?: number;
 }
 
 export interface OverviewData {
@@ -26,64 +28,9 @@ export interface TreeNode {
   children?: TreeNode[];
 }
 
-export interface CheckItem {
-  index: number;
-  text: string;
-  checked: boolean;
-}
-
-export interface SpecItem {
-  id: string;
-  kind: string;
-  text: string;
-  resolved?: boolean;
-}
-
-export interface Spec {
-  id: string;
-  path: string;
-  title: string;
-  description?: string;
-  status: string;
-  trust: string;
-  demoted?: boolean;
-  tasks_total?: number;
-  tasks_done?: number;
-  open_questions?: number;
-  items?: SpecItem[];
-}
-
-export interface Task {
-  id: string;
-  path: string;
-  title: string;
-  description?: string;
-  status: string;
-  priority: string;
-  owner?: string;
-  updated?: string;
-  spec?: string;
-  covers?: string[];
-  depends_on?: string[];
-  open_deps?: string[];
-  blocked?: boolean;
-  frontier?: boolean;
-  check_done: number;
-  check_total: number;
-  checks?: CheckItem[];
-  next?: string;
-}
-
-export interface SpecGroup {
-  spec: Spec;
-  tasks: Task[];
-}
-
 export interface WorkspaceTree {
   id: string;
-  knowledge: TreeNode[];
-  specs: SpecGroup[];
-  orphan_tasks: Task[];
+  nodes: TreeNode[];
 }
 
 export interface Neighbor {
@@ -91,6 +38,8 @@ export interface Neighbor {
   title: string;
   type?: string;
   status?: string;
+  trust?: string;
+  description?: string;
 }
 
 export interface ActorTime {
@@ -98,9 +47,15 @@ export interface ActorTime {
   at: string;
 }
 
+export interface InspectResult<T = unknown> {
+  plugin: string;
+  summary?: string;
+  data?: T;
+}
+
 export interface DocDetail {
   path: string;
-  layer: string;
+  is_index?: boolean;
   space: string;
   type: string;
   title: string;
@@ -120,17 +75,13 @@ export interface DocDetail {
   outgoing?: Neighbor[];
   backlinks?: Neighbor[];
   meta?: Record<string, unknown>;
+  inspect?: InspectResult[];
   body: string;
   html: string;
   source: string;
   base: string;
   editable: boolean;
   edit_reason?: string;
-  spec?: Spec;
-  spec_tasks?: Task[];
-  task?: Task;
-  spec_path?: string;
-  dep_tasks?: { id: string; title: string; status: string; path?: string }[];
 }
 
 export interface CommitEntry {
@@ -175,7 +126,6 @@ export interface AttentionData {
 export interface SearchHit {
   path: string;
   space: string;
-  layer: string;
   type: string;
   title: string;
   description?: string;
@@ -186,8 +136,6 @@ export interface SearchHit {
 
 export interface SearchResponse {
   items?: SearchHit[];
-  results?: SearchHit[];
-  hits?: SearchHit[];
   total?: number;
 }
 
@@ -231,15 +179,31 @@ export interface HelpPage {
   title?: string;
   group?: string;
   parent?: string;
+  plugin?: string;
   content: string;
+}
+
+export interface GuideDoc {
+  name: string;
+  title: string;
+  description?: string;
+  content: string;
+}
+
+export interface PluginHelpData {
+  name: string;
+  title?: string;
+  description?: string;
+  guide?: GuideDoc;
+  commands?: HelpPage[];
 }
 
 export interface HelpData {
   pages: HelpPage[];
   setup: string;
   start_guide: string;
-  spec_guide: string;
-  task_guide: string;
+  guides: GuideDoc[];
+  plugins?: PluginHelpData[];
 }
 
 export type ToastTone = "default" | "error";

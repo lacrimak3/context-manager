@@ -6,7 +6,6 @@ export function inferSpaceFromPath(docPath: string): string | null {
   const parts = docPath.split("/");
   if (parts[0] === "knowledge" && parts[1] === "shared") return "shared";
   if (parts[0] === "knowledge" && parts[1] === "workspaces" && parts[2]) return parts[2];
-  if ((parts[0] === "specs" || parts[0] === "tasks") && parts[1]) return parts[1];
   return null;
 }
 

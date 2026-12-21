@@ -1,36 +1,35 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { marked } from "marked";
 import {
   Archive,
   Check,
-  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Columns2,
   Copy,
   MoreHorizontal,
-  Plus,
   RotateCcw,
   Save,
   ShieldCheck,
   Trash2,
 } from "lucide-react";
-import { apiGet, apiPost, ApiError } from "../api";
+import { apiGet, apiPost } from "../api";
 import type { CommitEntry, DocDetail, DocTab, ToastTone } from "../types";
-import { TaskStatusIcon } from "./Sidebar";
 import { DiffView } from "./DiffView";
 import { docHref, isPlainLeftClick, spaClick } from "../nav";
 import { useMermaid } from "../mermaid";
+import { matchPlugins } from "../plugins/registry";
+import type { PluginDocContext, PluginHostActions } from "../plugins/types";
 
 interface DocViewProps {
   path: string;
   tab: DocTab;
   refreshTick: number;
+  host: PluginHostActions;
   onSelectTab: (tab: DocTab) => void;
   onSelectDoc: (path: string) => void;
   onRefreshTree: () => void;
   onDeleted: () => void;
-  onOpenCreate: (kind: "doc" | "spec" | "task", opts?: { specId?: string }) => void;
   onToast: (msg: string, tone?: ToastTone) => void;
 }
 
@@ -42,8 +41,9 @@ function resolveRelativeLink(currentPath: string, href: string): string | null {
     clean = decodeURIComponent(clean);
   } catch {}
   if (clean.startsWith("/")) {
+    if (clean.startsWith("//")) return null;
     const trimmed = clean.replace(/^\/+/, "");
-    if (trimmed.startsWith("knowledge/") || trimmed.startsWith("specs/") || trimmed.startsWith("tasks/")) {
+    if (trimmed.startsWith("knowledge/")) {
       return trimmed;
     }
     return "knowledge/" + trimmed;
@@ -101,18 +101,18 @@ export const DocView: React.FC<DocViewProps> = ({
   path,
   tab,
   refreshTick,
+  host,
   onSelectTab,
   onSelectDoc,
   onRefreshTree,
   onDeleted,
-  onOpenCreate,
   onToast,
 }) => {
   const [doc, setDoc] = useState<DocDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [draft, setDraft] = useState("");
-  const [verifyOnSave, setVerifyOnSave] = useState(true);
+  const [verifyOnSave, setVerifyOnSave] = useState(false);
   const [splitPreview, setSplitPreview] = useState(false);
   const [saving, setSaving] = useState(false);
   const [copiedValue, setCopiedValue] = useState("");
@@ -125,28 +125,54 @@ export const DocView: React.FC<DocViewProps> = ({
   const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false);
   const [compareMenuOpen, setCompareMenuOpen] = useState(false);
   const compareMenuRef = useRef<HTMLDivElement>(null);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
   const proseRef = useRef<HTMLDivElement>(null);
   const previewRef = useRef<HTMLDivElement>(null);
   const isDirtyRef = useRef(false);
+  const loadSeqRef = useRef(0);
 
-  const loadDoc = async (silent = false) => {
+  const loadDoc = useCallback(async (silent = false) => {
+    const seq = ++loadSeqRef.current;
     if (!silent) {
       setLoading(true);
       setLoadError("");
     }
     try {
       const data = await apiGet<DocDetail>("doc", { path });
+      if (seq !== loadSeqRef.current) return;
       setDoc(data);
-      setDraft(data.source || "");
+      if (!silent || !isDirtyRef.current) {
+        setDraft(data.source || "");
+        setVerifyOnSave(!data.stale && data.trust === "human-reviewed");
+      }
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       if (!silent) {
         setLoadError(err instanceof Error ? err.message : "문서를 불러올 수 없습니다");
         setDoc(null);
       }
     } finally {
-      if (!silent) setLoading(false);
+      if (seq === loadSeqRef.current && !silent) setLoading(false);
     }
-  };
+  }, [path]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [menuOpen]);
 
   useEffect(() => {
     setMenuOpen(false);
@@ -155,13 +181,13 @@ export const DocView: React.FC<DocViewProps> = ({
     setCompareTarget("__current__");
     setDiffText("");
     void loadDoc();
-  }, [path]);
+  }, [loadDoc]);
 
   useEffect(() => {
     if (refreshTick === 0) return;
     if (isDirtyRef.current) return;
     void loadDoc(true);
-  }, [refreshTick]);
+  }, [refreshTick, loadDoc]);
 
   useEffect(() => {
     if (tab !== "history" || !doc) return;
@@ -231,14 +257,18 @@ export const DocView: React.FC<DocViewProps> = ({
     if (!doc || saving) return;
     setSaving(true);
     try {
-      await apiPost("doc-save", {
+      const res = await apiPost<{ warnings?: { message: string }[] }>("doc-save", {
         path: doc.path,
         content: draft,
         base: doc.base,
         by: "human",
         verify: verifyOnSave,
       });
-      onToast("저장했습니다");
+      if (res.warnings && res.warnings.length > 0) {
+        onToast("저장했습니다 (경고: " + res.warnings.map((w) => w.message).join(", ") + ")");
+      } else {
+        onToast("저장했습니다");
+      }
       await loadDoc();
       onRefreshTree();
       onSelectTab("read");
@@ -280,13 +310,40 @@ export const DocView: React.FC<DocViewProps> = ({
   useMermaid(proseRef, [renderedHtml, tab]);
   useMermaid(previewRef, [previewHtml, tab, splitPreview]);
 
+  const matchedPlugins = useMemo(() => (doc && !doc.is_index ? matchPlugins(doc) : []), [doc]);
+
+  const docHost: PluginHostActions = useMemo(
+    () => ({
+      ...host,
+      reloadDoc: async () => {
+        await loadDoc();
+      },
+    }),
+    [host, loadDoc],
+  );
+
+  const pluginContexts = useMemo<PluginDocContext[]>(() => {
+    if (!doc) return [];
+    return matchedPlugins.map((p) => ({
+      doc,
+      inspect: doc.inspect?.find((i) => i.plugin === p.name),
+      proseRef,
+      host: docHost,
+    }));
+  }, [doc, matchedPlugins, docHost]);
+
+  useEffect(() => {
+    const isRead = tab === "read" || (tab === "edit" && !doc?.editable);
+    if (!isRead || !proseRef.current || !doc) return;
+    for (let i = 0; i < matchedPlugins.length; i++) {
+      matchedPlugins[i].docView?.onProseRendered?.(pluginContexts[i]);
+    }
+  }, [renderedHtml, tab, doc, matchedPlugins, pluginContexts]);
+
   const frontmatterRows = useMemo(() => {
     if (!doc?.meta) return [];
-    const order = ["type", "status", "title", "description", "tags", "sources", "resource", "stale_after", "superseded_by", "x-id", "x-spec", "x-covers", "x-depends-on", "x-priority", "x-owner", "generated", "verified"];
-    const entries = Object.entries(doc.meta).filter(([, v]) => {
-      const s = formatMetaValue(v);
-      return s !== "";
-    });
+    const order = ["type", "status", "title", "description", "tags", "sources", "resource", "stale_after", "superseded_by", "generated", "verified"];
+    const entries = Object.entries(doc.meta).filter(([, v]) => formatMetaValue(v) !== "");
     entries.sort(([a], [b]) => {
       const ia = order.indexOf(a);
       const ib = order.indexOf(b);
@@ -309,18 +366,12 @@ export const DocView: React.FC<DocViewProps> = ({
   const handleStatusChange = async (nextStatus: string) => {
     if (!doc) return;
     try {
-      if (doc.layer === "specs") {
-        await apiPost("spec-status", { path: doc.path, status: nextStatus });
-      } else if (doc.layer === "tasks") {
-        await apiPost("task-update", { path: doc.path, status: nextStatus, by: "human" });
-      } else if (doc.layer === "knowledge") {
-        if (nextStatus === "deprecated") {
-          await apiPost("doc-deprecate", { path: doc.path });
-        } else if (doc.status === "deprecated" && nextStatus === "active") {
-          await apiPost("doc-restore", { path: doc.path });
-        } else {
-          await apiPost("concept-update", { path: doc.path, status: nextStatus, by: "human" });
-        }
+      if (nextStatus === "deprecated") {
+        await apiPost("doc-deprecate", { path: doc.path });
+      } else if (doc.status === "deprecated" && nextStatus === "active") {
+        await apiPost("doc-restore", { path: doc.path });
+      } else {
+        await apiPost("doc-update", { path: doc.path, status: nextStatus, base: doc.base, by: "human" });
       }
       await loadDoc();
       onRefreshTree();
@@ -330,28 +381,14 @@ export const DocView: React.FC<DocViewProps> = ({
   };
 
   const handleProseClick = async (e: React.MouseEvent<HTMLDivElement>) => {
-    const target = e.target as HTMLElement;
-    if (target.tagName === "INPUT" && (target as HTMLInputElement).type === "checkbox" && doc?.task) {
-      const box = target as HTMLInputElement;
-      const boxes = Array.from(proseRef.current?.querySelectorAll('input[type="checkbox"]') || []);
-      const idx = boxes.indexOf(box);
-      if (idx >= 0) {
-        try {
-          await apiPost("task-check", {
-            path: doc.path,
-            items: [{ index: idx + 1 }],
-            checked: box.checked,
-            by: "human",
-          });
-          await loadDoc();
-          onRefreshTree();
-        } catch (err) {
-          box.checked = !box.checked;
-          onToast(err instanceof Error ? err.message : "체크 변경에 실패했습니다", "error");
-        }
+    for (let i = 0; i < matchedPlugins.length; i++) {
+      const hook = matchedPlugins[i].docView?.onProseClick;
+      if (hook) {
+        const handled = await hook(e, pluginContexts[i]);
+        if (handled) return;
       }
-      return;
     }
+    const target = e.target as HTMLElement;
     const anchor = target.closest("a");
     if (anchor && doc) {
       if (!isPlainLeftClick(e)) return;
@@ -382,58 +419,19 @@ export const DocView: React.FC<DocViewProps> = ({
     }
   };
 
-  const handleDoneOrReopen = async () => {
-    if (!doc) return;
-    try {
-      if (doc.layer === "specs") {
-        if (doc.status === "done") {
-          await apiPost("spec-status", { path: doc.path, status: "active" });
-          onToast("스펙을 다시 열었습니다");
-        } else {
-          await apiPost("spec-done", { path: doc.path });
-          onToast("스펙을 완료했습니다");
-        }
-      } else if (doc.layer === "tasks") {
-        if (doc.status === "done") {
-          await apiPost("task-update", { path: doc.path, status: "todo", by: "human" });
-          onToast("작업을 다시 열었습니다");
-        } else {
-          await apiPost("task-done", { path: doc.path, by: "human" });
-          onToast("작업을 완료했습니다");
-        }
-      }
-      await loadDoc();
-      onRefreshTree();
-    } catch (err) {
-      if (err instanceof ApiError && err.items && err.items.length > 0) {
-        onToast(err.message, "error");
-      } else {
-        onToast(err instanceof Error ? err.message : "상태 변경에 실패했습니다", "error");
-      }
-    }
-  };
-
   const handleDeprecateOrRestore = async () => {
     if (!doc) return;
     setMenuOpen(false);
     try {
       if (doc.status === "deprecated") {
-        if (doc.layer === "specs") {
-          await apiPost("spec-status", { path: doc.path, status: "active" });
-        } else if (doc.layer === "tasks") {
-          await apiPost("task-update", { path: doc.path, status: "todo", by: "human" });
+        if (!statusOptions.includes("active")) {
+          await apiPost("doc-update", { path: doc.path, status: statusOptions[0], by: "human" });
         } else {
           await apiPost("doc-restore", { path: doc.path });
         }
         onToast("복구했습니다");
       } else {
-        if (doc.layer === "specs") {
-          await apiPost("spec-status", { path: doc.path, status: "deprecated" });
-        } else if (doc.layer === "tasks") {
-          await apiPost("task-update", { path: doc.path, status: "deprecated", by: "human" });
-        } else {
-          await apiPost("doc-deprecate", { path: doc.path });
-        }
+        await apiPost("doc-deprecate", { path: doc.path });
         onToast("폐기했습니다");
       }
       await loadDoc();
@@ -476,16 +474,29 @@ export const DocView: React.FC<DocViewProps> = ({
     return <div className="p-8 max-w-2xl mx-auto text-sm text-[var(--danger)]">{loadError || "문서 없음"}</div>;
   }
 
-  const canVerify = (doc.layer === "knowledge" || doc.layer === "specs") && doc.trust !== "human-reviewed";
-  const canEdit = doc.path !== "knowledge/index.md" && !doc.path.endsWith("/index.md");
+  const showVerify = !doc.is_index && matchedPlugins.every((p) => p.docView?.showVerify !== false);
+  const canVerify = showVerify && doc.trust !== "human-reviewed";
+  const canEdit = doc.editable;
   const activeTab: DocTab = tab === "edit" && !canEdit ? "read" : tab;
-  const isSpecOrTask = doc.layer === "specs" || doc.layer === "tasks";
   const isDirty = draft !== (doc.source || "");
   isDirtyRef.current = isDirty;
-  const isKnowledge = doc.layer === "knowledge";
-  const isCanonicalSpec = doc.layer === "specs" && !!doc.spec;
-  const isTask = doc.layer === "tasks";
-  const docId = isCanonicalSpec ? doc.spec?.id : isTask ? doc.task?.id : "";
+
+  let docId: string | undefined;
+  let statusOptions: string[] = ["draft", "active", "deprecated"];
+  let customDocView: React.ReactNode = null;
+  for (let i = 0; i < matchedPlugins.length; i++) {
+    const dv = matchedPlugins[i].docView;
+    if (!dv) continue;
+    if (!docId && dv.getId) docId = dv.getId(doc, pluginContexts[i].inspect);
+    if (dv.statusOptions) {
+      const opts = dv.statusOptions(doc);
+      if (opts && opts.length > 0) statusOptions = opts;
+    }
+    if (!customDocView && dv.renderCustomView) {
+      customDocView = dv.renderCustomView(pluginContexts[i]);
+    }
+  }
+
   const trustLabel = doc.demoted
     ? "재확인 필요"
     : doc.trust === "human-reviewed"
@@ -493,6 +504,7 @@ export const DocView: React.FC<DocViewProps> = ({
     : doc.trust === "machine-confirmed"
     ? "machine-confirmed"
     : "unverified";
+
   const copyChip = (value: string, label: string) => (
     <button
       type="button"
@@ -568,23 +580,14 @@ export const DocView: React.FC<DocViewProps> = ({
               </button>
             )}
 
-            {isSpecOrTask && (
-              <button
-                type="button"
-                onClick={handleDoneOrReopen}
-                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
-                  doc.status === "done"
-                    ? "bg-zinc-100 text-zinc-700 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-200"
-                    : "bg-indigo-600 text-white hover:bg-indigo-700"
-                }`}
-              >
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>{doc.status === "done" ? "재오픈" : "완료"}</span>
-              </button>
+            {matchedPlugins.map((p, idx) =>
+              p.docView?.renderHeaderActions ? (
+                <React.Fragment key={p.name}>{p.docView.renderHeaderActions(pluginContexts[idx])}</React.Fragment>
+              ) : null,
             )}
 
             {canEdit && (
-              <div className="relative">
+              <div ref={moreMenuRef} className="relative">
                 <button
                   type="button"
                   onClick={() => setMenuOpen((v) => !v)}
@@ -621,213 +624,164 @@ export const DocView: React.FC<DocViewProps> = ({
       </div>
 
       {activeTab === "read" && (
-        <div className="flex-1 overflow-y-auto thin-scroll">
-          <div className="max-w-3xl mx-auto px-6 py-6">
-            <div className="mb-4 pb-3 border-b border-[var(--border)] flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
-              {docId && (
+        customDocView ? (
+          <div className="flex-1 overflow-y-auto thin-scroll">{customDocView}</div>
+        ) : (
+          <div className="flex-1 overflow-y-auto thin-scroll">
+            <div className="max-w-3xl mx-auto px-6 py-6">
+              <div className="mb-4 pb-3 border-b border-[var(--border)] flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
+                {docId && (
+                  <div className="inline-flex items-center gap-1.5 min-w-0 max-w-full">
+                    <span className="text-[var(--tertiary)] shrink-0">ID</span>
+                    {copyChip(docId, "ID")}
+                  </div>
+                )}
                 <div className="inline-flex items-center gap-1.5 min-w-0 max-w-full">
-                  <span className="text-[var(--tertiary)] shrink-0">ID</span>
-                  {copyChip(docId, "ID")}
+                  <span className="text-[var(--tertiary)] shrink-0">경로</span>
+                  {copyChip(doc.path, "경로")}
                 </div>
-              )}
-              <div className="inline-flex items-center gap-1.5 min-w-0 max-w-full">
-                <span className="text-[var(--tertiary)] shrink-0">경로</span>
-                {copyChip(doc.path, "경로")}
-              </div>
-              {(isKnowledge || isCanonicalSpec) && (
-                <div className="inline-flex items-center gap-1.5">
-                  <span className="text-[var(--tertiary)]">신뢰</span>
-                  <span
-                    className={
-                      doc.demoted
-                        ? "text-amber-600 dark:text-amber-400 font-medium"
-                        : doc.trust === "human-reviewed"
-                        ? "text-emerald-600 dark:text-emerald-400 font-medium"
-                        : "text-[var(--secondary)]"
-                    }
-                  >
-                    {trustLabel}
-                    {doc.stale ? " · stale" : ""}
-                  </span>
-                </div>
-              )}
-              {(isKnowledge || isCanonicalSpec || isTask) && (
-                <div className="inline-flex items-center gap-1.5">
-                  <span className="text-[var(--tertiary)]">상태</span>
-                  {doc.status === "done" ? (
-                    <span className="text-[var(--secondary)] font-medium">done</span>
-                  ) : (
+                {showVerify && (
+                  <div className="inline-flex items-center gap-1.5">
+                    <span className="text-[var(--tertiary)]">신뢰</span>
+                    <span
+                      className={
+                        doc.demoted
+                          ? "text-amber-600 dark:text-amber-400 font-medium"
+                          : doc.trust === "human-reviewed"
+                          ? "text-emerald-600 dark:text-emerald-400 font-medium"
+                          : "text-[var(--secondary)]"
+                      }
+                    >
+                      {trustLabel}
+                      {doc.stale ? " · stale" : ""}
+                    </span>
+                  </div>
+                )}
+                {!doc.is_index && (
+                  <div className="inline-flex items-center gap-1.5">
+                    <span className="text-[var(--tertiary)]">상태</span>
                     <select
                       aria-label="문서 상태"
-                      value={doc.status || (isTask ? "todo" : isKnowledge ? "active" : "draft")}
+                      value={doc.status || statusOptions[0]}
                       onChange={(e) => handleStatusChange(e.target.value)}
                       className="text-xs bg-zinc-100 dark:bg-zinc-800 rounded px-2 py-0.5 text-[var(--text)] focus:outline-none"
                     >
-                      {(isTask ? ["todo", "doing", "waiting", "review", "deprecated"] : ["draft", "active", "deprecated"]).map((opt) => (
+                      {!statusOptions.includes(doc.status) && doc.status && (
+                        <option value={doc.status}>{doc.status}</option>
+                      )}
+                      {statusOptions.map((opt) => (
                         <option key={opt} value={opt}>
                           {opt}
                         </option>
                       ))}
                     </select>
-                  )}
-                  {isTask && doc.task?.blocked && doc.status !== "done" && doc.status !== "deprecated" && (
-                    <span className="text-[11px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300">
-                      blocked
-                    </span>
-                  )}
-                </div>
+                  </div>
+                )}
+                {matchedPlugins.map((p, idx) =>
+                  p.docView?.renderMetaBadges ? (
+                    <React.Fragment key={p.name}>{p.docView.renderMetaBadges(pluginContexts[idx])}</React.Fragment>
+                  ) : null,
+                )}
+              </div>
+
+              {frontmatterRows.length > 0 && (
+                <dl className="mb-6 pb-4 border-b border-[var(--border)] grid grid-cols-[110px_1fr] gap-y-1.5 gap-x-3 text-xs">
+                  {frontmatterRows.map((row) => {
+                    let customVal: React.ReactNode = undefined;
+                    for (let i = 0; i < matchedPlugins.length; i++) {
+                      const fn = matchedPlugins[i].docView?.renderMetaValue;
+                      if (fn) {
+                        const res = fn(row.key, row.value, pluginContexts[i]);
+                        if (res !== undefined) {
+                          customVal = res;
+                          break;
+                        }
+                      }
+                    }
+                    return (
+                      <React.Fragment key={row.key}>
+                        <dt className="font-mono text-[var(--tertiary)] truncate">{row.key}</dt>
+                        <dd className="text-[var(--secondary)] break-words whitespace-pre-line">
+                          {customVal !== undefined ? (
+                            customVal
+                          ) : row.key === "superseded_by" && doc.superseded_target ? (
+                            <a
+                              href={docHref(doc.superseded_target)}
+                              onClick={spaClick(() => onSelectDoc(doc.superseded_target!))}
+                              className="text-[var(--blue)] hover:underline"
+                            >
+                              {row.value}
+                            </a>
+                          ) : (
+                            row.value
+                          )}
+                        </dd>
+                      </React.Fragment>
+                    );
+                  })}
+                </dl>
               )}
-              {isCanonicalSpec && !!doc.spec?.tasks_total && (
-                <div className="inline-flex items-center gap-1.5 text-[var(--secondary)] tabular-nums">
-                  <span className="text-[var(--tertiary)]">작업</span>
-                  <span>
-                    {doc.spec.tasks_done}/{doc.spec.tasks_total}
-                  </span>
-                </div>
+
+              {matchedPlugins.map((p, idx) =>
+                p.docView?.renderBeforeBody ? (
+                  <React.Fragment key={p.name}>{p.docView.renderBeforeBody(pluginContexts[idx])}</React.Fragment>
+                ) : null,
               )}
-              {isTask && doc.dep_tasks && doc.dep_tasks.length > 0 && (
-                <div className="inline-flex items-center gap-1.5 flex-wrap">
-                  <span className="text-[var(--tertiary)]">선행</span>
-                  {doc.dep_tasks.map((dep) =>
-                    dep.path ? (
-                      <a
-                        key={dep.id}
-                        href={docHref(dep.path)}
-                        onClick={spaClick(() => onSelectDoc(dep.path!))}
-                        className="text-[var(--blue)] hover:underline"
-                      >
-                        {dep.id} ({dep.status})
-                      </a>
-                    ) : (
-                      <span key={dep.id} className="text-[var(--secondary)]">
-                        {dep.id} ({dep.status})
-                      </span>
-                    ),
+
+              <div
+                ref={proseRef}
+                onClick={handleProseClick}
+                className="ctm-prose"
+                dangerouslySetInnerHTML={{ __html: renderedHtml }}
+              />
+
+              {matchedPlugins.map((p, idx) =>
+                p.docView?.renderAfterBody ? (
+                  <React.Fragment key={p.name}>{p.docView.renderAfterBody(pluginContexts[idx])}</React.Fragment>
+                ) : null,
+              )}
+
+              {((doc.outgoing && doc.outgoing.length > 0) || (doc.backlinks && doc.backlinks.length > 0)) && (
+                <div className="mt-8 pt-6 border-t border-[var(--border)] grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+                  {doc.outgoing && doc.outgoing.length > 0 && (
+                    <div>
+                      <h3 className="font-semibold text-[var(--tertiary)] mb-2">연결된 문서</h3>
+                      <div className="space-y-1">
+                        {doc.outgoing.map((n) => (
+                          <a
+                            key={n.path}
+                            href={docHref(n.path)}
+                            onClick={spaClick(() => onSelectDoc(n.path))}
+                            className="block w-full text-left truncate text-[var(--blue)] hover:underline"
+                          >
+                            {n.title || n.path}
+                          </a>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {doc.backlinks && doc.backlinks.length > 0 && (
+                    <div>
+                      <h3 className="font-semibold text-[var(--tertiary)] mb-2">참조하는 문서</h3>
+                      <div className="space-y-1">
+                        {doc.backlinks.map((n) => (
+                          <a
+                            key={n.path}
+                            href={docHref(n.path)}
+                            onClick={spaClick(() => onSelectDoc(n.path))}
+                            className="block w-full text-left truncate text-[var(--blue)] hover:underline"
+                          >
+                            {n.title || n.path}
+                          </a>
+                        ))}
+                      </div>
+                    </div>
                   )}
                 </div>
               )}
             </div>
-
-            {frontmatterRows.length > 0 && (
-              <dl className="mb-6 pb-4 border-b border-[var(--border)] grid grid-cols-[110px_1fr] gap-y-1.5 gap-x-3 text-xs">
-                {frontmatterRows.map((row) => (
-                  <React.Fragment key={row.key}>
-                    <dt className="font-mono text-[var(--tertiary)] truncate">{row.key}</dt>
-                    <dd className="text-[var(--secondary)] break-words whitespace-pre-line">
-                      {row.key === "x-spec" && doc.spec_path ? (
-                        <a
-                          href={docHref(doc.spec_path)}
-                          onClick={spaClick(() => onSelectDoc(doc.spec_path!))}
-                          className="text-[var(--blue)] hover:underline"
-                        >
-                          {row.value}
-                        </a>
-                      ) : row.key === "superseded_by" && doc.superseded_target ? (
-                        <a
-                          href={docHref(doc.superseded_target)}
-                          onClick={spaClick(() => onSelectDoc(doc.superseded_target!))}
-                          className="text-[var(--blue)] hover:underline"
-                        >
-                          {row.value}
-                        </a>
-                      ) : (
-                        row.value
-                      )}
-                    </dd>
-                  </React.Fragment>
-                ))}
-              </dl>
-            )}
-
-            <div
-              ref={proseRef}
-              onClick={handleProseClick}
-              className="ctm-prose"
-              dangerouslySetInnerHTML={{ __html: renderedHtml }}
-            />
-
-            {doc.spec && (
-              <div className="mt-8 pt-6 border-t border-[var(--border)]">
-                <div className="flex items-center justify-between mb-2">
-                  <h2 className="text-sm font-semibold">
-                    하위 작업 ({doc.spec_tasks?.filter((t) => t.status === "done").length || 0}/{doc.spec_tasks?.length || 0})
-                  </h2>
-                  <button
-                    type="button"
-                    onClick={() => onOpenCreate("task", { specId: doc.spec!.id })}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-semibold text-[var(--blue)] hover:bg-[var(--selected)]"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>작업 추가</span>
-                  </button>
-                </div>
-                {doc.spec_tasks && doc.spec_tasks.length > 0 ? (
-                  <div className="divide-y divide-[var(--border)]">
-                    {doc.spec_tasks.map((t) => (
-                      <a
-                        key={t.path}
-                        href={docHref(t.path)}
-                        onClick={spaClick(() => onSelectDoc(t.path))}
-                        className="w-full flex items-center gap-2.5 py-2.5 px-1 text-left text-[13px] hover:bg-[var(--hover)] rounded-lg"
-                      >
-                        <TaskStatusIcon status={t.status} />
-                        <span className={`flex-1 truncate ${t.status === "done" ? "line-through text-[var(--tertiary)]" : ""}`}>
-                          {t.title || t.id}
-                        </span>
-                        {t.check_total > 0 && (
-                          <span className="text-xs text-[var(--tertiary)] tabular-nums">
-                            {t.check_done}/{t.check_total}
-                          </span>
-                        )}
-                      </a>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="text-xs text-[var(--tertiary)] py-2">작업 없음</p>
-                )}
-              </div>
-            )}
-
-            {((doc.outgoing && doc.outgoing.length > 0) || (doc.backlinks && doc.backlinks.length > 0)) && (
-              <div className="mt-8 pt-6 border-t border-[var(--border)] grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-                {doc.outgoing && doc.outgoing.length > 0 && (
-                  <div>
-                    <h3 className="font-semibold text-[var(--tertiary)] mb-2">연결된 문서</h3>
-                    <div className="space-y-1">
-                      {doc.outgoing.map((n) => (
-                        <a
-                          key={n.path}
-                          href={docHref(n.path)}
-                          onClick={spaClick(() => onSelectDoc(n.path))}
-                          className="block w-full text-left truncate text-[var(--blue)] hover:underline"
-                        >
-                          {n.title || n.path}
-                        </a>
-                      ))}
-                    </div>
-                  </div>
-                )}
-                {doc.backlinks && doc.backlinks.length > 0 && (
-                  <div>
-                    <h3 className="font-semibold text-[var(--tertiary)] mb-2">참조하는 문서</h3>
-                    <div className="space-y-1">
-                      {doc.backlinks.map((n) => (
-                        <a
-                          key={n.path}
-                          href={docHref(n.path)}
-                          onClick={spaClick(() => onSelectDoc(n.path))}
-                          className="block w-full text-left truncate text-[var(--blue)] hover:underline"
-                        >
-                          {n.title || n.path}
-                        </a>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
           </div>
-        </div>
+        )
       )}
 
       {activeTab === "edit" && (
@@ -846,7 +800,7 @@ export const DocView: React.FC<DocViewProps> = ({
                 <Columns2 className="w-3.5 h-3.5" />
                 <span>분할 미리보기</span>
               </button>
-              {(doc.layer === "knowledge" || doc.layer === "specs") && (
+              {showVerify && (
                 <label className="inline-flex items-center gap-1.5 text-[var(--secondary)] cursor-pointer">
                   <input
                     type="checkbox"
@@ -890,227 +844,227 @@ export const DocView: React.FC<DocViewProps> = ({
       {activeTab === "history" && (() => {
         const activeEntry = historyEntries.find((e) => e.id === selectedCommit) ?? historyEntries[0];
         return (
-        <div className="flex-1 min-h-0 flex flex-col md:grid md:grid-cols-[240px_1fr]">
-          <div className="md:hidden shrink-0 border-b border-[var(--border)] bg-[var(--surface)]">
-            <button
-              type="button"
-              aria-expanded={mobileHistoryOpen}
-              onClick={() => setMobileHistoryOpen((v) => !v)}
-              className="w-full flex items-center justify-between gap-2 px-3 py-2.5 text-left hover:bg-[var(--hover)] transition-colors"
+          <div className="flex-1 min-h-0 flex flex-col md:grid md:grid-cols-[240px_1fr]">
+            <div className="md:hidden shrink-0 border-b border-[var(--border)] bg-[var(--surface)]">
+              <button
+                type="button"
+                aria-expanded={mobileHistoryOpen}
+                onClick={() => setMobileHistoryOpen((v) => !v)}
+                className="w-full flex items-center justify-between gap-2 px-3 py-2.5 text-left hover:bg-[var(--hover)] transition-colors"
+              >
+                <div className="min-w-0 flex-1">
+                  {loadingHistory ? (
+                    <div className="text-xs text-[var(--tertiary)]">이력 불러오는 중</div>
+                  ) : activeEntry ? (
+                    <>
+                      <div className="text-xs font-medium truncate">{activeEntry.subject}</div>
+                      <div className="text-[11px] text-[var(--tertiary)] mt-0.5 flex items-center gap-1.5">
+                        <span>{formatTime(activeEntry.at)}</span>
+                        <span>·</span>
+                        <span className="font-mono">{activeEntry.id.slice(0, 7)}</span>
+                        <span>·</span>
+                        <span>이력 {historyEntries.length}건</span>
+                      </div>
+                    </>
+                  ) : (
+                    <div className="text-xs text-[var(--tertiary)]">이력 없음</div>
+                  )}
+                </div>
+                <span className="shrink-0 inline-flex items-center gap-1 text-[11px] font-medium text-[var(--secondary)]">
+                  <span>{mobileHistoryOpen ? "닫기" : "목록"}</span>
+                  {mobileHistoryOpen ? (
+                    <ChevronUp className="w-3.5 h-3.5" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  )}
+                </span>
+              </button>
+            </div>
+            <div
+              className={`${
+                mobileHistoryOpen ? "block max-h-[42vh] border-b" : "hidden"
+              } md:block md:max-h-none md:border-b-0 md:border-r border-[var(--border)] overflow-y-auto thin-scroll divide-y divide-[var(--border)] shrink-0`}
             >
-              <div className="min-w-0 flex-1">
-                {loadingHistory ? (
-                  <div className="text-xs text-[var(--tertiary)]">이력 불러오는 중</div>
-                ) : activeEntry ? (
-                  <>
-                    <div className="text-xs font-medium truncate">{activeEntry.subject}</div>
-                    <div className="text-[11px] text-[var(--tertiary)] mt-0.5 flex items-center gap-1.5">
-                      <span>{formatTime(activeEntry.at)}</span>
-                      <span>·</span>
-                      <span className="font-mono">{activeEntry.id.slice(0, 7)}</span>
-                      <span>·</span>
-                      <span>이력 {historyEntries.length}건</span>
-                    </div>
-                  </>
-                ) : (
-                  <div className="text-xs text-[var(--tertiary)]">이력 없음</div>
-                )}
-              </div>
-              <span className="shrink-0 inline-flex items-center gap-1 text-[11px] font-medium text-[var(--secondary)]">
-                <span>{mobileHistoryOpen ? "닫기" : "목록"}</span>
-                {mobileHistoryOpen ? (
-                  <ChevronUp className="w-3.5 h-3.5" />
-                ) : (
-                  <ChevronDown className="w-3.5 h-3.5" />
-                )}
-              </span>
-            </button>
-          </div>
-          <div
-            className={`${
-              mobileHistoryOpen ? "block max-h-[42vh] border-b" : "hidden"
-            } md:block md:max-h-none md:border-b-0 md:border-r border-[var(--border)] overflow-y-auto thin-scroll divide-y divide-[var(--border)] shrink-0`}
-          >
-            {loadingHistory ? (
-              <div className="p-4 text-xs text-[var(--tertiary)]">불러오는 중</div>
-            ) : historyEntries.length === 0 ? (
-              <div className="p-4 text-xs text-[var(--tertiary)]">이력 없음</div>
-            ) : (
-              historyEntries.map((entry, idx) => {
-                const isLatest = idx === 0;
-                const isCompareTarget = compareTarget === entry.id;
-                return (
-                  <button
-                    key={entry.id}
-                    type="button"
-                    onClick={() => {
-                      setSelectedCommit(entry.id);
-                      setMobileHistoryOpen(false);
-                      if (compareTarget === entry.id) {
-                        setCompareTarget("__current__");
-                      }
-                    }}
-                    className={`w-full text-left px-4 py-2.5 transition-colors ${
-                      selectedCommit === entry.id ? "bg-[var(--selected)]" : "hover:bg-[var(--hover)]"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-1.5">
-                      <span className="text-xs font-medium truncate">{entry.subject}</span>
-                      {isLatest && (
-                        <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-zinc-200/70 dark:bg-zinc-700/70 text-[var(--secondary)]">
-                          현재
-                        </span>
-                      )}
-                      {!isLatest && isCompareTarget && (
-                        <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/15 text-[var(--blue)]">
-                          비교
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-[11px] text-[var(--tertiary)] mt-0.5 flex items-center justify-between">
-                      <span>{formatTime(entry.at)}</span>
-                      <span className="font-mono">{entry.id.slice(0, 7)}</span>
-                    </div>
-                  </button>
-                );
-              })
-            )}
-          </div>
-          <div className="flex-1 min-h-0 overflow-y-auto thin-scroll p-3 md:p-5">
-            {selectedCommit && (() => {
-              const latestEntry = historyEntries[0];
-              const effectiveCompare =
-                compareTarget === "__current__" && selectedCommit === (latestEntry?.id || "")
-                  ? "__parent__"
-                  : compareTarget;
-              const otherEntries = historyEntries.filter(
-                (e, idx) => e.id !== selectedCommit && !(idx === 0 && selectedCommit !== e.id)
-              );
-              const compareLabel =
-                effectiveCompare === "__parent__"
-                  ? "직전 대비 (이 커밋)"
-                  : effectiveCompare === "__current__" && latestEntry
-                    ? `현재 버전 (${latestEntry.id.slice(0, 7)})`
-                    : (() => {
-                        const target = historyEntries.find((e) => e.id === effectiveCompare);
-                        return target ? `${target.subject} (${target.id.slice(0, 7)})` : "비교 대상 선택";
-                      })();
-              return (
-              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                <div className="flex flex-wrap items-center gap-2 text-xs min-w-0">
-                  <span className="font-mono px-1.5 py-0.5 rounded bg-[var(--hover)] text-[var(--secondary)]">
-                    {selectedCommit.slice(0, 7)}
-                  </span>
-                  <span className="text-[var(--tertiary)]">→</span>
-                  <div ref={compareMenuRef} className="relative min-w-0">
+              {loadingHistory ? (
+                <div className="p-4 text-xs text-[var(--tertiary)]">불러오는 중</div>
+              ) : historyEntries.length === 0 ? (
+                <div className="p-4 text-xs text-[var(--tertiary)]">이력 없음</div>
+              ) : (
+                historyEntries.map((entry, idx) => {
+                  const isLatest = idx === 0;
+                  const isCompareTarget = compareTarget === entry.id;
+                  return (
                     <button
+                      key={entry.id}
                       type="button"
-                      aria-label="비교 대상"
-                      aria-haspopup="listbox"
-                      aria-expanded={compareMenuOpen}
-                      onClick={() => setCompareMenuOpen((v) => !v)}
-                      className="inline-flex items-center justify-between gap-2 px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--hover)] text-xs font-medium text-[var(--text)] transition-colors max-w-[210px] sm:max-w-[280px]"
+                      onClick={() => {
+                        setSelectedCommit(entry.id);
+                        setMobileHistoryOpen(false);
+                        if (compareTarget === entry.id) {
+                          setCompareTarget("__current__");
+                        }
+                      }}
+                      className={`w-full text-left px-4 py-2.5 transition-colors ${
+                        selectedCommit === entry.id ? "bg-[var(--selected)]" : "hover:bg-[var(--hover)]"
+                      }`}
                     >
-                      <span className="truncate">{compareLabel}</span>
-                      <ChevronDown
-                        className={`w-3.5 h-3.5 shrink-0 text-[var(--tertiary)] transition-transform ${
-                          compareMenuOpen ? "rotate-180" : ""
-                        }`}
-                      />
-                    </button>
-                    {compareMenuOpen && (
-                      <div
-                        role="listbox"
-                        aria-label="비교 대상 목록"
-                        className="absolute left-0 mt-1.5 w-[280px] sm:w-[320px] max-w-[calc(100vw-2rem)] max-h-72 overflow-y-auto thin-scroll rounded-xl bg-[var(--surface)] border border-[var(--border)] shadow-lg py-1 z-30"
-                      >
-                        {latestEntry && selectedCommit !== latestEntry.id && (
-                          <button
-                            type="button"
-                            role="option"
-                            aria-selected={effectiveCompare === "__current__"}
-                            onClick={() => {
-                              setCompareTarget("__current__");
-                              setCompareMenuOpen(false);
-                            }}
-                            className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors ${
-                              effectiveCompare === "__current__"
-                                ? "bg-[var(--selected)] text-[var(--blue)] font-medium"
-                                : "text-[var(--text)] hover:bg-[var(--hover)]"
-                            }`}
-                          >
-                            <span className="truncate">현재 버전 ({latestEntry.id.slice(0, 7)})</span>
-                            {effectiveCompare === "__current__" && <Check className="w-3.5 h-3.5 shrink-0" />}
-                          </button>
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="text-xs font-medium truncate">{entry.subject}</span>
+                        {isLatest && (
+                          <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-zinc-200/70 dark:bg-zinc-700/70 text-[var(--secondary)]">
+                            현재
+                          </span>
                         )}
+                        {!isLatest && isCompareTarget && (
+                          <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/15 text-[var(--blue)]">
+                            비교
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-[var(--tertiary)] mt-0.5 flex items-center justify-between">
+                        <span>{formatTime(entry.at)}</span>
+                        <span className="font-mono">{entry.id.slice(0, 7)}</span>
+                      </div>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+            <div className="flex-1 min-h-0 overflow-y-auto thin-scroll p-3 md:p-5">
+              {selectedCommit && (() => {
+                const latestEntry = historyEntries[0];
+                const effectiveCompare =
+                  compareTarget === "__current__" && selectedCommit === (latestEntry?.id || "")
+                    ? "__parent__"
+                    : compareTarget;
+                const otherEntries = historyEntries.filter(
+                  (e, idx) => e.id !== selectedCommit && !(idx === 0 && selectedCommit !== e.id),
+                );
+                const compareLabel =
+                  effectiveCompare === "__parent__"
+                    ? "직전 대비 (이 커밋)"
+                    : effectiveCompare === "__current__" && latestEntry
+                      ? `현재 버전 (${latestEntry.id.slice(0, 7)})`
+                      : (() => {
+                          const target = historyEntries.find((e) => e.id === effectiveCompare);
+                          return target ? `${target.subject} (${target.id.slice(0, 7)})` : "비교 대상 선택";
+                        })();
+                return (
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                    <div className="flex flex-wrap items-center gap-2 text-xs min-w-0">
+                      <span className="font-mono px-1.5 py-0.5 rounded bg-[var(--hover)] text-[var(--secondary)]">
+                        {selectedCommit.slice(0, 7)}
+                      </span>
+                      <span className="text-[var(--tertiary)]">→</span>
+                      <div ref={compareMenuRef} className="relative min-w-0">
                         <button
                           type="button"
-                          role="option"
-                          aria-selected={effectiveCompare === "__parent__"}
-                          onClick={() => {
-                            setCompareTarget("__parent__");
-                            setCompareMenuOpen(false);
-                          }}
-                          className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors ${
-                            effectiveCompare === "__parent__"
-                              ? "bg-[var(--selected)] text-[var(--blue)] font-medium"
-                              : "text-[var(--text)] hover:bg-[var(--hover)]"
-                          }`}
+                          aria-label="비교 대상"
+                          aria-haspopup="listbox"
+                          aria-expanded={compareMenuOpen}
+                          onClick={() => setCompareMenuOpen((v) => !v)}
+                          className="inline-flex items-center justify-between gap-2 px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--hover)] text-xs font-medium text-[var(--text)] transition-colors max-w-[210px] sm:max-w-[280px]"
                         >
-                          <span className="truncate">직전 대비 (이 커밋)</span>
-                          {effectiveCompare === "__parent__" && <Check className="w-3.5 h-3.5 shrink-0" />}
+                          <span className="truncate">{compareLabel}</span>
+                          <ChevronDown
+                            className={`w-3.5 h-3.5 shrink-0 text-[var(--tertiary)] transition-transform ${
+                              compareMenuOpen ? "rotate-180" : ""
+                            }`}
+                          />
                         </button>
-                        {otherEntries.length > 0 && (
-                          <div className="my-1 border-t border-[var(--border)]" />
-                        )}
-                        {otherEntries.map((e) => {
-                          const isSelected = effectiveCompare === e.id;
-                          return (
+                        {compareMenuOpen && (
+                          <div
+                            role="listbox"
+                            aria-label="비교 대상 목록"
+                            className="absolute left-0 mt-1.5 w-[280px] sm:w-[320px] max-w-[calc(100vw-2rem)] max-h-72 overflow-y-auto thin-scroll rounded-xl bg-[var(--surface)] border border-[var(--border)] shadow-lg py-1 z-30"
+                          >
+                            {latestEntry && selectedCommit !== latestEntry.id && (
+                              <button
+                                type="button"
+                                role="option"
+                                aria-selected={effectiveCompare === "__current__"}
+                                onClick={() => {
+                                  setCompareTarget("__current__");
+                                  setCompareMenuOpen(false);
+                                }}
+                                className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors ${
+                                  effectiveCompare === "__current__"
+                                    ? "bg-[var(--selected)] text-[var(--blue)] font-medium"
+                                    : "text-[var(--text)] hover:bg-[var(--hover)]"
+                                }`}
+                              >
+                                <span className="truncate">현재 버전 ({latestEntry.id.slice(0, 7)})</span>
+                                {effectiveCompare === "__current__" && <Check className="w-3.5 h-3.5 shrink-0" />}
+                              </button>
+                            )}
                             <button
-                              key={e.id}
                               type="button"
                               role="option"
-                              aria-selected={isSelected}
+                              aria-selected={effectiveCompare === "__parent__"}
                               onClick={() => {
-                                setCompareTarget(e.id);
+                                setCompareTarget("__parent__");
                                 setCompareMenuOpen(false);
                               }}
-                              className={`w-full flex items-start justify-between gap-2 px-3 py-2 text-left transition-colors ${
-                                isSelected
-                                  ? "bg-[var(--selected)] text-[var(--blue)]"
+                              className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors ${
+                                effectiveCompare === "__parent__"
+                                  ? "bg-[var(--selected)] text-[var(--blue)] font-medium"
                                   : "text-[var(--text)] hover:bg-[var(--hover)]"
                               }`}
                             >
-                              <div className="min-w-0 flex-1">
-                                <div className="text-xs font-medium truncate">{e.subject}</div>
-                                <div className="text-[11px] text-[var(--tertiary)] mt-0.5 flex items-center gap-1.5">
-                                  <span>{formatTime(e.at)}</span>
-                                  <span>·</span>
-                                  <span className="font-mono">{e.id.slice(0, 7)}</span>
-                                </div>
-                              </div>
-                              {isSelected && <Check className="w-3.5 h-3.5 shrink-0 mt-0.5" />}
+                              <span className="truncate">직전 대비 (이 커밋)</span>
+                              {effectiveCompare === "__parent__" && <Check className="w-3.5 h-3.5 shrink-0" />}
                             </button>
-                          );
-                        })}
+                            {otherEntries.length > 0 && (
+                              <div className="my-1 border-t border-[var(--border)]" />
+                            )}
+                            {otherEntries.map((e) => {
+                              const isSelected = effectiveCompare === e.id;
+                              return (
+                                <button
+                                  key={e.id}
+                                  type="button"
+                                  role="option"
+                                  aria-selected={isSelected}
+                                  onClick={() => {
+                                    setCompareTarget(e.id);
+                                    setCompareMenuOpen(false);
+                                  }}
+                                  className={`w-full flex items-start justify-between gap-2 px-3 py-2 text-left transition-colors ${
+                                    isSelected
+                                      ? "bg-[var(--selected)] text-[var(--blue)]"
+                                      : "text-[var(--text)] hover:bg-[var(--hover)]"
+                                  }`}
+                                >
+                                  <div className="min-w-0 flex-1">
+                                    <div className="text-xs font-medium truncate">{e.subject}</div>
+                                    <div className="text-[11px] text-[var(--tertiary)] mt-0.5 flex items-center gap-1.5">
+                                      <span>{formatTime(e.at)}</span>
+                                      <span>·</span>
+                                      <span className="font-mono">{e.id.slice(0, 7)}</span>
+                                    </div>
+                                  </div>
+                                  {isSelected && <Check className="w-3.5 h-3.5 shrink-0 mt-0.5" />}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
                       </div>
-                    )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleRevert(selectedCommit)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium text-[var(--secondary)] hover:bg-[var(--hover)]"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>되돌리기</span>
+                    </button>
                   </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => handleRevert(selectedCommit)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium text-[var(--secondary)] hover:bg-[var(--hover)]"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>되돌리기</span>
-                </button>
-              </div>
-              );
-            })()}
-            <DiffView diffText={diffText} showFileHeaders={false} />
+                );
+              })()}
+              <DiffView diffText={diffText} showFileHeaders={false} />
+            </div>
           </div>
-        </div>
         );
       })()}
     </div>

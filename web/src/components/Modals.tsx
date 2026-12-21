@@ -1,8 +1,26 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { FileText, Folder, Search, X } from "lucide-react";
+import { Check, FileText, Folder, Search, SlidersHorizontal, X } from "lucide-react";
 import { apiGet, apiPost } from "../api";
-import type { OverviewSpace, SearchHit, SearchResponse, SpecGroup, ToastTone } from "../types";
+import type { OverviewSpace, SearchHit, SearchResponse, ToastTone } from "../types";
 import { docHref, spaceHref, spaClick } from "../nav";
+import { findCreateTemplate } from "../plugins/registry";
+import {
+  INCLUDE_VALUES,
+  SEARCH_OPERATORS,
+  TRUST_VALUES,
+  applyCompletion,
+  clearOptionTokens,
+  detectActiveFilter,
+  formatCompletionPreview,
+  parseQueryFlags,
+  setTrustToken,
+  toggleIncludeToken,
+} from "../searchQuery";
+
+interface SuggestItem {
+  value: string;
+  count: number;
+}
 
 export const CommandPalette: React.FC<{
   open: boolean;
@@ -13,64 +31,194 @@ export const CommandPalette: React.FC<{
   onSelectSpace: (space: string) => void;
 }> = ({ open, activeSpace, spaces, onClose, onSelectDoc, onSelectSpace }) => {
   const [query, setQuery] = useState("");
+  const [caret, setCaret] = useState(0);
   const [scopeAll, setScopeAll] = useState(false);
+  const [optionsOpen, setOptionsOpen] = useState(false);
+  const [suggestions, setSuggestions] = useState<SuggestItem[]>([]);
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [loading, setLoading] = useState(false);
   const [cursor, setCursor] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
 
+  const flags = useMemo(() => parseQueryFlags(query), [query]);
+  const activeOptionCount =
+    (flags.includeDone ? 1 : 0) +
+    (flags.includeDeprecated ? 1 : 0) +
+    (flags.trust ? 1 : 0);
+
+  const activeFilter = useMemo(() => detectActiveFilter(query, caret), [query, caret]);
+
   const matchedSpaces = useMemo(() => {
+    if (activeSpace && !scopeAll) return [];
     const q = query.trim().toLowerCase();
-    if (!q) return [];
+    if (!q || activeFilter) return [];
     return spaces.filter((s) => s.id.toLowerCase().includes(q)).slice(0, 5);
-  }, [spaces, query]);
+  }, [spaces, query, activeFilter, activeSpace, scopeAll]);
+
+  const focusInputAt = (nextCaret: number) => {
+    setCaret(nextCaret);
+    setTimeout(() => {
+      const el = inputRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(nextCaret, nextCaret);
+    }, 0);
+  };
 
   useEffect(() => {
     if (!open) return;
     setQuery("");
+    setCaret(0);
+    setScopeAll(false);
+    setOptionsOpen(false);
+    setSuggestions([]);
     setHits([]);
     setCursor(0);
     setTimeout(() => inputRef.current?.focus(), 10);
   }, [open]);
 
   useEffect(() => {
-    if (!open) return;
-    const q = query.trim();
-    if (!q) {
-      setHits([]);
+    if (!open || !activeFilter) {
+      setSuggestions([]);
       return;
     }
+    if (activeFilter.kind === "trust") {
+      const prefix = activeFilter.prefix.trim().toLowerCase();
+      const items = TRUST_VALUES.filter((v) => !prefix || v.toLowerCase().includes(prefix)).map((value) => ({ value, count: 0 }));
+      setSuggestions(items);
+      setCursor(0);
+      return;
+    }
+    if (activeFilter.kind === "include") {
+      const existing = new Set((activeFilter.includeExisting || []).map((v) => v.toLowerCase()));
+      const prefix = activeFilter.prefix.trim().toLowerCase();
+      const items = INCLUDE_VALUES.filter((v) => !existing.has(v) && (!prefix || v.includes(prefix))).map((value) => ({ value, count: 0 }));
+      setSuggestions(items);
+      setCursor(0);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const res = await apiGet<{ items: SuggestItem[] }>("search-suggest", {
+          scope: scopeAll ? "all" : activeSpace || "all",
+          field: activeFilter.kind,
+          key: activeFilter.key || "",
+          prefix: activeFilter.prefix,
+          limit: "10",
+        });
+        if (!cancelled) {
+          setSuggestions(res.items || []);
+          setCursor(0);
+        }
+      } catch {
+        if (!cancelled) setSuggestions([]);
+      }
+    }, 70);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [
+    open,
+    scopeAll,
+    activeSpace,
+    activeFilter?.kind,
+    activeFilter?.key,
+    activeFilter?.prefix,
+    activeFilter?.includeExisting?.join(","),
+  ]);
+
+  useEffect(() => {
+    if (!open) return;
+    const q = query.trim();
+    if (!q || (activeFilter && activeFilter.prefix === "")) {
+      setHits([]);
+      setLoading(false);
+      return;
+    }
+    let cancelled = false;
     const timer = setTimeout(async () => {
       setLoading(true);
       try {
         const res = await apiGet<SearchResponse>("search", {
           q,
           scope: scopeAll ? "all" : activeSpace || "all",
-          specs: "1",
-          tasks: "1",
           limit: "30",
         });
-        const list = res.items || res.results || res.hits || [];
-        setHits(list);
-        setCursor(0);
+        if (!cancelled) {
+          setHits(res.items || []);
+          setCursor(0);
+        }
       } catch {
-        setHits([]);
+        if (!cancelled) setHits([]);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     }, 140);
-    return () => clearTimeout(timer);
-  }, [open, query, scopeAll, activeSpace]);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [open, query, scopeAll, activeSpace, activeFilter?.kind, activeFilter?.prefix]);
 
   if (!open) return null;
 
+  const showOperators = !query.trim();
+  const showSuggestions = Boolean(activeFilter && suggestions.length > 0);
   const totalCount = matchedSpaces.length + hits.length;
+
+  const applyOperator = (token: string) => {
+    setQuery(token);
+    setCursor(0);
+    focusInputAt(token.length);
+  };
+
+  const acceptSuggestion = (value: string) => {
+    if (!activeFilter) return;
+    const { nextQuery, nextCaret } = applyCompletion(query, activeFilter, value);
+    setQuery(nextQuery);
+    setCursor(0);
+    focusInputAt(nextCaret);
+  };
+
+  const syncCaret = (el: HTMLInputElement) => {
+    setCaret(el.selectionStart ?? el.value.length);
+  };
 
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Escape") {
       e.preventDefault();
       onClose();
-    } else if (e.key === "ArrowDown") {
+      return;
+    }
+    if (showOperators) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setCursor((c) => Math.min(c + 1, SEARCH_OPERATORS.length - 1));
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setCursor((c) => Math.max(c - 1, 0));
+      } else if ((e.key === "Enter" || e.key === "Tab") && SEARCH_OPERATORS[cursor]) {
+        e.preventDefault();
+        applyOperator(SEARCH_OPERATORS[cursor].token);
+      }
+      return;
+    }
+    if (showSuggestions) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setCursor((c) => Math.min(c + 1, suggestions.length - 1));
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setCursor((c) => Math.max(c - 1, 0));
+      } else if ((e.key === "Tab" || e.key === "Enter") && suggestions[cursor]) {
+        e.preventDefault();
+        acceptSuggestion(suggestions[cursor].value);
+      }
+      return;
+    }
+    if (e.key === "ArrowDown") {
       e.preventDefault();
       setCursor((c) => Math.min(c + 1, Math.max(0, totalCount - 1)));
     } else if (e.key === "ArrowUp") {
@@ -95,42 +243,193 @@ export const CommandPalette: React.FC<{
     <div className="fixed inset-0 z-50 flex items-start justify-center pt-[12vh] px-4" onKeyDown={onKeyDown}>
       <div className="fixed inset-0 bg-black/40 backdrop-blur-[1px]" onClick={onClose} />
       <div className="relative w-full max-w-xl rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 shadow-2xl overflow-hidden">
-        <div className="flex items-center gap-2.5 px-4 py-3 border-b border-zinc-200 dark:border-zinc-800">
+        <div className="flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-3 border-b border-zinc-200 dark:border-zinc-800">
           <Search className="w-4 h-4 text-zinc-400 shrink-0" />
           <input
             ref={inputRef}
             type="text"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="지식, 스펙, 작업 검색..."
-            className="flex-1 bg-transparent text-sm focus:outline-none"
+            onChange={(e) => {
+              setQuery(e.target.value);
+              syncCaret(e.target);
+            }}
+            onClick={(e) => syncCaret(e.currentTarget)}
+            onKeyUp={(e) => syncCaret(e.currentTarget)}
+            onSelect={(e) => syncCaret(e.currentTarget)}
+            placeholder="문서 검색 (type:, status:, #tag, meta.key:val)..."
+            className="flex-1 min-w-0 bg-transparent text-sm focus:outline-none"
           />
+          {activeSpace && (
+            <button
+              type="button"
+              aria-label="검색 범위 전환"
+              title={scopeAll ? "전체 워크스페이스에서 검색" : `${activeSpace}에서 검색`}
+              onClick={() => setScopeAll((v) => !v)}
+              className={`shrink-0 whitespace-nowrap max-w-[5.5rem] sm:max-w-[10rem] truncate text-[11px] px-2 py-1 rounded-md border ${
+                scopeAll
+                  ? "bg-indigo-50 border-indigo-200 text-indigo-700 dark:bg-indigo-500/15 dark:border-indigo-500/30 dark:text-indigo-300"
+                  : "border-zinc-200 dark:border-zinc-700 text-zinc-500"
+              }`}
+            >
+              {scopeAll ? "전체" : activeSpace}
+            </button>
+          )}
           <button
             type="button"
-            onClick={() => setScopeAll((v) => !v)}
-            className={`text-[11px] px-2 py-0.5 rounded-md border ${
-              scopeAll
-                ? "bg-indigo-50 border-indigo-200 text-indigo-700 dark:bg-indigo-500/15 dark:border-indigo-500/30 dark:text-indigo-300"
-                : "border-zinc-200 dark:border-zinc-700 text-zinc-500"
+            aria-label="검색 옵션"
+            aria-expanded={optionsOpen}
+            title="검색 옵션"
+            onClick={() => setOptionsOpen((v) => !v)}
+            className={`relative shrink-0 p-1 rounded-md transition-colors ${
+              optionsOpen || activeOptionCount > 0
+                ? "bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300"
+                : "text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800"
             }`}
           >
-            {scopeAll ? "전체 워크스페이스" : activeSpace || "전체"}
+            <SlidersHorizontal className="w-4 h-4" />
+            {activeOptionCount > 0 && (
+              <span className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-indigo-500" />
+            )}
           </button>
-          <button type="button" onClick={onClose} className="p-1 text-zinc-400 hover:text-zinc-600">
+          <button
+            type="button"
+            aria-label="검색 닫기"
+            onClick={onClose}
+            className="shrink-0 p-1 text-zinc-400 hover:text-zinc-600"
+          >
             <X className="w-4 h-4" />
           </button>
         </div>
+        {optionsOpen && (
+          <div
+            role="region"
+            aria-label="검색 옵션"
+            className="px-3 sm:px-4 py-2 border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900/60 flex flex-wrap items-center gap-1.5 text-[11px]"
+          >
+            {[
+              { label: "done 포함", active: flags.includeDone, target: "done" as const },
+              { label: "deprecated 포함", active: flags.includeDeprecated, target: "deprecated" as const },
+            ].map((opt) => (
+              <button
+                key={opt.label}
+                type="button"
+                aria-pressed={opt.active}
+                onClick={() => {
+                  const next = toggleIncludeToken(query, opt.target);
+                  setQuery(next);
+                  focusInputAt(next.length);
+                }}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border transition-colors ${
+                  opt.active
+                    ? "bg-indigo-50 border-indigo-200 text-indigo-700 dark:bg-indigo-500/15 dark:border-indigo-500/30 dark:text-indigo-300 font-medium"
+                    : "border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                }`}
+              >
+                {opt.active && <Check className="w-3 h-3 shrink-0" />}
+                <span>{opt.label}</span>
+              </button>
+            ))}
+            <select
+              aria-label="신뢰"
+              value={flags.trust}
+              onChange={(e) => {
+                const next = setTrustToken(query, e.target.value);
+                setQuery(next);
+                focusInputAt(next.length);
+              }}
+              className="px-2 py-1 rounded-md border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 focus:outline-none"
+            >
+              <option value="">신뢰: 전체</option>
+              {TRUST_VALUES.map((v) => (
+                <option key={v} value={v}>
+                  {v}
+                </option>
+              ))}
+            </select>
+            {activeOptionCount > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const next = clearOptionTokens(query);
+                  setQuery(next);
+                  focusInputAt(next.length);
+                }}
+                className="px-2 py-1 rounded-md text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200 hover:bg-zinc-200/60 dark:hover:bg-zinc-800"
+              >
+                초기화
+              </button>
+            )}
+          </div>
+        )}
         <div className="max-h-96 overflow-y-auto thin-scroll divide-y divide-zinc-100 dark:divide-zinc-800/70">
-          {loading ? (
-            <div className="p-6 text-center text-xs text-zinc-400">검색 중...</div>
-          ) : !query.trim() ? (
-            <div className="p-6 text-center text-xs text-zinc-400">검색어를 입력하세요 (↑↓ 이동 · Enter 열기)</div>
+          {showOperators ? (
+            <div className="py-1.5" role="listbox" aria-label="검색 필터">
+              <div className="px-4 py-1 text-[10.5px] font-semibold text-zinc-400">검색 필터</div>
+              {SEARCH_OPERATORS.map((op, idx) => (
+                <button
+                  key={op.token}
+                  type="button"
+                  role="option"
+                  aria-selected={idx === cursor}
+                  onMouseEnter={() => setCursor(idx)}
+                  onClick={() => applyOperator(op.token)}
+                  className={`w-full text-left px-4 py-2 flex items-center justify-between gap-2 text-xs transition-colors ${
+                    idx === cursor ? "bg-indigo-50/80 dark:bg-indigo-500/15" : "hover:bg-zinc-50 dark:hover:bg-zinc-800/50"
+                  }`}
+                >
+                  <span className="font-mono font-medium text-zinc-800 dark:text-zinc-100">{op.label}</span>
+                  <span className="text-zinc-400">{op.description}</span>
+                </button>
+              ))}
+            </div>
+          ) : showSuggestions && activeFilter ? (
+            <div className="py-1.5" role="listbox" aria-label="자동 완성">
+              <div className="px-4 py-1 text-[10.5px] font-semibold text-zinc-400">자동 완성</div>
+              {suggestions.map((item, idx) => (
+                <button
+                  key={item.value}
+                  type="button"
+                  role="option"
+                  aria-selected={idx === cursor}
+                  onMouseEnter={() => setCursor(idx)}
+                  onClick={() => acceptSuggestion(item.value)}
+                  className={`w-full text-left px-4 py-2 flex items-center justify-between gap-2 text-xs transition-colors ${
+                    idx === cursor ? "bg-indigo-50/80 dark:bg-indigo-500/15" : "hover:bg-zinc-50 dark:hover:bg-zinc-800/50"
+                  }`}
+                >
+                  <span className="font-mono text-zinc-800 dark:text-zinc-100 truncate">
+                    {formatCompletionPreview(activeFilter, item.value)}
+                  </span>
+                  {item.count > 0 && (
+                    <span className="text-[11px] text-zinc-400 tabular-nums shrink-0">{item.count}</span>
+                  )}
+                </button>
+              ))}
+            </div>
+          ) : loading ? (
+            <div className="p-6 text-center text-xs text-zinc-400">검색 중</div>
           ) : totalCount === 0 ? (
-            <div className="p-6 text-center text-xs text-zinc-400">
-              결과 없음{" "}
-              {!scopeAll && (
-                <button type="button" onClick={() => setScopeAll(true)} className="text-indigo-600 hover:underline ml-1">
+            <div className="p-6 text-center text-xs text-zinc-400 flex flex-wrap items-center justify-center gap-2">
+              <span>결과 없음</span>
+              {!scopeAll && activeSpace && (
+                <button type="button" onClick={() => setScopeAll(true)} className="text-indigo-600 dark:text-indigo-400 hover:underline">
                   전체에서 검색
+                </button>
+              )}
+              {(!flags.includeDone || !flags.includeDeprecated) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    let next = query;
+                    if (!parseQueryFlags(next).includeDone) next = toggleIncludeToken(next, "done");
+                    if (!parseQueryFlags(next).includeDeprecated) next = toggleIncludeToken(next, "deprecated");
+                    setQuery(next);
+                    focusInputAt(next.length);
+                    setOptionsOpen(true);
+                  }}
+                  className="text-indigo-600 dark:text-indigo-400 hover:underline"
+                >
+                  done·deprecated 포함
                 </button>
               )}
             </div>
@@ -175,9 +474,11 @@ export const CommandPalette: React.FC<{
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
                         <span className="text-sm font-medium truncate">{hit.title}</span>
-                        <span className="text-[10.5px] px-1.5 py-0.2 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-500 shrink-0">
-                          {hit.type || hit.layer}
-                        </span>
+                        {hit.type && (
+                          <span className="text-[10.5px] px-1.5 py-0.2 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-500 shrink-0">
+                            {hit.type}
+                          </span>
+                        )}
                       </div>
                       <div className="text-[11px] font-mono text-zinc-400 truncate">{hit.path}</div>
                       {hit.snippet && <div className="text-xs text-zinc-500 dark:text-zinc-400 line-clamp-1 mt-0.5">{hit.snippet}</div>}
@@ -196,31 +497,32 @@ export const CommandPalette: React.FC<{
 export const CreateModal: React.FC<{
   open: boolean;
   space: string;
-  kind: "doc" | "folder" | "spec" | "task";
+  kind: string;
   defaultFolder?: string;
-  defaultSpecId?: string;
-  specs: SpecGroup[];
+  defaultMeta?: Record<string, string>;
   onClose: () => void;
   onToast: (msg: string, tone?: ToastTone) => void;
   onCreated: (path: string, isFolder?: boolean) => void;
-}> = ({ open, space, kind, defaultFolder, defaultSpecId, specs, onClose, onToast, onCreated }) => {
+}> = ({ open, space, kind, defaultFolder, defaultMeta, onClose, onToast, onCreated }) => {
   const [title, setTitle] = useState("");
   const [relPath, setRelPath] = useState("");
-  const [specId, setSpecId] = useState("");
   const [body, setBody] = useState("");
+  const [extra, setExtra] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
+
+  const template = kind !== "doc" && kind !== "folder" ? findCreateTemplate(kind) : undefined;
 
   useEffect(() => {
     if (!open) return;
     setTitle("");
     setRelPath(defaultFolder ? defaultFolder.replace(/\/+$/, "") + "/" : "");
-    setSpecId(defaultSpecId || (specs[0]?.spec.id ?? ""));
     setBody("");
-  }, [open, kind, defaultFolder, defaultSpecId]);
+    setExtra(defaultMeta ? { ...defaultMeta } : {});
+  }, [open, kind, defaultFolder, defaultMeta]);
 
   if (!open) return null;
 
-  const label = kind === "folder" ? "새 폴더" : kind === "spec" ? "새 스펙" : kind === "task" ? "새 작업" : "새 지식 문서";
+  const label = kind === "folder" ? "새 폴더" : template ? template.label : "새 문서";
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -235,16 +537,21 @@ export const CreateModal: React.FC<{
         onClose();
         return;
       }
-      const res = await apiPost<{ path: string }>("doc-create", {
-        space,
-        kind,
-        path: relPath.trim(),
-        title: title.trim(),
-        spec: kind === "task" ? specId : "",
-        body: body.trim(),
-        by: "human",
-      });
+      const payload = template
+        ? template.buildRequest({ space, title: title.trim(), relPath: relPath.trim(), body, extra })
+        : {
+            space,
+            path: relPath.trim(),
+            type: "concept",
+            title: title.trim(),
+            body: body.trim(),
+            by: "human",
+          };
+      const res = await apiPost<{ path: string; warnings?: { message: string }[] }>("doc-create", payload as Record<string, unknown>);
       onCreated(res.path, false);
+      if (res.warnings && res.warnings.length > 0) {
+        onToast("생성했습니다 (경고: " + res.warnings.map((w) => w.message).join(", ") + ")");
+      }
       onClose();
     } catch (err) {
       onToast(err instanceof Error ? err.message : "생성에 실패했습니다", "error");
@@ -284,77 +591,44 @@ export const CreateModal: React.FC<{
               />
             </div>
           ) : (
-            <div>
-              <label className="block font-medium text-zinc-600 dark:text-zinc-300 mb-1">제목</label>
-              <input
-                type="text"
-                required
-                autoFocus
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder={kind === "spec" ? "스펙 제목" : kind === "task" ? "작업 제목" : "문서 제목"}
-                className="w-full px-3 py-2 rounded-lg bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
-              />
-            </div>
-          )}
-
-          {kind === "doc" && (
-            <div>
-              <label className="block font-medium text-zinc-600 dark:text-zinc-300 mb-1">
-                경로 (선택 · 하위 폴더 포함 가능, 예: arch/design.md)
-              </label>
-              <input
-                type="text"
-                value={relPath}
-                onChange={(e) => setRelPath(e.target.value)}
-                placeholder="비워 두면 제목으로 자동 생성"
-                className="w-full px-3 py-2 rounded-lg font-mono bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
-              />
-            </div>
-          )}
-
-          {kind === "spec" && (
-            <div>
-              <label className="block font-medium text-zinc-600 dark:text-zinc-300 mb-1">슬러그 ID (선택)</label>
-              <input
-                type="text"
-                value={relPath}
-                onChange={(e) => setRelPath(e.target.value)}
-                placeholder="예: web-redesign"
-                className="w-full px-3 py-2 rounded-lg font-mono bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
-              />
-            </div>
-          )}
-
-          {kind === "task" && (
-            <div>
-              <label className="block font-medium text-zinc-600 dark:text-zinc-300 mb-1">소속 스펙</label>
-              <select
-                value={specId}
-                onChange={(e) => setSpecId(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700"
-              >
-                {specs.map((g) => (
-                  <option key={g.spec.id} value={g.spec.id}>
-                    {g.spec.title || g.spec.id}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-
-          {kind !== "folder" && (
-            <div>
-              <label className="block font-medium text-zinc-600 dark:text-zinc-300 mb-1">
-                {kind === "spec" ? "의도 (선택)" : kind === "task" ? "목표 (선택)" : "내용 (선택)"}
-              </label>
-              <textarea
-                rows={3}
-                value={body}
-                onChange={(e) => setBody(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
-              />
-            </div>
+            <>
+              <div>
+                <label className="block font-medium text-zinc-600 dark:text-zinc-300 mb-1">제목</label>
+                <input
+                  type="text"
+                  required
+                  autoFocus
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder={template?.titlePlaceholder || "문서 제목"}
+                  className="w-full px-3 py-2 rounded-lg bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-zinc-600 dark:text-zinc-300 mb-1">
+                  {template?.pathLabel || "경로 (선택 · 하위 폴더 포함 가능, 예: arch/design.md)"}
+                </label>
+                <input
+                  type="text"
+                  value={relPath}
+                  onChange={(e) => setRelPath(e.target.value)}
+                  placeholder={template?.pathPlaceholder || "비워 두면 제목으로 자동 생성"}
+                  className="w-full px-3 py-2 rounded-lg font-mono bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+                />
+              </div>
+              {template?.renderExtraFields && template.renderExtraFields({ space, extra, setExtra })}
+              <div>
+                <label className="block font-medium text-zinc-600 dark:text-zinc-300 mb-1">
+                  {template?.bodyLabel || "내용 (선택)"}
+                </label>
+                <textarea
+                  rows={3}
+                  value={body}
+                  onChange={(e) => setBody(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+                />
+              </div>
+            </>
           )}
         </div>
 

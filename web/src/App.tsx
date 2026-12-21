@@ -1,12 +1,14 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Menu, PanelLeftOpen, X } from "lucide-react";
 import { apiGet, apiPost } from "./api";
 import { appPath } from "./base";
 import { DocView } from "./components/DocView";
 import { CommandPalette, CreateModal } from "./components/Modals";
 import { AttentionView, HelpView, OverviewView, SkillsView } from "./components/OtherViews";
-import { Sidebar, type NavView } from "./components/Sidebar";
-import { SpecsBoardView } from "./components/SpecsBoardView";
+import { Sidebar } from "./components/Sidebar";
+import { inferSpaceFromPath } from "./nav";
+import { findPluginView } from "./plugins/registry";
+import type { PluginHostActions } from "./plugins/types";
 import type { DocTab, OverviewData, ThemeChoice, ToastTone, TreeNode, WorkspaceTree } from "./types";
 
 function applyTheme(choice: ThemeChoice) {
@@ -18,14 +20,6 @@ function applyTheme(choice: ThemeChoice) {
     choice === "dark" ||
     (choice === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
   document.documentElement.classList.toggle("dark", dark);
-}
-
-function inferSpaceFromPath(docPath: string): string | null {
-  const parts = docPath.split("/");
-  if (parts[0] === "knowledge" && parts[1] === "shared") return "shared";
-  if (parts[0] === "knowledge" && parts[1] === "workspaces" && parts[2]) return parts[2];
-  if ((parts[0] === "specs" || parts[0] === "tasks") && parts[1]) return parts[1];
-  return null;
 }
 
 function pickDefaultDoc(nodes: TreeNode[]): string {
@@ -48,7 +42,7 @@ function pickDefaultDoc(nodes: TreeNode[]): string {
 }
 
 interface RouteState {
-  view: NavView;
+  view: string;
   ws: string;
   doc: string;
   docTab: DocTab;
@@ -70,7 +64,12 @@ function readUrlState(): RouteState {
     return { view: "skills", ws, doc: "", docTab: "read", skillPath, skillFile };
   }
   if (doc) return { view: "doc", ws, doc, docTab, skillPath: "", skillFile: "" };
-  if (viewParam === "specs" || viewParam === "attention" || viewParam === "help" || viewParam === "overview") {
+  if (
+    viewParam === "attention" ||
+    viewParam === "help" ||
+    viewParam === "overview" ||
+    (viewParam && findPluginView(viewParam))
+  ) {
     return { view: viewParam, ws, doc: "", docTab: "read", skillPath: "", skillFile: "" };
   }
   if (ws) return { view: "doc", ws, doc: "", docTab: "read", skillPath: "", skillFile: "" };
@@ -126,9 +125,9 @@ export const App: React.FC = () => {
   const [searchOpen, setSearchOpen] = useState(false);
   const [createState, setCreateState] = useState<{
     open: boolean;
-    kind: "doc" | "folder" | "spec" | "task";
+    kind: string;
     folder?: string;
-    specId?: string;
+    meta?: Record<string, string>;
   }>({ open: false, kind: "doc" });
   const [toast, setToast] = useState<{ message: string; tone: ToastTone } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -142,6 +141,14 @@ export const App: React.FC = () => {
   const deleteCancelRef = useRef<HTMLButtonElement>(null);
   const [revTick, setRevTick] = useState(0);
   const lastRevRef = useRef("");
+  const [theme, setTheme] = useState<ThemeChoice>(() => {
+    try {
+      const saved = localStorage.getItem("ctm-theme");
+      if (saved === "light" || saved === "dark" || saved === "system") return saved;
+    } catch {}
+    return "system";
+  });
+  const draggingRef = useRef(false);
 
   useEffect(() => {
     try {
@@ -164,14 +171,6 @@ export const App: React.FC = () => {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [deleteTarget, deleteBusy]);
-  const [theme, setTheme] = useState<ThemeChoice>(() => {
-    try {
-      const saved = localStorage.getItem("ctm-theme");
-      if (saved === "light" || saved === "dark" || saved === "system") return saved;
-    } catch {}
-    return "system";
-  });
-  const draggingRef = useRef(false);
 
   const navigate = useCallback((next: RouteState, replace = false) => {
     setRoute(next);
@@ -251,11 +250,9 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     if (route.view === "doc" && !route.doc && route.ws && tree && tree.id === route.ws) {
-      const first = pickDefaultDoc(tree.knowledge);
+      const first = pickDefaultDoc(tree.nodes || []);
       if (first) {
         navigate({ view: "doc", ws: route.ws, doc: first, docTab: "read", skillPath: "", skillFile: "" }, true);
-      } else if (route.ws !== "shared" && tree.specs.length > 0) {
-        navigate({ view: "specs", ws: route.ws, doc: "", docTab: "read", skillPath: "", skillFile: "" }, true);
       }
     }
   }, [route, tree, navigate]);
@@ -304,24 +301,22 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  const handleSelectSpace = (space: string) => {
+  const handleSelectSpace = useCallback((space: string) => {
     navigate({ view: "doc", ws: space, doc: "", docTab: "read", skillPath: "", skillFile: "" });
-  };
+  }, [navigate]);
 
-  const handleSelectDoc = (path: string) => {
+  const handleSelectDoc = useCallback((path: string) => {
     const inferred = inferSpaceFromPath(path);
     navigate({ view: "doc", ws: inferred ?? route.ws, doc: path, docTab: "read", skillPath: "", skillFile: "" });
-  };
+  }, [navigate, route.ws]);
 
-  const handleSelectView = (view: NavView) => {
+  const handleSelectView = useCallback((view: string) => {
     if (view === "overview") {
       navigate({ view: "overview", ws: "", doc: "", docTab: "read", skillPath: "", skillFile: "" });
-    } else if (view === "specs") {
-      navigate({ view: "specs", ws: route.ws, doc: "", docTab: "read", skillPath: "", skillFile: "" });
     } else {
       navigate({ view, ws: route.ws, doc: "", docTab: "read", skillPath: "", skillFile: "" });
     }
-  };
+  }, [navigate, route.ws]);
 
   const handleNavigateSkill = useCallback((skillPath: string, skillFile = "") => {
     const cleanPath = skillPath === "skills" ? "" : skillPath;
@@ -366,6 +361,21 @@ export const App: React.FC = () => {
     };
   }, []);
 
+  const openCreate = useCallback((kind: string, opts?: { folder?: string; meta?: Record<string, string> }) => {
+    setCreateState({ open: true, kind, folder: opts?.folder, meta: opts?.meta });
+  }, []);
+
+  const hostActions: PluginHostActions = useMemo(() => ({
+    selectDoc: handleSelectDoc,
+    selectView: handleSelectView,
+    openCreate,
+    refreshTree: refreshAll,
+    reloadDoc: async () => {},
+    toast: showToast,
+  }), [handleSelectDoc, handleSelectView, openCreate, refreshAll, showToast]);
+
+  const activePluginView = findPluginView(route.view);
+
   const sidebarProps = {
     spaces: overview.spaces,
     activeSpace: route.ws,
@@ -374,14 +384,14 @@ export const App: React.FC = () => {
     activeView: route.view,
     activeDocPath: route.doc,
     attentionCount: overview.attention,
+    refreshTick: revTick,
     theme,
+    host: hostActions,
     onSelectSpace: handleSelectSpace,
     onSelectDoc: handleSelectDoc,
     onSelectView: handleSelectView,
     onOpenSearch: () => setSearchOpen(true),
-    onOpenCreate: (kind: "doc" | "folder" | "spec" | "task", opts?: { folder?: string; specId?: string }) => {
-      setCreateState({ open: true, kind, folder: opts?.folder, specId: opts?.specId });
-    },
+    onOpenCreate: openCreate,
     onDeleteDoc: (path: string, label: string) => {
       setDeleteTarget({ kind: "doc", path, label });
     },
@@ -458,21 +468,21 @@ export const App: React.FC = () => {
               path={route.doc}
               tab={route.docTab}
               refreshTick={revTick}
+              host={hostActions}
               onSelectTab={(nextTab) => navigate({ ...route, docTab: nextTab })}
               onSelectDoc={handleSelectDoc}
               onRefreshTree={refreshAll}
               onDeleted={() => {
                 navigate({ view: route.ws ? "doc" : "overview", ws: route.ws, doc: "", docTab: "read", skillPath: "", skillFile: "" }, true);
               }}
-              onOpenCreate={(kind, opts) => setCreateState({ open: true, kind, specId: opts?.specId })}
               onToast={showToast}
             />
-          ) : route.view === "specs" && route.ws && route.ws !== "shared" ? (
-            <SpecsBoardView
-              tree={tree}
-              onSelectDoc={handleSelectDoc}
-              onOpenCreate={(kind, opts) => setCreateState({ open: true, kind, specId: opts?.specId })}
-            />
+          ) : activePluginView ? (
+            activePluginView.render({
+              activeSpace: route.ws,
+              refreshTick: revTick,
+              host: hostActions,
+            })
           ) : route.view === "attention" ? (
             <AttentionView refreshTick={revTick} onSelectDoc={handleSelectDoc} onRefresh={refreshAll} onToast={showToast} />
           ) : route.view === "skills" ? (
@@ -514,8 +524,7 @@ export const App: React.FC = () => {
         space={route.ws || "shared"}
         kind={createState.kind}
         defaultFolder={createState.folder}
-        defaultSpecId={createState.specId}
-        specs={tree?.specs || []}
+        defaultMeta={createState.meta}
         onClose={() => setCreateState((s) => ({ ...s, open: false }))}
         onToast={showToast}
         onCreated={(newPath, isFolder) => {

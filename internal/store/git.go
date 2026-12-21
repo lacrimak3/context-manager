@@ -1,4 +1,4 @@
-package core
+package store
 
 import (
 	"bytes"
@@ -18,7 +18,39 @@ type Change struct {
 	Kind string `json:"kind"`
 }
 
-func runGit(dir string, input []byte, args ...string) (string, int, error) {
+func ExpandHome(p string) (string, error) {
+	if p != "~" && !strings.HasPrefix(p, "~/") {
+		return p, nil
+	}
+	user, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(user, strings.TrimPrefix(p, "~")), nil
+}
+
+func WriteFile(target, content string) error {
+	if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+		return err
+	}
+	temp, err := os.CreateTemp(filepath.Dir(target), ".ctm-save-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(temp.Name())
+	if err = temp.Chmod(0644); err == nil {
+		_, err = temp.WriteString(content)
+	}
+	if closeErr := temp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(temp.Name(), target)
+}
+
+func RunGit(dir string, input []byte, args ...string) (string, int, error) {
 	bin, err := exec.LookPath("git")
 	if err != nil {
 		return "", -1, errf("ctm은 Git을 사용합니다. Git을 설치하세요")
@@ -34,7 +66,6 @@ func runGit(dir string, input []byte, args ...string) (string, int, error) {
 			cmd.Env = append(cmd.Env, entry)
 		}
 	}
-
 	cmd.Env = append(cmd.Env, "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "LC_ALL=C")
 	cmd.Stdin = bytes.NewReader(input)
 	var stderr bytes.Buffer
@@ -51,17 +82,17 @@ func runGit(dir string, input []byte, args ...string) (string, int, error) {
 	return string(out), 0, nil
 }
 
-func (h Home) git(input []byte, args ...string) (string, error) {
-	out, _, err := runGit(h.Dir, input, args...)
+func (s Store) Git(input []byte, args ...string) (string, error) {
+	out, _, err := RunGit(s.Dir, input, args...)
 	return out, err
 }
 
-func (h Home) status(paths ...string) ([]Change, error) {
+func (s Store) Status(paths ...string) ([]Change, error) {
 	args := []string{"--literal-pathspecs", "status", "--porcelain=v1", "-z", "--untracked-files=all"}
 	if len(paths) > 0 {
 		args = append(append(args, "--"), paths...)
 	}
-	out, err := h.git(nil, args...)
+	out, err := s.Git(nil, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -89,21 +120,7 @@ func (h Home) status(paths ...string) ([]Change, error) {
 	return changes, nil
 }
 
-func (h Home) Pending(paths ...string) ([]Change, error) {
-	all, err := h.status(paths...)
-	if err != nil {
-		return nil, err
-	}
-	out := []Change{}
-	for _, change := range all {
-		if reviewed(change.Path) {
-			out = append(out, change)
-		}
-	}
-	return out, nil
-}
-
-func (h Home) approvedAll(paths []string) (map[string]string, error) {
+func (s Store) ApprovedAll(paths []string) (map[string]string, error) {
 	out := map[string]string{}
 	if len(paths) == 0 {
 		return out, nil
@@ -112,7 +129,7 @@ func (h Home) approvedAll(paths []string) (map[string]string, error) {
 	for _, rel := range paths {
 		input += "HEAD:" + rel + "\n"
 	}
-	raw, err := h.git([]byte(input), "cat-file", "--batch")
+	raw, err := s.Git([]byte(input), "cat-file", "--batch")
 	if err != nil {
 		return nil, err
 	}
@@ -132,36 +149,36 @@ func (h Home) approvedAll(paths []string) (map[string]string, error) {
 	return out, nil
 }
 
-func (h Home) approved(rel string) (string, bool, error) {
-	out, code, err := runGit(h.Dir, nil, "show", "HEAD:"+rel)
+func (s Store) Approved(rel string) (string, bool, error) {
+	out, code, err := RunGit(s.Dir, nil, "show", "HEAD:"+rel)
 	if code == 128 {
 		return "", false, nil
 	}
 	return out, err == nil, err
 }
 
-func (h Home) headCommit() (string, error) {
-	out, err := h.git(nil, "rev-parse", "HEAD")
+func (s Store) HeadCommit() (string, error) {
+	out, err := s.Git(nil, "rev-parse", "HEAD")
 	if err != nil {
 		return "", err
 	}
 	return strings.TrimSpace(out), nil
 }
 
-func (h Home) Revision() string {
-	rev, err := h.headCommit()
+func (s Store) Revision() string {
+	rev, err := s.HeadCommit()
 	if err != nil {
 		return ""
 	}
 	return rev
 }
 
-func (h Home) fileAt(rev, rel string) (string, bool, error) {
+func (s Store) FileAt(rev, rel string) (string, bool, error) {
 	rev = strings.TrimSpace(rev)
 	if rev == "" || strings.HasPrefix(rev, "-") || strings.ContainsAny(rev, " \t\r\n:") {
 		return "", false, nil
 	}
-	commit, code, err := runGit(h.Dir, nil, "rev-parse", "--verify", "--quiet", rev+"^{commit}")
+	commit, code, err := RunGit(s.Dir, nil, "rev-parse", "--verify", "--quiet", rev+"^{commit}")
 	if err != nil {
 		if code == 1 || code == 128 {
 			return "", false, nil
@@ -169,7 +186,7 @@ func (h Home) fileAt(rev, rel string) (string, bool, error) {
 		return "", false, err
 	}
 	commit = strings.TrimSpace(commit)
-	out, code, err := runGit(h.Dir, nil, "show", commit+":"+rel)
+	out, code, err := RunGit(s.Dir, nil, "show", commit+":"+rel)
 	if err != nil {
 		if code == 128 {
 			return "", false, nil
@@ -187,7 +204,7 @@ func mergeFileText(s string) string {
 	return s + "\n"
 }
 
-func (h Home) mergeFile(current, base, incoming string) (string, bool, error) {
+func (s Store) MergeFile(current, base, incoming string) (string, bool, error) {
 	tmpDir, err := os.MkdirTemp("", "ctm-merge-*")
 	if err != nil {
 		return "", false, err
@@ -205,7 +222,7 @@ func (h Home) mergeFile(current, base, incoming string) (string, bool, error) {
 	if err := os.WriteFile(incPath, []byte(mergeFileText(incoming)), 0600); err != nil {
 		return "", false, err
 	}
-	out, code, err := runGit(h.Dir, nil, "merge-file", "-p", curPath, basePath, incPath)
+	out, code, err := RunGit(s.Dir, nil, "merge-file", "-p", curPath, basePath, incPath)
 	if code == 0 {
 		return out, false, nil
 	}
@@ -215,61 +232,61 @@ func (h Home) mergeFile(current, base, incoming string) (string, bool, error) {
 	return "", false, err
 }
 
-func (h Home) commit(message string, paths ...string) error {
+func (s Store) Commit(message string, paths ...string) error {
 	if len(paths) == 0 {
 		return nil
 	}
 	args := append([]string{"--literal-pathspecs", "add", "-A", "--"}, paths...)
-	if _, err := h.git(nil, args...); err != nil {
+	if _, err := s.Git(nil, args...); err != nil {
 		return err
 	}
 	args = append([]string{"--literal-pathspecs", "diff", "--cached", "--quiet", "--"}, paths...)
-	if _, code, _ := runGit(h.Dir, nil, args...); code == 0 {
+	if _, code, _ := RunGit(s.Dir, nil, args...); code == 0 {
 		return nil
 	}
 	args = append([]string{"--literal-pathspecs", "commit", "-q", "-m", message, "--"}, paths...)
-	_, err := h.git(nil, args...)
+	_, err := s.Git(nil, args...)
 	return err
 }
 
-func (h Home) restore(rel string) error {
-	if _, ok, err := h.approved(rel); err != nil {
+func (s Store) Restore(rel string) error {
+	if _, ok, err := s.Approved(rel); err != nil {
 		return err
 	} else if !ok {
-		if _, err := h.git(nil, "--literal-pathspecs", "rm", "-q", "--cached", "--ignore-unmatch", "--", rel); err != nil {
+		if _, err := s.Git(nil, "--literal-pathspecs", "rm", "-q", "--cached", "--ignore-unmatch", "--", rel); err != nil {
 			return err
 		}
-		if err := os.Remove(h.path(rel)); err != nil && !os.IsNotExist(err) {
+		if err := os.Remove(s.Path(rel)); err != nil && !os.IsNotExist(err) {
 			return err
 		}
 		return nil
 	}
-	_, err := h.git(nil, "--literal-pathspecs", "checkout", "-q", "HEAD", "--", rel)
+	_, err := s.Git(nil, "--literal-pathspecs", "checkout", "-q", "HEAD", "--", rel)
 	return err
 }
 
-func (h Home) revert(hash, message string) error {
-	if _, err := h.git(nil, "reset", "-q"); err != nil {
+func (s Store) Revert(hash, message string) error {
+	if _, err := s.Git(nil, "reset", "-q"); err != nil {
 		return err
 	}
-	if _, err := h.git(nil, "revert", "--no-commit", hash); err != nil {
-		_, _ = h.git(nil, "revert", "--quit")
-		_, _ = h.git(nil, "reset", "-q")
+	if _, err := s.Git(nil, "revert", "--no-commit", hash); err != nil {
+		_, _ = s.Git(nil, "revert", "--quit")
+		_, _ = s.Git(nil, "reset", "-q")
 		return err
 	}
-	_, err := h.git(nil, "commit", "-q", "-m", message)
+	_, err := s.Git(nil, "commit", "-q", "-m", message)
 	return err
 }
 
-func (h Home) diff(rel string) (string, error) {
-	if _, ok, err := h.approved(rel); err != nil {
+func (s Store) Diff(rel string) (string, error) {
+	if _, ok, err := s.Approved(rel); err != nil {
 		return "", err
 	} else if !ok {
-		out, code, err := runGit(h.Dir, nil, "diff", "--no-color", "--no-ext-diff", "--no-index", "--", os.DevNull, rel)
+		out, code, err := RunGit(s.Dir, nil, "diff", "--no-color", "--no-ext-diff", "--no-index", "--", os.DevNull, rel)
 		if code == 1 {
 			return out, nil
 		}
 		return out, err
 	}
-	return h.git(nil, "--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "HEAD", "--", rel)
+	return s.Git(nil, "--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "HEAD", "--", rel)
 }

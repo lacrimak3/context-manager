@@ -10,7 +10,13 @@ import (
 	"testing"
 )
 
-func TestAdapterImportBoundaries(t *testing.T) {
+type boundaryRule struct {
+	dir           string
+	forbiddenPkgs []string
+	forbidStdYAML bool
+}
+
+func TestImportBoundaries(t *testing.T) {
 	root, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
@@ -18,12 +24,34 @@ func TestAdapterImportBoundaries(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
 		t.Fatalf("module root not found from %s", root)
 	}
-	adapters := []string{"internal/web"}
+	rules := []boundaryRule{
+		{
+			dir:           "internal/store",
+			forbiddenPkgs: []string{"ctm/internal/okf", "ctm/internal/core", "ctm/internal/plugins"},
+		},
+		{
+			dir:           "internal/okf",
+			forbiddenPkgs: []string{"ctm/internal/store", "ctm/internal/core", "ctm/internal/plugins"},
+		},
+		{
+			dir:           "internal/core",
+			forbiddenPkgs: []string{"ctm/internal/plugins", "ctm/internal/cli", "ctm/internal/web"},
+		},
+		{
+			dir:           "internal/cli",
+			forbiddenPkgs: []string{"ctm/internal/plugins"},
+		},
+		{
+			dir:           "internal/web",
+			forbiddenPkgs: []string{"ctm/internal/plugins"},
+			forbidStdYAML: true,
+		},
+	}
 	violations := []string{}
-	for _, dir := range adapters {
-		base := filepath.Join(root, filepath.FromSlash(dir))
+	for _, rule := range rules {
+		base := filepath.Join(root, filepath.FromSlash(rule.dir))
 		if _, err := os.Stat(base); err != nil {
-			t.Fatalf("adapter package directory missing: %s", dir)
+			t.Fatalf("package directory missing: %s", rule.dir)
 		}
 		checked := 0
 		err = filepath.WalkDir(base, func(path string, entry os.DirEntry, err error) error {
@@ -46,7 +74,7 @@ func TestAdapterImportBoundaries(t *testing.T) {
 				return err
 			}
 			rel, _ := filepath.Rel(root, path)
-			for _, bad := range forbiddenAdapterImports(path, string(raw)) {
+			for _, bad := range findForbiddenImports(path, string(raw), rule) {
 				violations = append(violations, filepath.ToSlash(rel)+": "+bad)
 			}
 			return nil
@@ -55,15 +83,19 @@ func TestAdapterImportBoundaries(t *testing.T) {
 			t.Fatal(err)
 		}
 		if checked == 0 {
-			t.Fatalf("no production .go files found in %s", dir)
+			t.Fatalf("no production .go files found in %s", rule.dir)
 		}
 	}
 	if len(violations) > 0 {
-		t.Fatalf("adapter packages must not directly import os, os/exec, io/fs, path/filepath, or yaml:\n  %s", strings.Join(violations, "\n  "))
+		t.Fatalf("import boundary violations:\n  %s", strings.Join(violations, "\n  "))
 	}
 }
 
-func TestForbiddenAdapterImportsFinder(t *testing.T) {
+func TestForbiddenImportsFinder(t *testing.T) {
+	rule := boundaryRule{
+		forbiddenPkgs: []string{"ctm/internal/plugins", "ctm/internal/cli"},
+		forbidStdYAML: true,
+	}
 	cases := []struct {
 		name string
 		src  string
@@ -75,20 +107,20 @@ func TestForbiddenAdapterImportsFinder(t *testing.T) {
 			want: 0,
 		},
 		{
-			name: "forbidden stdlib and yaml imports",
-			src:  "package web\nimport (\n\t\"os\"\n\t\"os/exec\"\n\t\"io/fs\"\n\t\"path/filepath\"\n\t\"go.yaml.in/yaml/v3\"\n\t\"gopkg.in/yaml.v3\"\n)\n",
-			want: 6,
+			name: "forbidden stdlib yaml and plugins",
+			src:  "package web\nimport (\n\t\"os\"\n\t\"os/exec\"\n\t\"io/fs\"\n\t\"path/filepath\"\n\t\"go.yaml.in/yaml/v3\"\n\t\"gopkg.in/yaml.v3\"\n\t\"ctm/internal/plugins/spec\"\n\t\"ctm/internal/cli\"\n)\n",
+			want: 8,
 		},
 	}
 	for _, tc := range cases {
-		got := forbiddenAdapterImports("sample.go", tc.src)
+		got := findForbiddenImports("sample.go", tc.src, rule)
 		if len(got) != tc.want {
 			t.Errorf("%s: got %d violations (%v), want %d", tc.name, len(got), got, tc.want)
 		}
 	}
 }
 
-func forbiddenAdapterImports(filename, src string) []string {
+func findForbiddenImports(filename, src string, rule boundaryRule) []string {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, filename, src, parser.ImportsOnly)
 	if err != nil {
@@ -100,8 +132,15 @@ func forbiddenAdapterImports(filename, src string) []string {
 		if err != nil {
 			continue
 		}
-		if isForbiddenAdapterImport(importPath) {
+		if rule.forbidStdYAML && isForbiddenAdapterImport(importPath) {
 			found = append(found, importPath)
+			continue
+		}
+		for _, prefix := range rule.forbiddenPkgs {
+			if importPath == prefix || strings.HasPrefix(importPath, prefix+"/") {
+				found = append(found, importPath)
+				break
+			}
 		}
 	}
 	return found

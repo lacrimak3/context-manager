@@ -1,27 +1,26 @@
 # ctm
 
-ctm은 코딩 에이전트(Claude Code, Codex, Cursor 등)를 위해 **OKF(Open Knowledge Format) v0.3 지식 번들**, **진행 중인 스펙과 작업**, **스킬 보관소**를 한 홈 폴더에서 관리하는 순수 Go 명령줄 도구입니다. 단일 실행 파일에 CLI, 인메모리 BM25 검색, 웹 뷰어가 모두 포함돼 있습니다.
+ctm은 코딩 에이전트(Claude Code, Codex, Cursor 등)를 위해 **순수 마크다운 문서 저장소**, **OKF(Open Knowledge Format) v0.3 규약 계층**, **도메인 플러그인(Go·웹)**, **스킬 보관소**를 한 홈 폴더에서 관리하는 순수 Go 명령줄 도구입니다. 단일 실행 파일에 CLI, 인메모리 BM25 검색, 웹 뷰어가 모두 포함돼 있습니다.
 
 ## 구조
 
-지식(OKF 번들), 스펙, 작업, 스킬은 한 홈 폴더(Git 저장소) 안에 서로 분리되어 놓입니다. 지식·스펙·작업 문서는 모두 OKF v0.3 형식(`type` 필수)을 따릅니다.
+모든 문서는 `knowledge/` 단일 레이어 아래 일반 마크다운 문서로 저장됩니다. 스펙(`type: spec`)과 작업(`type: task`)은 전용 폴더나 CRUD 없이 기본 플러그인(`internal/plugins/spec`, `internal/plugins/task`)으로 해석·검증됩니다.
 
 ```text
 <홈>/
-  knowledge/                 표준 OKF v0.3 지식 번들 (단일 통합 저장소)
-    index.md                 번들 루트 목차 (okf_version: "0.3")
-    shared/                  공용 지식 (하위 index.md + 개념 문서 + 에셋)
-    workspaces/<이름>/        워크스페이스별 지식 (하위 index.md + 개념 문서 + 에셋)
-  specs/<이름>/<슬러그>/      진행 중인 변화의 스펙 (spec.md + 보조 문서)
-  tasks/<이름>/              의존성·체크리스트 기반 실행 작업 및 세션 핸드오프
+  knowledge/                 단일 마크다운 문서 트리 (OKF v0.3 규약 적용)
+    index.md                 루트 목차 (okf_version: "0.3")
+    shared/                  공용 문서
+    workspaces/<이름>/        워크스페이스별 문서 (지식·스펙·작업 자유 배치)
   skills/                    스킬 보관소
 ```
 
-- **OKF v0.3 네이티브 지식 번들**: 모든 지식은 YAML 1.2 프론트매터(`type` 필수, `title`, `description`, `tags`, `sources`, `generated`, `verified`, `status`, `stale_after`, `superseded_by`)를 가진 Markdown 파일이며, `/` 시작 절대경로(상대경로도 지원) 마크다운 링크로 지식 그래프를 이룹니다. 알 수 없는 키와 `x-*` 확장 필드는 그대로 보존됩니다.
-- **신뢰 등급과 자동 강등**: `verified[].at >= generated.at` 규칙에 따라 `unverified` → `machine-confirmed` → `human-reviewed` 등급이 자동 계산됩니다. 검증된 지식이나 승인된 스펙을 에이전트가 수정하면 신뢰 등급이 자동으로 내려가므로, 확인된 내용이 조용히 덮이지 않습니다.
-- **로컬 BM25 검색 + 웹 뷰어**: 외부 DB나 임베딩 API 없이 인메모리 BM25로 검색하고, `ctm web`으로 지식·스펙·작업·스킬을 한 화면에서 탐색·편집합니다.
-- **규격·드리프트 검사**: `ctm validate --drift`가 YAML·`index.md` 규격, 깨진 문서 링크, `stale_after` 만료, 신뢰 등급 강등, 원본 근거 파일 변경, 스펙 ID·작업 의존성 순환과 깨진 참조를 한 번에 찾습니다.
-- **스펙과 작업은 지식과 분리**: 진행 중 변화의 명세(`ctm spec`)와 실행 작업(`ctm task`)은 `knowledge/` 밖에서 OKF v0.3 형식으로 관리하고, 완료 시 `status: done` 상태로 유지합니다. 스킬 보관소(`ctm skill`)도 독립적으로 관리됩니다.
+- **3단 코어 분리**:
+  - `internal/store`: 순수 마크다운 파일 I/O, 알 수 없는 YAML 필드 무손실 보존, 링크 추출, 범용 프론트매터 필터링(`--meta`, `meta.<key>:<val>`), Git 커밋·이력·3-way 병합
+  - `internal/okf`: OKF v0.3 표준 필드, 신뢰 등급(`unverified` → `machine-confirmed` → `human-reviewed`, 자동 강등 `demoted`, 만료 `stale`), `index.md` 동기화, 기본 검증
+  - `internal/core`: 문서·스킬·바인딩 파사드와 플러그인 레지스트리(`Plugin`, `WriteChecker`, `WebPlugin`)
+- **도메인 플러그인 확장**: 플러그인이 문서 매칭(`Match`), 작성 가이드(`ctm <플러그인> guide`), 읽기 요약(`Inspect`), 규칙 검증(`Validate`), 저장 직전 검사(`CheckWrite`), 최소 CLI 확장(`ctm task next`), 웹 API/UI 슬롯(`web/src/plugins/`)을 제공합니다.
+- **로컬 BM25 검색 + 웹 뷰어**: 외부 DB 없이 인메모리 BM25와 공통 필터(`--type`, `--status`, `--tag`, `--meta`)로 검색하고, `ctm web`으로 탐색·편집합니다.
 
 ## 설치
 
@@ -36,23 +35,27 @@ go install ./cmd/ctm
 ## 시작하기
 
 ```sh
-ctm setup global                                                        # 에이전트 전역 연동 안내 (훅 또는 전역 진입 문서)
-ctm bind set my-workspace                                               # 현재 폴더를 워크스페이스에 바인딩 (또는 ctm setup workspace)
-ctm start                                                               # 바인딩된 워크스페이스 진입 문서와 사용 안내
+ctm setup global                                                        # 에이전트 전역 연동 안내
+ctm bind set my-workspace                                               # 현재 폴더를 워크스페이스에 바인딩
+ctm start                                                               # 워크스페이스 진입 문서와 필수 지침
 ctm write --scope my-workspace staging.md --type runbook \
   --description "staging 초기화 시각" --source "docs/ops.md" \
   --body "staging DB는 매일 03:00에 초기화된다."
-ctm search --scope my-workspace "staging 초기화"                         # 인메모리 BM25 검색
-ctm read --scope my-workspace staging.md                                # 본문과 신뢰 등급·링크 읽기
-ctm verify --scope my-workspace staging.md --by human:reviewer --reason "확인" # human-reviewed 검증 기록
-ctm validate --drift                                                    # OKF v0.3 규격 및 드리프트 검사
+ctm ls --scope my-workspace --type task --meta x-spec=auth -R           # 공통 프론트매터 필터 목록
+ctm search --scope my-workspace "meta.x-spec:auth 초기화"                # 인메모리 BM25 + 메타 검색
+ctm read --scope my-workspace specs/auth/spec.md                        # 본문 + 플러그인 요약(Inspect)
+ctm spec -h                                                             # 스펙 속성·사용법·검사 규칙
+ctm spec guide                                                          # 스펙 작성 기준과 예시
+ctm task guide                                                          # 작업 분할 및 작성 기준과 예시
+ctm task next --scope my-workspace                                      # 프론티어 작업 조회
+ctm validate --drift                                                    # OKF + 플러그인 규칙 검사
 ctm web                                                                 # 웹 화면 (http://127.0.0.1:7420)
 ```
 
 ## 문서
 
-- [사용법](docs/usage.md): 초기 설정, 지식·스펙·작업·스킬 사용 흐름, 웹 뷰어
-- [개발 문서](docs/development.md): 빌드, 검사, 코드 구조
+- [사용법](docs/usage.md): 초기 설정, 문서·플러그인·스킬 사용 흐름, 웹 뷰어
+- [개발 문서](docs/development.md): 빌드, 3단 아키텍처, 경계 규칙, 웹 API 규약
 - [용어](GLOSSARY.md)
 
 명령의 문법과 옵션은 `ctm -h`와 `ctm <명령어> -h`로 확인합니다.

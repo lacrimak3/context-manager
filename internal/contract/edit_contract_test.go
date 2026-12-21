@@ -9,21 +9,19 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 
 	"ctm/internal/cli"
 	"ctm/internal/core"
+	"ctm/internal/plugins/defaults"
 	"ctm/internal/web"
 )
 
 type editFixture struct {
 	home     core.Home
 	docPath  string
-	specID   string
 	specPath string
-	taskID   string
 	taskPath string
 }
 
@@ -34,44 +32,48 @@ func seedEditHome(t *testing.T) editFixture {
 	t.Setenv("CTM_HOME", homeDir)
 	t.Setenv("CTM_SCOPE", "demo")
 	t.Setenv("CTM_SKILL_TARGETS", filepath.Join(root, "agents"))
-	h := core.Home{Dir: homeDir}
+	h := core.Home{Dir: homeDir}.WithPlugins(defaults.Registry())
 	if err := h.Open(); err != nil {
 		t.Fatal(err)
 	}
-	doc, err := h.WriteConcept("demo", "guide.md", core.ConceptInput{
+	doc, err := h.WriteDoc("demo", "guide.md", core.DocInput{
 		Type:        core.Some("concept"),
 		Title:       core.Some("초기 제목"),
 		Description: core.Some("초기 설명"),
+		Status:      core.Some("active"),
 		Body:        core.Some("첫 문단\n\n둘째 문단\n\n셋째 문단"),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec, err := h.SpecAdd("demo", "sync-spec", "동기화 스펙", core.SpecInput{
-		Description:  core.Some("초기 스펙 설명"),
-		Intent:       core.Some("초기 의도"),
-		Verification: core.Some("초기 검증"),
+	spec, err := h.WriteDoc("demo", "specs/sync-spec/spec.md", core.DocInput{
+		Type:        core.Some("spec"),
+		Title:       core.Some("동기화 스펙"),
+		Description: core.Some("초기 스펙 설명"),
+		Status:      core.Some("draft"),
+		Meta:        map[string]any{"x-id": "sync-spec"},
+		Body:        core.Some("# 동기화 스펙\n"),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	task, err := h.TaskAdd("demo", "동기화 작업", core.TaskInput{
-		Spec:     core.Some(spec.ID),
-		Goal:     core.Some("초기 목표"),
-		Current:  core.Some("초기 현재"),
-		Next:     core.Some("초기 다음"),
-		DoneWhen: core.Some([]string{"조건 하나", "조건 둘"}),
+	task, err := h.WriteDoc("demo", "tasks/sync-task.md", core.DocInput{
+		Type:   core.Some("task"),
+		Title:  core.Some("동기화 작업"),
+		Status: core.Some("todo"),
+		Meta:   map[string]any{"x-id": "sync-task", "x-spec": "sync-spec"},
+		Body:   core.Some("# 동기화 작업\n\n## 완료 조건\n- [ ] 조건 하나\n- [ ] 조건 둘\n"),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return editFixture{home: h, docPath: doc.Path, specID: spec.ID, specPath: spec.Path, taskID: task.ID, taskPath: task.Path}
+	return editFixture{home: h, docPath: doc.Path, specPath: spec.Path, taskPath: task.Path}
 }
 
 func runCLI(t *testing.T, homeDir string, args ...string) (int, string, string) {
 	t.Helper()
 	var out, stderr bytes.Buffer
-	code := cli.Run(context.Background(), append([]string{"--home", homeDir}, args...), &out, &stderr)
+	code := cli.Run(context.Background(), append([]string{"--home", homeDir}, args...), &out, &stderr, defaults.Registry())
 	return code, out.String(), stderr.String()
 }
 
@@ -150,8 +152,8 @@ func TestReadBaseAndReadOnlyAcrossInterfaces(t *testing.T) {
 
 	for _, cmd := range [][]string{
 		{"read", f.docPath},
-		{"spec", "show", f.specID},
-		{"task", "show", f.taskID},
+		{"read", f.specPath},
+		{"read", f.taskPath},
 		{"task", "next"},
 	} {
 		code, out, stderr := runCLI(t, f.home.Dir, cmd...)
@@ -182,151 +184,65 @@ func TestReadBaseAndReadOnlyAcrossInterfaces(t *testing.T) {
 	}
 }
 
-type editAdapter struct {
-	name string
-	t    *testing.T
-	f    editFixture
-}
-
-func (a editAdapter) readBase(kind string) string {
-	switch a.name {
-	case "cli":
-		switch kind {
-		case "concept":
-			return runCLIJSON(a.t, a.f.home.Dir, "read", "--json", a.f.docPath)["base"].(string)
-		case "spec":
-			return runCLIJSON(a.t, a.f.home.Dir, "spec", "show", "--json", a.f.specID)["base"].(string)
-		default:
-			return runCLIJSON(a.t, a.f.home.Dir, "task", "show", "--json", a.f.taskID)["base"].(string)
-		}
-	default:
-		p := map[string]string{"concept": a.f.docPath, "spec": a.f.specPath, "task": a.f.taskPath}[kind]
-		st, res := runWebReq(a.t, a.f.home, http.MethodGet, "/api/doc?path="+p, nil)
-		if st != http.StatusOK {
-			a.t.Fatalf("web read %s: %d %+v", p, st, res)
-		}
-		return res["base"].(string)
-	}
-}
-
-func (a editAdapter) webPost(op string, payload map[string]any) (bool, string) {
-	st, res := runWebReq(a.t, a.f.home, http.MethodPost, "/api/"+op, payload)
-	if st == http.StatusOK {
-		return true, ""
-	}
-	if st != http.StatusConflict {
-		a.t.Fatalf("web %s expected 409, got %d %+v", op, st, res)
-	}
-	msg, _ := res["error"].(string)
-	return false, msg
-}
-
-func (a editAdapter) updateConcept(base, title, body string, verify bool) (bool, string) {
-	switch a.name {
-	case "cli":
-		args := []string{"write", "--scope", "demo", "guide.md", "--base", base}
-		if title != "" {
-			args = append(args, "--title", title)
-		}
-		if body != "" {
-			args = append(args, "--body", body)
-		}
-		if verify {
-			args = append(args, "--by", "human", "--verify")
-		}
-		code, _, stderr := runCLI(a.t, a.f.home.Dir, args...)
-		return code == 0, stderr
-	default:
-		payload := map[string]any{"path": a.f.docPath, "base": base}
-		if title != "" {
-			payload["title"] = title
-		}
-		if body != "" {
-			payload["body"] = body
-		}
-		if verify {
-			payload["verify"] = true
-		}
-		return a.webPost("concept-update", payload)
-	}
-}
-
-func (a editAdapter) updateSpec(base, desc, title string) (bool, string) {
-	switch a.name {
-	case "cli":
-		args := []string{"spec", "update", "--scope", "demo", a.f.specID, "--base", base}
-		if desc != "" {
-			args = append(args, "--description", desc)
-		}
-		if title != "" {
-			args = append(args, "--title", title)
-		}
-		code, _, stderr := runCLI(a.t, a.f.home.Dir, args...)
-		return code == 0, stderr
-	default:
-		payload := map[string]any{"path": a.f.specPath, "base": base}
-		if desc != "" {
-			payload["description"] = desc
-		}
-		if title != "" {
-			payload["title"] = title
-		}
-		return a.webPost("spec-update", payload)
-	}
-}
-
-func (a editAdapter) updateTask(base, current string, doneWhen []string) (bool, string) {
-	switch a.name {
-	case "cli":
-		args := []string{"task", "update", "--scope", "demo", a.f.taskID, "--base", base}
-		if current != "" {
-			args = append(args, "--current", current)
-		}
-		for _, item := range doneWhen {
-			args = append(args, "--done-when", item)
-		}
-		code, _, stderr := runCLI(a.t, a.f.home.Dir, args...)
-		return code == 0, stderr
-	default:
-		payload := map[string]any{"path": a.f.taskPath, "base": base}
-		if current != "" {
-			payload["current"] = current
-		}
-		if doneWhen != nil {
-			payload["done_when"] = doneWhen
-		}
-		return a.webPost("task-update", payload)
-	}
-}
-
-func (a editAdapter) checkTask(idx int, text string) (bool, string) {
-	switch a.name {
-	case "cli":
-		code, _, stderr := runCLI(a.t, a.f.home.Dir, "task", "check", "--scope", "demo", a.f.taskID, strconv.Itoa(idx), "--text", text)
-		return code == 0, stderr
-	default:
-		return a.webPost("task-check", map[string]any{
-			"path":  a.f.taskPath,
-			"items": []map[string]any{{"index": idx, "text": text}},
-		})
-	}
-}
-
-func TestBaseMergeAndCheckConflictContractEquivalence(t *testing.T) {
+func TestBaseMergeContractEquivalence(t *testing.T) {
 	for _, iface := range []string{"cli", "web"} {
 		t.Run(iface, func(t *testing.T) {
 			f := seedEditHome(t)
-			a := editAdapter{name: iface, t: t, f: f}
+			readBase := func(p string) string {
+				if iface == "cli" {
+					return runCLIJSON(t, f.home.Dir, "read", "--json", p)["base"].(string)
+				}
+				st, res := runWebReq(t, f.home, http.MethodGet, "/api/doc?path="+p, nil)
+				if st != http.StatusOK {
+					t.Fatalf("web read %s: %d %+v", p, st, res)
+				}
+				return res["base"].(string)
+			}
+			updateDoc := func(p, base, title, body string, verify bool) (bool, string) {
+				if iface == "cli" {
+					args := []string{"write", "--scope", "demo", p, "--base", base}
+					if title != "" {
+						args = append(args, "--title", title)
+					}
+					if body != "" {
+						args = append(args, "--body", body)
+					}
+					if verify {
+						args = append(args, "--by", "human", "--verify")
+					}
+					code, _, stderr := runCLI(t, f.home.Dir, args...)
+					return code == 0, stderr
+				}
+				payload := map[string]any{"path": p, "base": base}
+				if title != "" {
+					payload["title"] = title
+				}
+				if body != "" {
+					payload["body"] = body
+				}
+				if verify {
+					payload["verify"] = true
+				}
+				st, res := runWebReq(t, f.home, http.MethodPost, "/api/doc-update", payload)
+				if st == http.StatusOK {
+					return true, ""
+				}
+				if st != http.StatusConflict {
+					t.Fatalf("web doc-update expected 409, got %d %+v", st, res)
+				}
+				msg, _ := res["error"].(string)
+				return false, msg
+			}
 
-			base1 := a.readBase("concept")
-			if _, err := f.home.UpdateConcept(f.docPath, core.ConceptInput{
+			base1 := readBase(f.docPath)
+			if _, err := f.home.UpdateDoc(f.docPath, core.DocInput{
 				Description: core.Some("세션B 설명"),
 				Body:        core.Some("첫 문단(세션B)\n\n둘째 문단\n\n셋째 문단"),
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if ok, msg := a.updateConcept(base1, "세션A 제목", "첫 문단\n\n둘째 문단\n\n셋째 문단(세션A)", false); !ok {
-				t.Fatalf("concept auto-merge failed: %s", msg)
+			if ok, msg := updateDoc(f.docPath, base1, "세션A 제목", "첫 문단\n\n둘째 문단\n\n셋째 문단(세션A)", false); !ok {
+				t.Fatalf("auto-merge failed: %s", msg)
 			}
 			merged, err := f.home.Read(f.docPath, "")
 			if err != nil {
@@ -336,58 +252,23 @@ func TestBaseMergeAndCheckConflictContractEquivalence(t *testing.T) {
 				t.Fatalf("unexpected merged doc: %+v", merged)
 			}
 
-			base2 := a.readBase("concept")
-			if _, err := f.home.UpdateConcept(f.docPath, core.ConceptInput{Title: core.Some("충돌 제목 B")}); err != nil {
+			base2 := readBase(f.docPath)
+			if _, err := f.home.UpdateDoc(f.docPath, core.DocInput{Title: core.Some("충돌 제목 B")}); err != nil {
 				t.Fatal(err)
 			}
-			if ok, msg := a.updateConcept(base2, "충돌 제목 A", "", false); ok || !strings.Contains(msg, "제목") {
-				t.Fatalf("concept conflict expected, ok=%v msg=%q", ok, msg)
+			if ok, msg := updateDoc(f.docPath, base2, "충돌 제목 A", "", false); ok || !strings.Contains(msg, "제목") {
+				t.Fatalf("title conflict expected, ok=%v msg=%q", ok, msg)
 			}
-			if ok, msg := a.updateConcept(a.readBase("concept"), "충돌 제목 A", "", false); !ok {
-				t.Fatalf("concept save after re-read failed: %s", msg)
+			if ok, msg := updateDoc(f.docPath, readBase(f.docPath), "충돌 제목 A", "", false); !ok {
+				t.Fatalf("save after re-read failed: %s", msg)
 			}
 
-			base3 := a.readBase("concept")
-			if _, err := f.home.UpdateConcept(f.docPath, core.ConceptInput{Description: core.Some("미확인 변경")}); err != nil {
+			base3 := readBase(f.docPath)
+			if _, err := f.home.UpdateDoc(f.docPath, core.DocInput{Description: core.Some("미확인 변경")}); err != nil {
 				t.Fatal(err)
 			}
-			if ok, msg := a.updateConcept(base3, "확인 시도", "", true); ok || !strings.Contains(msg, "확인") {
-				t.Fatalf("concept verify conflict expected, ok=%v msg=%q", ok, msg)
-			}
-
-			specBase := a.readBase("spec")
-			if _, err := f.home.SpecUpdate("demo", f.specID, core.SpecInput{Title: core.Some("스펙 제목 B")}); err != nil {
-				t.Fatal(err)
-			}
-			if ok, msg := a.updateSpec(specBase, "스펙 설명 A", ""); !ok {
-				t.Fatalf("spec auto-merge failed: %s", msg)
-			}
-			if ok, msg := a.updateSpec(specBase, "", "스펙 제목 A"); ok || !strings.Contains(msg, "제목") {
-				t.Fatalf("spec conflict expected, ok=%v msg=%q", ok, msg)
-			}
-			if ok, msg := a.updateSpec(a.readBase("spec"), "", "스펙 제목 A"); !ok {
-				t.Fatalf("spec save after re-read failed: %s", msg)
-			}
-
-			taskBase := a.readBase("task")
-			if _, err := f.home.TaskCheck("demo", f.taskID, []core.CheckItem{{Index: 1, Text: "조건 하나"}}, true, "human"); err != nil {
-				t.Fatal(err)
-			}
-			if ok, msg := a.updateTask(taskBase, "현재 상황 A", nil); !ok {
-				t.Fatalf("task auto-merge failed: %s", msg)
-			}
-			if ok, msg := a.updateTask(taskBase, "", []string{"조건 하나", "조건 둘", "조건 셋"}); ok || !strings.Contains(msg, "완료 조건") {
-				t.Fatalf("task done_when vs check conflict expected, ok=%v msg=%q", ok, msg)
-			}
-			if ok, msg := a.updateTask(a.readBase("task"), "", []string{"조건 하나", "조건 둘", "조건 셋"}); !ok {
-				t.Fatalf("task save after re-read failed: %s", msg)
-			}
-
-			if ok, msg := a.checkTask(1, "잘못된 텍스트"); ok || !strings.Contains(msg, "완료 조건") {
-				t.Fatalf("check text mismatch conflict expected, ok=%v msg=%q", ok, msg)
-			}
-			if ok, msg := a.checkTask(1, "조건 하나"); !ok {
-				t.Fatalf("matching check text failed: %s", msg)
+			if ok, msg := updateDoc(f.docPath, base3, "확인 시도", "", true); ok || !strings.Contains(msg, "확인") {
+				t.Fatalf("verify conflict expected, ok=%v msg=%q", ok, msg)
 			}
 		})
 	}

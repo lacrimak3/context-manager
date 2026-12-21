@@ -1,10 +1,11 @@
 import { appPath } from "./base";
+import type { ValidationIssue } from "./types";
 
 export class ApiError extends Error {
   status: number;
   code: string;
   conflicts?: string[];
-  items?: { kind: string; id?: string; status?: string; text: string }[];
+  issues?: ValidationIssue[];
 
   constructor(status: number, payload: Record<string, unknown>) {
     super(typeof payload.error === "string" ? payload.error : "요청에 실패했습니다");
@@ -13,8 +14,8 @@ export class ApiError extends Error {
     if (Array.isArray(payload.conflicts)) {
       this.conflicts = payload.conflicts.map(String);
     }
-    if (Array.isArray(payload.items)) {
-      this.items = payload.items as ApiError["items"];
+    if (Array.isArray(payload.issues)) {
+      this.issues = payload.issues as ValidationIssue[];
     }
   }
 }

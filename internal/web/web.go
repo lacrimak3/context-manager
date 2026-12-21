@@ -11,6 +11,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -40,6 +41,7 @@ type HelpPage struct {
 	Title   string `json:"title,omitempty"`
 	Group   string `json:"group,omitempty"`
 	Parent  string `json:"parent,omitempty"`
+	Plugin  string `json:"plugin,omitempty"`
 	Content string `json:"content"`
 }
 
@@ -56,6 +58,7 @@ type Web struct {
 	eventSubs    map[chan string]struct{}
 	eventWatcher bool
 	eventLastRev string
+	stopEvents   chan struct{}
 }
 
 type object = map[string]any
@@ -185,7 +188,7 @@ func (web *Web) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusMethodNotAllowed, object{"error": "지원하지 않는 요청"})
 		return
 	}
-	value, err := web.api(r.Method, operation, r.URL.Query().Get, body)
+	value, err := web.api(r.Method, operation, r.URL.Query(), body)
 	if err != nil {
 		status, code := http.StatusBadRequest, "failed"
 		payload := object{"error": err.Error()}
@@ -198,19 +201,11 @@ func (web *Web) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if errors.As(err, &ce) && len(ce.Conflicts) > 0 {
 				payload["conflicts"] = ce.Conflicts
 			}
-		case errors.Is(err, core.ErrDoneBlocked):
-			status, code = http.StatusConflict, "done_blocked"
-			var de *core.DoneBlockedError
-			if errors.As(err, &de) {
-				if de.Target != "" {
-					payload["target"] = de.Target
-				}
-				if de.Message != "" {
-					payload["message"] = de.Message
-				}
-				if len(de.Items) > 0 {
-					payload["items"] = de.Items
-				}
+		case errors.Is(err, core.ErrWriteBlocked):
+			status, code = http.StatusConflict, "write_blocked"
+			var we *core.WriteBlockedError
+			if errors.As(err, &we) && len(we.Issues) > 0 {
+				payload["issues"] = we.Issues
 			}
 		case errors.Is(err, core.ErrSkillConflict):
 			status, code = http.StatusConflict, "skill_conflict"
@@ -324,6 +319,8 @@ func (web *Web) serveEvents(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
+		case <-web.stopEvents:
+			return
 		case nextRev := <-ch:
 			if !writeEvent(nextRev) {
 				return
@@ -337,15 +334,51 @@ func (web *Web) serveEvents(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (web *Web) api(method, operation string, get func(string) string, body []byte) (any, error) {
+func parseMetaQuery(values []string) (map[string][]string, error) {
+	if len(values) == 0 {
+		return nil, nil
+	}
+	out := map[string][]string{}
+	for _, raw := range values {
+		key, val, ok := strings.Cut(raw, "=")
+		key = strings.TrimSpace(key)
+		if !ok || key == "" {
+			return nil, errors.New("meta 필터는 key=value 형식이어야 합니다")
+		}
+		out[key] = append(out[key], strings.TrimSpace(val))
+	}
+	return out, nil
+}
+
+func (web *Web) api(method, operation string, q url.Values, body []byte) (any, error) {
 	h := web.Home
 	post := method == http.MethodPost
+	get := q.Get
 	decode := func(target any) error {
 		if err := json.Unmarshal(body, target); err != nil {
 			return errors.New("요청 형식을 확인하세요")
 		}
 		return nil
 	}
+
+	if rest, ok := strings.CutPrefix(operation, "plugins/"); ok {
+		name, action, hasAction := strings.Cut(strings.TrimRight(rest, "/"), "/")
+		if !hasAction || name == "" || action == "" {
+			return nil, core.ErrNotFound
+		}
+		p := h.Plugins.ByName(name)
+		wp, ok := p.(core.WebPlugin)
+		if !ok {
+			return nil, core.ErrNotFound
+		}
+		return wp.HandleWeb(h, core.WebRequest{
+			Method: method,
+			Action: action,
+			Query:  get,
+			Body:   body,
+		})
+	}
+
 	switch {
 	case operation == "overview" && !post:
 		return h.Overview()
@@ -355,6 +388,77 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 			return nil, err
 		}
 		return h.WorkspaceTree(space)
+	case operation == "docs" && !post:
+		scope := core.Scope{All: true}
+		if id := strings.TrimSpace(get("scope")); id != "" && id != "all" {
+			var err error
+			if scope, err = core.ParseScope(id); err != nil {
+				return nil, err
+			}
+		}
+		metaFilters, err := parseMetaQuery(q["meta"])
+		if err != nil {
+			return nil, err
+		}
+		var types, tags []string
+		if raw := strings.TrimSpace(get("type")); raw != "" {
+			types = strings.Split(raw, ",")
+		}
+		if raw := strings.TrimSpace(get("tag")); raw != "" {
+			tags = strings.Split(raw, ",")
+		}
+		return h.ListWithTrust(core.ListOptions{
+			Scope:     scope,
+			Dir:       get("dir"),
+			Types:     types,
+			Status:    get("status"),
+			Tags:      tags,
+			Meta:      metaFilters,
+			Recursive: get("recursive") == "1",
+		}, get("trust"))
+	case operation == "doc" && !post:
+		detail, err := h.ReadDetail(get("path"), "")
+		if err != nil {
+			return nil, err
+		}
+		doc := detail.Doc
+		sources := doc.Sources
+		if sources == nil {
+			sources = []core.SourceRef{}
+		}
+		result := object{
+			"path":              doc.Path,
+			"is_index":          doc.IsIndex,
+			"space":             detail.Space,
+			"type":              doc.Type,
+			"title":             doc.Title,
+			"description":       doc.Description,
+			"resource":          doc.Resource,
+			"status":            doc.Status,
+			"trust":             doc.Trust,
+			"demoted":           doc.Demoted,
+			"stale":             doc.Stale,
+			"stale_after":       doc.StaleAfter,
+			"superseded_by":     doc.SupersededBy,
+			"superseded_target": detail.SupersededTarget,
+			"tags":              doc.Tags,
+			"generated":         doc.Generated,
+			"verified":          doc.Verified,
+			"sources":           sources,
+			"outgoing":          detail.Outgoing,
+			"backlinks":         detail.Backlinks,
+			"meta":              doc.Meta,
+			"body":              strings.TrimSpace(strings.ReplaceAll(doc.Body, "\r\n", "\n")),
+			"html":              renderHTML(doc.Body),
+			"source":            doc.Source,
+			"base":              doc.Base,
+			"editable":          detail.Editable,
+			"edit_reason":       detail.EditReason,
+		}
+		if len(detail.Inspect) > 0 {
+			result["inspect"] = detail.Inspect
+		}
+		return result, nil
 	case operation == "doc-save" && post:
 		var request struct {
 			Path    string `json:"path"`
@@ -370,16 +474,33 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 		if err != nil {
 			return nil, err
 		}
-		return object{"path": doc.Path, "status": doc.Status, "trust": doc.Trust, "demoted": doc.Demoted, "base": doc.Base}, nil
+		return object{"path": doc.Path, "status": doc.Status, "trust": doc.Trust, "demoted": doc.Demoted, "base": doc.Base, "warnings": doc.Warnings}, nil
+	case operation == "doc-update" && post:
+		var request struct {
+			Path string `json:"path"`
+			core.DocInput
+		}
+		if err := decode(&request); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(request.By) == "" {
+			request.By = "human"
+		}
+		doc, err := h.UpdateDoc(request.Path, request.DocInput)
+		if err != nil {
+			return nil, err
+		}
+		return object{"path": doc.Path, "status": doc.Status, "trust": doc.Trust, "demoted": doc.Demoted, "base": doc.Base, "warnings": doc.Warnings}, nil
 	case operation == "doc-create" && post:
 		var request struct {
-			Space string `json:"space"`
-			Kind  string `json:"kind"`
-			Path  string `json:"path"`
-			Title string `json:"title"`
-			Spec  string `json:"spec"`
-			Body  string `json:"body"`
-			By    string `json:"by"`
+			Space  string         `json:"space"`
+			Path   string         `json:"path"`
+			Type   string         `json:"type"`
+			Title  string         `json:"title"`
+			Status string         `json:"status"`
+			Body   string         `json:"body"`
+			By     string         `json:"by"`
+			Meta   map[string]any `json:"meta"`
 		}
 		if err := decode(&request); err != nil {
 			return nil, err
@@ -388,11 +509,11 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 		if space == "shared" {
 			space = ""
 		}
-		doc, err := h.CreateDoc(space, request.Kind, request.Path, request.Title, request.Spec, request.Body, request.By)
+		doc, err := h.CreateDoc(space, request.Path, request.Type, request.Title, request.Status, request.Body, request.By, request.Meta)
 		if err != nil {
 			return nil, err
 		}
-		return object{"path": doc.Path, "title": doc.Title, "layer": doc.Layer}, nil
+		return object{"path": doc.Path, "title": doc.Title, "type": doc.Type, "status": doc.Status, "warnings": doc.Warnings}, nil
 	case operation == "folder-create" && post:
 		var request struct {
 			Space string `json:"space"`
@@ -429,224 +550,6 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 			return nil, err
 		}
 		return object{"entry": entry, "diff": diff}, nil
-	case operation == "attention-count" && !post:
-		report, err := h.Attention(core.Scope{All: true})
-		if err != nil {
-			return nil, err
-		}
-		return object{"count": report.Count()}, nil
-	case operation == "space" && !post:
-		space, err := core.ParseSpace(get("id"))
-		if err != nil {
-			return nil, err
-		}
-		rawDir := strings.TrimSpace(get("dir"))
-		status := strings.TrimSpace(get("status"))
-		sv, err := h.SpaceView(space)
-		if err != nil {
-			return nil, err
-		}
-		knowledge, err := h.ListKnowledge(core.ListOptions{
-			Scope:  core.Scope{Spaces: []string{space}},
-			Dir:    rawDir,
-			Status: status,
-		})
-		if err != nil {
-			if rawDir == "" && errors.Is(err, core.ErrNotFound) {
-				knowledge = &core.KnowledgeList{
-					Folders: []core.KnowledgeFolder{},
-					Docs:    []*core.Doc{},
-				}
-			} else {
-				return nil, err
-			}
-		}
-		return object{
-			"id":      sv.ID,
-			"dir":     strings.TrimRight(rawDir, "/"),
-			"path":    knowledge.Path,
-			"folders": knowledge.Folders,
-			"docs":    knowledge.Docs,
-			"specs":   sv.Specs,
-			"tasks":   sv.Tasks,
-		}, nil
-	case operation == "doc" && !post:
-		detail, err := h.ReadDetail(get("path"), "")
-		if err != nil {
-			return nil, core.ErrNotFound
-		}
-		doc := detail.Doc
-		sources := doc.Sources
-		if sources == nil {
-			sources = []core.SourceRef{}
-		}
-		result := object{
-			"path":              doc.Path,
-			"layer":             doc.Layer,
-			"space":             detail.Space,
-			"type":              doc.Type,
-			"title":             doc.Title,
-			"description":       doc.Description,
-			"resource":          doc.Resource,
-			"status":            doc.Status,
-			"trust":             doc.Trust,
-			"demoted":           doc.Demoted,
-			"stale":             doc.Stale,
-			"stale_after":       doc.StaleAfter,
-			"superseded_by":     doc.SupersededBy,
-			"superseded_target": detail.SupersededTarget,
-			"tags":              doc.Tags,
-			"generated":         doc.Generated,
-			"verified":          doc.Verified,
-			"sources":           sources,
-			"outgoing":          detail.Outgoing,
-			"backlinks":         detail.Backlinks,
-			"meta":              doc.Meta,
-			"body":              strings.TrimSpace(strings.ReplaceAll(doc.Body, "\r\n", "\n")),
-			"html":              renderHTML(doc.Body),
-			"source":            doc.Source,
-			"base":              doc.Base,
-			"editable":          detail.Editable,
-			"edit_reason":       detail.EditReason,
-		}
-		if detail.Spec != nil {
-			result["spec"] = *detail.Spec
-		}
-		if detail.SpecTasks != nil {
-			result["spec_tasks"] = detail.SpecTasks
-		}
-		if detail.Task != nil {
-			result["task"] = *detail.Task
-			if detail.SpecPath != "" {
-				result["spec_path"] = detail.SpecPath
-			}
-			result["dep_tasks"] = detail.DepTasks
-		}
-		if detail.TaskSections != nil {
-			result["task_sections"] = detail.TaskSections
-		}
-		return result, nil
-	case operation == "concept-update" && post:
-		var request struct {
-			Path string `json:"path"`
-			core.ConceptInput
-		}
-		if err := decode(&request); err != nil {
-			return nil, err
-		}
-		if strings.TrimSpace(request.By) == "" {
-			request.By = "human"
-		}
-		doc, err := h.UpdateConcept(request.Path, request.ConceptInput)
-		if err != nil {
-			return nil, err
-		}
-		return object{"path": doc.Path, "status": doc.Status, "trust": doc.Trust, "demoted": doc.Demoted}, nil
-	case operation == "spec-update" && post:
-		var request struct {
-			Path string `json:"path"`
-			core.SpecInput
-		}
-		if err := decode(&request); err != nil {
-			return nil, err
-		}
-		if strings.TrimSpace(request.By) == "" {
-			request.By = "human"
-		}
-		spec, err := h.SpecUpdate("", request.Path, request.SpecInput)
-		if err != nil {
-			return nil, err
-		}
-		return object{"path": spec.Path, "id": spec.ID, "status": spec.Status, "trust": spec.Trust, "demoted": spec.Demoted}, nil
-	case operation == "task-update" && post:
-		var request struct {
-			Path string `json:"path"`
-			core.TaskInput
-		}
-		if err := decode(&request); err != nil {
-			return nil, err
-		}
-		if strings.TrimSpace(request.By) == "" {
-			request.By = "human"
-		}
-		task, err := h.TaskUpdate("", request.Path, request.TaskInput)
-		if err != nil {
-			return nil, err
-		}
-		return object{"path": task.Path, "id": task.ID, "status": task.Status, "check_done": task.CheckDone, "check_total": task.CheckTotal}, nil
-	case operation == "task-check" && post:
-		var request struct {
-			Path    string           `json:"path"`
-			Items   []core.CheckItem `json:"items"`
-			Checked *bool            `json:"checked"`
-			By      string           `json:"by"`
-		}
-		if err := decode(&request); err != nil {
-			return nil, err
-		}
-		checked := true
-		if request.Checked != nil {
-			checked = *request.Checked
-		}
-		by := strings.TrimSpace(request.By)
-		if by == "" {
-			by = "human"
-		}
-		task, err := h.TaskCheck("", request.Path, request.Items, checked, by)
-		if err != nil {
-			return nil, err
-		}
-		checks := task.Checks
-		if checks == nil {
-			checks = []core.CheckItem{}
-		}
-		return object{"path": task.Path, "id": task.ID, "check_done": task.CheckDone, "check_total": task.CheckTotal, "checks": checks}, nil
-	case operation == "spec-done" && post:
-		var request struct {
-			Path string `json:"path"`
-		}
-		if err := decode(&request); err != nil {
-			return nil, err
-		}
-		res, err := h.SpecDone("", request.Path)
-		if err != nil {
-			return nil, err
-		}
-		decisions := res.Decisions
-		if decisions == nil {
-			decisions = []core.SpecItem{}
-		}
-		return object{
-			"path":      res.Spec.Path,
-			"id":        res.Spec.ID,
-			"status":    res.Spec.Status,
-			"trust":     res.Spec.Trust,
-			"demoted":   res.Spec.Demoted,
-			"decisions": decisions,
-		}, nil
-	case operation == "task-done" && post:
-		var request struct {
-			Path    string `json:"path"`
-			Summary string `json:"summary"`
-			By      string `json:"by"`
-		}
-		if err := decode(&request); err != nil {
-			return nil, err
-		}
-		by := strings.TrimSpace(request.By)
-		if by == "" {
-			by = "human"
-		}
-		res, err := h.TaskDone("", request.Path, request.Summary, by)
-		if err != nil {
-			return nil, err
-		}
-		return object{
-			"path":       res.Task.Path,
-			"id":         res.Task.ID,
-			"status":     res.Task.Status,
-			"spec_ready": res.SpecReady,
-		}, nil
 	case operation == "doc-verify" && post:
 		var request struct {
 			Path       string `json:"path"`
@@ -706,19 +609,6 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 			return nil, err
 		}
 		return object{"path": doc.Path, "status": doc.Status}, nil
-	case operation == "spec-status" && post:
-		var request struct {
-			Path   string `json:"path"`
-			Status string `json:"status"`
-		}
-		if err := decode(&request); err != nil {
-			return nil, err
-		}
-		spec, err := h.SpecSetStatus(request.Path, request.Status)
-		if err != nil {
-			return nil, err
-		}
-		return object{"path": spec.Path, "status": spec.Status, "trust": spec.Trust, "demoted": spec.Demoted}, nil
 	case operation == "doc-delete" && post:
 		var request struct{ Path string }
 		if err := decode(&request); err != nil {
@@ -741,12 +631,16 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 				return nil, err
 			}
 		}
+		metaFilters, err := parseMetaQuery(q["meta"])
+		if err != nil {
+			return nil, err
+		}
 		var types, tags []string
 		if raw := strings.TrimSpace(get("type")); raw != "" {
-			types = []string{raw}
+			types = strings.Split(raw, ",")
 		}
 		if raw := strings.TrimSpace(get("tag")); raw != "" {
-			tags = []string{raw}
+			tags = strings.Split(raw, ",")
 		}
 		limit := 0
 		if raw := strings.TrimSpace(get("limit")); raw != "" {
@@ -763,12 +657,45 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 			Trust:             get("trust"),
 			Tags:              tags,
 			Status:            get("status"),
+			Meta:              metaFilters,
+			IncludeDone:       get("done") == "1",
 			IncludeDeprecated: get("deprecated") == "1",
-			IncludeSpecs:      get("specs") == "1",
-			IncludeTasks:      get("tasks") == "1",
 			AllTerms:          get("all_terms") == "1",
 			Limit:             limit,
 		})
+	case operation == "search-suggest" && !post:
+		scope := core.Scope{All: true}
+		if id := get("scope"); id != "" && id != "all" {
+			var err error
+			if scope, err = core.ParseScope(id); err != nil {
+				return nil, err
+			}
+		}
+		limit := 0
+		if raw := strings.TrimSpace(get("limit")); raw != "" {
+			n, err := strconv.Atoi(raw)
+			if err != nil {
+				return nil, errors.New("결과 수는 숫자로 지정하세요")
+			}
+			limit = n
+		}
+		items, err := h.Suggest(core.SuggestOptions{
+			Scope:  scope,
+			Field:  get("field"),
+			Key:    get("key"),
+			Prefix: get("prefix"),
+			Limit:  limit,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return object{"items": items}, nil
+	case operation == "attention-count" && !post:
+		report, err := h.Attention(core.Scope{All: true})
+		if err != nil {
+			return nil, err
+		}
+		return object{"count": report.Count()}, nil
 	case operation == "attention" && !post:
 		report, err := h.Attention(core.Scope{All: true})
 		if err != nil {
@@ -802,6 +729,90 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 		}
 		entry, err := h.RevertCommit(request.ID)
 		return object{"entry": entry}, err
+	case operation == "guides" && !post:
+		if name := strings.TrimSpace(get("name")); name != "" {
+			g, ok := h.Plugins.Guide(name)
+			if !ok {
+				return nil, core.ErrNotFound
+			}
+			return g, nil
+		}
+		return object{"guides": h.Plugins.Guides()}, nil
+	case operation == "help" && !post:
+		corePages := []HelpPage{}
+		cmdsByPlugin := map[string][]HelpPage{}
+		extraOrder := []string{}
+		for _, page := range web.Help {
+			if page.Plugin == "" {
+				corePages = append(corePages, page)
+				continue
+			}
+			if _, exists := cmdsByPlugin[page.Plugin]; !exists {
+				extraOrder = append(extraOrder, page.Plugin)
+			}
+			cmdsByPlugin[page.Plugin] = append(cmdsByPlugin[page.Plugin], page)
+		}
+		type pluginHelp struct {
+			Name        string         `json:"name"`
+			Title       string         `json:"title,omitempty"`
+			Description string         `json:"description,omitempty"`
+			Guide       *core.GuideDoc `json:"guide,omitempty"`
+			Commands    []HelpPage     `json:"commands,omitempty"`
+		}
+		pluginHelps := []pluginHelp{}
+		seen := map[string]bool{}
+		for _, p := range h.Plugins.Plugins() {
+			name := p.Name()
+			g := p.Guide()
+			if g.Name == "" {
+				g.Name = name
+			}
+			entry := pluginHelp{
+				Name:     name,
+				Commands: cmdsByPlugin[name],
+			}
+			if g.Content != "" || g.Title != "" {
+				gc := g
+				entry.Guide = &gc
+				entry.Title = g.Title
+				entry.Description = g.Description
+			}
+			pluginHelps = append(pluginHelps, entry)
+			seen[name] = true
+		}
+		for _, name := range extraOrder {
+			if !seen[name] {
+				pluginHelps = append(pluginHelps, pluginHelp{
+					Name:     name,
+					Commands: cmdsByPlugin[name],
+				})
+			}
+		}
+		return object{
+			"pages":       corePages,
+			"setup":       core.Setup(),
+			"start_guide": core.Guide("start", ""),
+			"guides":      h.Plugins.Guides(),
+			"plugins":     pluginHelps,
+		}, nil
+	case operation == "start-preview" && !post:
+		ws := strings.TrimSpace(get("scope"))
+		if ws == "" {
+			return object{
+				"workspace": "",
+				"command":   "ctm start --scope <워크스페이스>",
+				"content":   core.Guide("start", ""),
+			}, nil
+		}
+		summary, err := h.Start(ws)
+		if err != nil {
+			return nil, err
+		}
+		return object{
+			"workspace": ws,
+			"command":   "ctm start --scope " + ws,
+			"content":   core.FormatStart(summary, core.Guide("start", ws)),
+		}, nil
 	case operation == "skill-browse" && !post:
 		return h.SkillBrowse(get("path"))
 	case operation == "skill-file" && !post:
@@ -882,32 +893,6 @@ func (web *Web) api(method, operation string, get func(string) string, body []by
 			return nil, err
 		}
 		return object{"source": request.Source}, h.SkillResolve(request.Source, request.Action)
-	case operation == "help" && !post:
-		return object{
-			"pages":       web.Help,
-			"setup":       core.Setup(),
-			"start_guide": core.Guide("start", ""),
-			"spec_guide":  core.Guide("spec-guide", ""),
-			"task_guide":  core.Guide("task-guide", ""),
-		}, nil
-	case operation == "start-preview" && !post:
-		ws := strings.TrimSpace(get("scope"))
-		if ws == "" {
-			return object{
-				"workspace": "",
-				"command":   "ctm start --scope <워크스페이스>",
-				"content":   core.Guide("start", ""),
-			}, nil
-		}
-		summary, err := h.Start(ws)
-		if err != nil {
-			return nil, err
-		}
-		return object{
-			"workspace": ws,
-			"command":   "ctm start --scope " + ws,
-			"content":   core.FormatStart(summary, core.Guide("start", ws)),
-		}, nil
 	}
 	return nil, core.ErrNotFound
 }
@@ -961,11 +946,13 @@ func Serve(ctx context.Context, h core.Home, host string, port int, basePath str
 	if err != nil {
 		return err
 	}
-	server := &http.Server{Handler: &Web{Home: h, Help: help, BasePath: base}, ReadHeaderTimeout: 10 * time.Second}
+	stopEvents := make(chan struct{})
+	server := &http.Server{Handler: &Web{Home: h, Help: help, BasePath: base, stopEvents: stopEvents}, ReadHeaderTimeout: 10 * time.Second}
 	done := make(chan struct{})
 	go func() {
 		select {
 		case <-ctx.Done():
+			close(stopEvents)
 			shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			if server.Shutdown(shutdown) != nil {

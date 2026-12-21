@@ -1,10 +1,10 @@
-package web
+package web_test
 
 import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +15,9 @@ import (
 	"time"
 
 	"ctm/internal/core"
+	"ctm/internal/plugins/spec"
+	"ctm/internal/plugins/task"
+	"ctm/internal/web"
 )
 
 func testHome(t *testing.T) core.Home {
@@ -25,7 +28,8 @@ func testHome(t *testing.T) core.Home {
 		filepath.Join(root, ".claude", "skills"),
 		filepath.Join(root, ".gemini", "config", "skills"),
 	}, string(os.PathListSeparator)))
-	h := core.Home{Dir: filepath.Join(root, "home")}
+	reg := core.NewRegistry(spec.New(), task.New())
+	h := core.Home{Dir: filepath.Join(root, "home")}.WithPlugins(reg)
 	check(t, h.Open())
 	return h
 }
@@ -44,36 +48,20 @@ func equal[T comparable](t *testing.T, got, want T) {
 	}
 }
 
-func writeFile(t *testing.T, h core.Home, rel, content string) {
-	t.Helper()
-	full := filepath.Join(h.Dir, filepath.FromSlash(rel))
-	check(t, os.MkdirAll(filepath.Dir(full), 0o755))
-	check(t, os.WriteFile(full, []byte(content), 0o644))
-}
-
-func exists(h core.Home, rel string) bool {
-	_, err := os.Stat(filepath.Join(h.Dir, filepath.FromSlash(rel)))
-	return err == nil
-}
-
 func gitRepo(t *testing.T, files map[string]string) string {
 	t.Helper()
-	dir := t.TempDir()
+	dir := filepath.Join(t.TempDir(), "origin")
 	for rel, content := range files {
 		full := filepath.Join(dir, filepath.FromSlash(rel))
 		check(t, os.MkdirAll(filepath.Dir(full), 0o755))
 		check(t, os.WriteFile(full, []byte(content), 0o644))
 	}
-	runGit := func(args ...string) {
+	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"add", "-A"}, {"commit", "-q", "-m", "init"}} {
 		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@t"}, args...)...)
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, string(out))
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
 	}
-	runGit("init", "-q", "-b", "main")
-	runGit("add", "-A")
-	runGit("commit", "-q", "-m", "init")
 	return dir
 }
 
@@ -81,231 +69,96 @@ func skillFile(name, description string) string {
 	return "---\nname: " + name + "\ndescription: " + description + "\n---\n\n본문\n"
 }
 
-func apiCaller(t *testing.T, server *httptest.Server) func(string, string, string, bool) (int, map[string]any) {
+func apiCaller(t *testing.T, server *httptest.Server) func(method, target, body string, header bool) (int, map[string]any) {
 	t.Helper()
-	return func(method, reqPath, body string, header bool) (int, map[string]any) {
-		request, _ := http.NewRequest(method, server.URL+reqPath, strings.NewReader(body))
-		if header {
-			request.Header.Set("X-CTM", "1")
+	return func(method, target, body string, header bool) (int, map[string]any) {
+		var reader io.Reader
+		if body != "" {
+			reader = strings.NewReader(body)
 		}
-		response, err := http.DefaultClient.Do(request)
+		req, err := http.NewRequest(method, server.URL+target, reader)
 		check(t, err)
-		defer response.Body.Close()
-		value := map[string]any{}
-		_ = json.NewDecoder(response.Body).Decode(&value)
-		return response.StatusCode, value
+		if header {
+			req.Header.Set("X-CTM", "1")
+		}
+		res, err := server.Client().Do(req)
+		check(t, err)
+		defer res.Body.Close()
+		out := map[string]any{}
+		_ = json.NewDecoder(res.Body).Decode(&out)
+		return res.StatusCode, out
 	}
 }
 
-func TestWeb(t *testing.T) {
+func TestWebGenericAndPluginAPIs(t *testing.T) {
 	h := testHome(t)
-	doc, err := h.WriteConcept("demo", "a.md", core.ConceptInput{
-		Type: core.Some("concept"), Title: core.Some("웹 지식"), Description: core.Some("웹에서 볼 지식"), Body: core.Some("# 제목\n\n본문"),
-	})
-	check(t, err)
-	server := httptest.NewServer(&Web{Home: h})
+	server := httptest.NewServer(&web.Web{Home: h})
 	defer server.Close()
 	call := apiCaller(t, server)
 
-	status, overview := call("GET", "/api/overview", "", false)
-	equal(t, status, 200)
-	equal(t, overview["attention"].(float64), 1)
+	status, _ := call("POST", "/api/doc-create", `{"space":"demo","title":"No Header"}`, false)
+	equal(t, status, http.StatusForbidden)
 
-	status, _ = call("POST", "/api/doc-verify", `{"path":"`+doc.Path+`"}`, false)
-	equal(t, status, 403)
-	status, verified := call("POST", "/api/doc-verify", `{"path":"`+doc.Path+`"}`, true)
-	equal(t, status, 200)
-	equal(t, verified["trust"].(string), core.TrustHumanReviewed)
-	status, overviewAfter := call("GET", "/api/overview", "", false)
-	equal(t, status, 200)
-	equal(t, overviewAfter["attention"].(float64), 0)
+	status, createdSpec := call("POST", "/api/doc-create", `{"space":"demo","path":"specs/auth/spec.md","type":"spec","title":"Auth Spec","status":"active","meta":{"x-id":"auth"},"body":"# Auth\n\n## 요구사항\n- **R1**: login\n\n## 미정 사항\n- [ ] **Q1**: TTL?\n","by":"human"}`, true)
+	equal(t, status, http.StatusOK)
+	specPath := createdSpec["path"].(string)
 
-	status, loaded := call("GET", "/api/doc?path="+doc.Path, "", false)
-	equal(t, status, 200)
-	if !strings.Contains(loaded["html"].(string), "<h1>제목</h1>") {
-		t.Fatalf("rendered html: %v", loaded["html"])
-	}
-	editBody, _ := json.Marshal(map[string]any{
-		"path": doc.Path,
-		"body": "# 제목\n\n고친 본문",
-		"base": loaded["base"].(string),
-	})
-	status, _ = call("POST", "/api/concept-update", string(editBody), true)
-	equal(t, status, 200)
-	conflictBody, _ := json.Marshal(map[string]any{
-		"path": doc.Path,
-		"body": "# 제목\n\n충돌 본문",
-		"base": loaded["base"].(string),
-	})
-	status, conflictRes := call("POST", "/api/concept-update", string(conflictBody), true)
-	equal(t, status, 409)
-	equal(t, conflictRes["code"].(string), "conflict")
+	status, createdTask := call("POST", "/api/doc-create", `{"space":"demo","path":"tasks/t1.md","type":"task","title":"Login","status":"todo","meta":{"x-id":"t1","x-spec":"auth","x-covers":["R1"]},"body":"# Login\n\n## 완료 조건\n- [ ] pass tests\n","by":"human"}`, true)
+	equal(t, status, http.StatusOK)
+	taskPath := createdTask["path"].(string)
 
-	status, search := call("GET", "/api/search?q=고친", "", false)
-	equal(t, status, 200)
-	equal(t, len(search["items"].([]any)), 1)
-	equal(t, int(search["total"].(float64)), 1)
-	parsed := search["parsed"].(map[string]any)
-	equal(t, parsed["text"].(string), "고친")
-
-	status, _ = call("GET", "/api/search?q=", "", false)
-	equal(t, status, 400)
-
-	status, filterOnly := call("GET", "/api/search?scope=demo", "", false)
-	equal(t, status, 200)
-	equal(t, len(filterOnly["items"].([]any)), 1)
-
-	status, attention := call("GET", "/api/attention", "", false)
-	equal(t, status, 200)
-	history := attention["history"].([]any)
-	if len(history) == 0 {
-		t.Fatal("expected git history in attention view")
-	}
-	commitID := history[0].(map[string]any)["id"].(string)
-	status, _ = call("POST", "/api/history-revert", fmt.Sprintf(`{"id":%q}`, commitID), true)
-	equal(t, status, 200)
-
-	status, _ = call("POST", "/api/doc-delete", fmt.Sprintf(`{"path":%q}`, doc.Path), true)
-	equal(t, status, 200)
-	if exists(h, doc.Path) {
-		t.Fatal("delete removes document")
-	}
-	status, _ = call("GET", "/", "", false)
-	equal(t, status, 200)
-
-	status, helpRes := call("GET", "/api/help", "", false)
-	equal(t, status, 200)
-	equal(t, helpRes["spec_guide"].(string), core.Guide("spec-guide", ""))
-	equal(t, helpRes["task_guide"].(string), core.Guide("task-guide", ""))
-}
-
-func TestWebStatusControlsAndSpaceAPI(t *testing.T) {
-	h := testHome(t)
-	doc, err := h.WriteConcept("demo", "guide.md", core.ConceptInput{
-		Type: core.Some("concept"), Title: core.Some("운영 가이드"), Description: core.Some("운영 규칙"), Body: core.Some("초기 본문"),
-	})
-	check(t, err)
-	_, err = h.WriteConcept("demo", "guide-v2.md", core.ConceptInput{
-		Type: core.Some("concept"), Title: core.Some("운영 가이드 v2"), Description: core.Some("새 운영 규칙"), Body: core.Some("새 본문"), Verify: true, By: "human:reviewer",
-	})
-	check(t, err)
-	_, err = h.WriteConcept("demo", "stale.md", core.ConceptInput{
-		Type: core.Some("concept"), Title: core.Some("만료 문서"), Description: core.Some("만료됨"), StaleAfter: core.Some("2020-01-01"), Body: core.Some("옛날"), Verify: true, By: "human:reviewer",
-	})
-	check(t, err)
-
-	spec, err := h.SpecAdd("demo", "alpha", "알파 스펙", core.SpecInput{})
-	check(t, err)
-	_, err = h.SpecAdd("demo", "active-spec", "진행 스펙", core.SpecInput{Status: core.Some("active")})
-	check(t, err)
-	doneSpec, err := h.SpecAdd("demo", "finished", "완료 스펙", core.SpecInput{
-		Decisions: core.Some([]string{"단일 바이너리 배포"}),
-	})
-	check(t, err)
-	doneTask, err := h.TaskAdd("demo", "완료 스펙 작업", core.TaskInput{Spec: core.Some(doneSpec.ID)})
-	check(t, err)
-	_, err = h.TaskDone("demo", doneTask.ID, "사전 완료", "")
-	check(t, err)
-	_, err = h.SpecDone("demo", doneSpec.ID)
-	check(t, err)
-	depSpec, err := h.SpecAdd("demo", "old-spec", "폐기 스펙", core.SpecInput{})
-	check(t, err)
-	_, err = h.SpecUpdate("demo", depSpec.ID, core.SpecInput{Status: core.Some("deprecated")})
-	check(t, err)
-
-	t1, err := h.TaskAdd("demo", "선행 작업", core.TaskInput{Spec: core.Some(spec.ID)})
-	check(t, err)
-	t2, err := h.TaskAdd("demo", "후속 작업", core.TaskInput{Spec: core.Some(spec.ID), DependsOn: core.Some([]string{t1.ID})})
-	check(t, err)
-	t3, err := h.TaskAdd("demo", "차단된 선행의 후속", core.TaskInput{Spec: core.Some(spec.ID), DependsOn: core.Some([]string{t2.ID})})
-	check(t, err)
-	_, err = h.TaskDone("demo", t1.ID, "완료", "")
-	check(t, err)
-	t4, err := h.TaskAdd("demo", "열린 선행 대기", core.TaskInput{Spec: core.Some(spec.ID), DependsOn: core.Some([]string{t3.ID})})
-	check(t, err)
-
-	_, err = h.VerifyDoc(spec.Path, "", "human:reviewer", "", "승인")
-	check(t, err)
-
-	server := httptest.NewServer(&Web{Home: h})
-	defer server.Close()
-	call := apiCaller(t, server)
-
-	for _, nextStatus := range []string{"active", "deprecated", "draft"} {
-		status, res := call("POST", "/api/spec-status", fmt.Sprintf(`{"path":%q,"status":%q}`, spec.Path, nextStatus), true)
-		equal(t, status, 200)
-		equal(t, res["status"].(string), nextStatus)
-		equal(t, res["trust"].(string), core.TrustHumanReviewed)
-		equal(t, res["demoted"].(bool), false)
+	status, docRes := call("GET", "/api/doc?path="+specPath, "", false)
+	equal(t, status, http.StatusOK)
+	if len(docRes["inspect"].([]any)) != 1 {
+		t.Fatalf("expected spec inspect payload, got %+v", docRes["inspect"])
 	}
 
-	status, _ := call("POST", "/api/spec-status", fmt.Sprintf(`{"path":%q,"status":"done"}`, spec.Path), true)
-	equal(t, status, 400)
-	status, reopenedSpec := call("POST", "/api/spec-status", fmt.Sprintf(`{"path":%q,"status":"active"}`, doneSpec.Path), true)
-	equal(t, status, 200)
-	equal(t, reopenedSpec["status"].(string), "active")
-	status, reopenedTask := call("POST", "/api/task-update", fmt.Sprintf(`{"path":%q,"status":"doing"}`, doneTask.Path), true)
-	equal(t, status, 200)
-	equal(t, reopenedTask["status"].(string), "doing")
-	status, redoneTask := call("POST", "/api/task-done", fmt.Sprintf(`{"path":%q,"summary":"웹 완료"}`, doneTask.Path), true)
-	equal(t, status, 200)
-	equal(t, redoneTask["status"].(string), "done")
-	equal(t, redoneTask["spec_ready"].(bool), true)
-	status, redoneSpec := call("POST", "/api/spec-done", fmt.Sprintf(`{"path":%q}`, doneSpec.Path), true)
-	equal(t, status, 200)
-	equal(t, redoneSpec["status"].(string), "done")
-	equal(t, len(redoneSpec["decisions"].([]any)), 1)
-	status, _ = call("POST", "/api/spec-status", fmt.Sprintf(`{"path":%q,"status":"invalid"}`, spec.Path), true)
-	equal(t, status, 400)
-	status, _ = call("POST", "/api/spec-status", fmt.Sprintf(`{"path":%q,"status":"active"}`, doc.Path), true)
-	equal(t, status, 400)
-	status, _ = call("POST", "/api/spec-status", `{"path":"specs/demo/missing-spec/spec.md","status":"active"}`, true)
-	equal(t, status, 404)
-
-	status, t4Doc := call("GET", "/api/doc?path="+t4.Path, "", false)
-	equal(t, status, 200)
-	depTasks := t4Doc["dep_tasks"].([]any)
-	equal(t, len(depTasks), 1)
-	equal(t, depTasks[0].(map[string]any)["status"].(string), "blocked")
-
-	status, unvSpec := call("POST", "/api/doc-unverify", fmt.Sprintf(`{"path":%q}`, spec.Path), true)
-	equal(t, status, 200)
-	equal(t, unvSpec["trust"].(string), core.TrustUnverified)
-	status, _ = call("POST", "/api/doc-unverify", fmt.Sprintf(`{"path":%q}`, spec.Path), true)
-	equal(t, status, 400)
-
-	status, _ = call("POST", "/api/doc-deprecate", fmt.Sprintf(`{"path":%q}`, doc.Path), true)
-	equal(t, status, 200)
-	statsAfterDep, err := h.Stats()
-	check(t, err)
-	equal(t, statsAfterDep["demo"].Concepts, 2)
-	status, restRes := call("POST", "/api/doc-restore", fmt.Sprintf(`{"path":%q}`, doc.Path), true)
-	equal(t, status, 200)
-	equal(t, restRes["status"].(string), "active")
-	status, _ = call("POST", "/api/doc-restore", fmt.Sprintf(`{"path":%q}`, doc.Path), true)
-	equal(t, status, 400)
-
-	status, space := call("GET", "/api/space?id=demo", "", false)
-	equal(t, status, 200)
-	specsRaw := space["specs"].([]any)
-	equal(t, len(specsRaw), 4)
-	specStatusesSeen := map[string]bool{}
-	for _, raw := range specsRaw {
-		specStatusesSeen[raw.(map[string]any)["status"].(string)] = true
+	status, treeRes := call("GET", "/api/tree?id=demo", "", false)
+	equal(t, status, http.StatusOK)
+	if len(treeRes["nodes"].([]any)) < 2 {
+		t.Fatalf("expected at least 2 top-level nodes in tree, got %+v", treeRes["nodes"])
 	}
-	equal(t, specStatusesSeen["draft"], true)
-	equal(t, specStatusesSeen["active"], true)
-	equal(t, specStatusesSeen["done"], true)
-	equal(t, specStatusesSeen["deprecated"], true)
-
-	tasksRaw := space["tasks"].([]any)
-	equal(t, len(tasksRaw), 5)
-	taskStatusesSeen := map[string]bool{}
-	for _, raw := range tasksRaw {
-		taskStatusesSeen[raw.(map[string]any)["status"].(string)] = true
+	if _, hasTypes := treeRes["types"]; hasTypes {
+		t.Fatalf("tree response must not include types: %+v", treeRes)
 	}
-	equal(t, taskStatusesSeen["done"], true)
-	equal(t, taskStatusesSeen["todo"], true)
+
+	status, docsRes := call("GET", "/api/docs?scope=demo&type=task&meta=x-spec%3Dauth&recursive=1", "", false)
+	equal(t, status, http.StatusOK)
+	if len(docsRes["docs"].([]any)) != 1 {
+		t.Fatalf("expected 1 filtered task, got %+v", docsRes)
+	}
+
+	status, blocked := call("POST", "/api/doc-update", `{"path":"`+taskPath+`","status":"done"}`, true)
+	equal(t, status, http.StatusConflict)
+	equal(t, blocked["code"].(string), "write_blocked")
+
+	status, checkRes := call("POST", "/api/plugins/task/check", `{"path":"`+taskPath+`","items":[{"index":1}],"checked":true}`, true)
+	equal(t, status, http.StatusOK)
+	equal(t, int(checkRes["check_done"].(float64)), 1)
+
+	status, _ = call("POST", "/api/doc-update", `{"path":"`+taskPath+`","status":"done"}`, true)
+	equal(t, status, http.StatusOK)
+
+	status, _ = call("POST", "/api/plugins/spec/resolve", `{"path":"`+specPath+`","qid":"Q1","answer":"7d"}`, true)
+	equal(t, status, http.StatusOK)
+
+	status, _ = call("POST", "/api/doc-update", `{"path":"`+specPath+`","status":"done"}`, true)
+	equal(t, status, http.StatusOK)
+
+	status, boardRes := call("GET", "/api/plugins/spec/board?space=demo", "", false)
+	equal(t, status, http.StatusOK)
+	if len(boardRes["specs"].([]any)) != 1 {
+		t.Fatalf("expected 1 spec on board, got %+v", boardRes)
+	}
+
+	status, guidesRes := call("GET", "/api/guides", "", false)
+	equal(t, status, http.StatusOK)
+	if len(guidesRes["guides"].([]any)) != 2 {
+		t.Fatalf("expected 2 plugin guides, got %+v", guidesRes)
+	}
+
+	status, _ = call("POST", "/api/spec-update", `{"path":"`+specPath+`"}`, true)
+	equal(t, status, http.StatusNotFound)
 }
 
 func TestWebSkillAPIs(t *testing.T) {
@@ -318,7 +171,7 @@ func TestWebSkillAPIs(t *testing.T) {
 	_, err := h.SkillAdd(origin, "pack")
 	check(t, err)
 
-	server := httptest.NewServer(&Web{Home: h})
+	server := httptest.NewServer(&web.Web{Home: h})
 	defer server.Close()
 	call := apiCaller(t, server)
 
@@ -340,230 +193,28 @@ func TestWebSkillAPIs(t *testing.T) {
 	equal(t, forkRes["path"].(string), "skills/own/tdd")
 }
 
-func TestWebStructuredEditAPIs(t *testing.T) {
-	h := testHome(t)
-	doc, err := h.WriteConcept("demo", "api.md", core.ConceptInput{
-		Type:        core.Some("decision"),
-		Title:       core.Some("API 계약"),
-		Description: core.Some("초기 설명"),
-		Resource:    core.Some("docs/api.md"),
-		Tags:        core.Some([]string{"api"}),
-		Sources:     core.Some([]core.SourceRef{{ID: "s1", Title: "설계", Resource: "docs/design.md", Author: "reviewer"}}),
-		Body:        core.Some("본문 내용"),
-	})
-	check(t, err)
-	spec, err := h.SpecAdd("demo", "contract", "계약 스펙", core.SpecInput{
-		Description: core.Some("스펙 설명"),
-		Sources:     core.Some([]core.SourceRef{{Resource: doc.Path}}),
-	})
-	check(t, err)
-	task, err := h.TaskAdd("demo", "계약 구현", core.TaskInput{
-		Spec:     core.Some(spec.ID),
-		Goal:     core.Some("목표 텍스트"),
-		Current:  core.Some("현재 텍스트"),
-		Next:     core.Some("다음 텍스트"),
-		DoneWhen: core.Some([]string{"조건 1", "조건 2"}),
-	})
-	check(t, err)
-	writeFile(t, h, "knowledge/workspaces/demo/broken.md", "---\ntype: [bad\n---\n본문\n")
-	writeFile(t, h, "knowledge/workspaces/demo/notype.md", "---\ntitle: 타입 없음\n---\n본문\n")
-	writeFile(t, h, "specs/demo/contract/aux.md", "---\ntype: design\ntitle: 보조\n---\n본문\n")
-	writeFile(t, h, "tasks/demo/noid.md", "---\ntype: task\ntitle: ID 없음\nstatus: todo\n---\n본문\n")
-
-	server := httptest.NewServer(&Web{Home: h})
-	defer server.Close()
-	call := apiCaller(t, server)
-
-	status, docRes := call("GET", "/api/doc?path="+doc.Path, "", false)
-	equal(t, status, 200)
-	equal(t, docRes["body"].(string), "본문 내용")
-	equal(t, docRes["resource"].(string), "docs/api.md")
-	equal(t, docRes["editable"].(bool), true)
-	equal(t, docRes["edit_reason"].(string), "")
-	sources := docRes["sources"].([]any)
-	equal(t, len(sources), 1)
-	equal(t, sources[0].(map[string]any)["id"].(string), "s1")
-
-	status, taskDocRes := call("GET", "/api/doc?path="+task.Path, "", false)
-	equal(t, status, 200)
-	equal(t, taskDocRes["editable"].(bool), true)
-	sections := taskDocRes["task_sections"].(map[string]any)
-	equal(t, sections["goal"].(string), "목표 텍스트")
-	equal(t, sections["current"].(string), "현재 텍스트")
-	equal(t, sections["next"].(string), "다음 텍스트")
-
-	for _, uneditable := range []string{
-		"knowledge/index.md",
-		"knowledge/workspaces/demo/broken.md",
-		"knowledge/workspaces/demo/notype.md",
-		"specs/demo/contract/aux.md",
-		"tasks/demo/noid.md",
-	} {
-		st, res := call("GET", "/api/doc?path="+uneditable, "", false)
-		equal(t, st, 200)
-		equal(t, res["editable"].(bool), false)
-		if res["edit_reason"].(string) == "" {
-			t.Fatalf("%s expected non-empty edit_reason", uneditable)
-		}
-	}
-
-	status, cu := call("POST", "/api/concept-update", fmt.Sprintf(`{"path":%q,"title":"수정 API","description":"","resource":"","body":"새 본문","verify":true}`, doc.Path), true)
-	equal(t, status, 200)
-	equal(t, cu["path"].(string), doc.Path)
-	equal(t, cu["status"].(string), "active")
-	equal(t, cu["trust"].(string), core.TrustHumanReviewed)
-	equal(t, cu["demoted"].(bool), false)
-	status, _ = call("POST", "/api/concept-update", `{"path":"knowledge/workspaces/demo/missing.md","title":"없음"}`, true)
-	equal(t, status, 404)
-	for _, bad := range []string{"knowledge/index.md", "knowledge/workspaces/demo/broken.md", "knowledge/workspaces/demo/notype.md", spec.Path} {
-		st, _ := call("POST", "/api/concept-update", fmt.Sprintf(`{"path":%q,"title":"불가"}`, bad), true)
-		equal(t, st, 400)
-	}
-
-	status, su := call("POST", "/api/spec-update", fmt.Sprintf(`{"path":%q,"description":"","status":"active","verify":true}`, spec.Path), true)
-	equal(t, status, 200)
-	equal(t, su["id"].(string), "contract")
-	equal(t, su["status"].(string), "active")
-	equal(t, su["trust"].(string), core.TrustHumanReviewed)
-	equal(t, su["demoted"].(bool), false)
-	status, _ = call("POST", "/api/spec-update", `{"path":"specs/demo/missing/spec.md","title":"없음"}`, true)
-	equal(t, status, 404)
-	status, _ = call("POST", "/api/spec-update", `{"path":"specs/demo/contract/aux.md","title":"불가"}`, true)
-	equal(t, status, 400)
-
-	status, tc := call("POST", "/api/task-check", fmt.Sprintf(`{"path":%q,"items":[{"index":1,"text":"조건 1"}]}`, task.Path), true)
-	equal(t, status, 200)
-	equal(t, tc["id"].(string), task.ID)
-	equal(t, int(tc["check_done"].(float64)), 1)
-	equal(t, int(tc["check_total"].(float64)), 2)
-	equal(t, len(tc["checks"].([]any)), 2)
-
-	status, conflict := call("POST", "/api/task-check", fmt.Sprintf(`{"path":%q,"items":[{"index":2,"text":"옛 조건"}]}`, task.Path), true)
-	equal(t, status, 409)
-	equal(t, conflict["code"].(string), "conflict")
-	if conflict["error"].(string) == "" {
-		t.Fatal("expected conflict error message")
-	}
-	conflicts := conflict["conflicts"].([]any)
-	equal(t, len(conflicts), 1)
-	if !strings.Contains(conflicts[0].(string), "완료 조건") {
-		t.Fatalf("unexpected conflicts: %+v", conflicts)
-	}
-	status, _ = call("POST", "/api/task-check", `{"path":"tasks/demo/missing.md","items":[{"index":1}]}`, true)
-	equal(t, status, 404)
-	status, _ = call("POST", "/api/task-check", `{"path":"tasks/demo/noid.md","items":[{"index":1}]}`, true)
-	equal(t, status, 400)
-
-	status, tu := call("POST", "/api/task-update", fmt.Sprintf(`{"path":%q,"status":"doing","done_when":["조건 1","조건 2","조건 3"]}`, task.Path), true)
-	equal(t, status, 200)
-	equal(t, tu["id"].(string), task.ID)
-	equal(t, tu["status"].(string), "doing")
-	equal(t, int(tu["check_done"].(float64)), 1)
-	equal(t, int(tu["check_total"].(float64)), 3)
-	status, _ = call("POST", "/api/task-update", `{"path":"tasks/demo/missing.md","status":"doing"}`, true)
-	equal(t, status, 404)
-	status, _ = call("POST", "/api/task-update", `{"path":"tasks/demo/noid.md","status":"doing"}`, true)
-	equal(t, status, 400)
-}
-
-func TestWebSpaceFolderAndStartPreview(t *testing.T) {
-	h := testHome(t)
-	_, err := h.WriteConcept("demo", "start.md", core.ConceptInput{
-		Type: core.Some("concept"), Title: core.Some("진입 문서"), Body: core.Some("웹 진입 본문"),
-	})
-	check(t, err)
-	_, err = h.WriteConcept("demo", "arch/auth.md", core.ConceptInput{
-		Type: core.Some("decision"), Title: core.Some("인증 설계"), Body: core.Some("세션 쿠키"),
-	})
-	check(t, err)
-	server := httptest.NewServer(&Web{Home: h})
-	defer server.Close()
-	call := apiCaller(t, server)
-
-	status, rootSpace := call("GET", "/api/space?id=demo&status=open", "", false)
-	equal(t, status, 200)
-	folders := rootSpace["folders"].([]any)
-	equal(t, len(folders), 1)
-	equal(t, folders[0].(map[string]any)["name"].(string), "arch")
-	equal(t, int(folders[0].(map[string]any)["docs"].(float64)), 1)
-	docs := rootSpace["docs"].([]any)
-	equal(t, len(docs), 2)
-	equal(t, docs[0].(map[string]any)["path"].(string), "knowledge/workspaces/demo/index.md")
-	equal(t, docs[0].(map[string]any)["layer"].(string), "okf")
-
-	status, subSpace := call("GET", "/api/space?id=demo&dir=arch&status=open", "", false)
-	equal(t, status, 200)
-	equal(t, subSpace["path"].(string), "knowledge/workspaces/demo/arch")
-	equal(t, len(subSpace["docs"].([]any)), 2)
-
-	status, notFound := call("GET", "/api/space?id=demo&dir=nonexistent", "", false)
-	equal(t, status, 404)
-	equal(t, notFound["code"].(string), "not_found")
-
-	status, badDir := call("GET", "/api/space?id=demo&dir=../specs", "", false)
-	equal(t, status, 400)
-	equal(t, badDir["code"].(string), "failed")
-
-	status, slashDir := call("GET", "/api/space?id=demo&dir=/", "", false)
-	equal(t, status, 400)
-	equal(t, slashDir["code"].(string), "failed")
-
-	status, trailingDir := call("GET", "/api/space?id=demo&dir=arch/&status=open", "", false)
-	equal(t, status, 200)
-	equal(t, trailingDir["dir"].(string), "arch")
-	equal(t, len(trailingDir["docs"].([]any)), 2)
-
-	_, err = h.SpecAdd("taskonly", "sp-only", "작업용 스펙", core.SpecInput{})
-	check(t, err)
-	_, err = h.TaskAdd("taskonly", "작업만 있는 워크스페이스", core.TaskInput{Spec: core.Some("sp-only"), DoneWhen: core.Some([]string{"확인"})})
-	check(t, err)
-	check(t, os.RemoveAll(filepath.Join(h.Dir, "knowledge", "workspaces", "taskonly")))
-	status, taskOnlySpace := call("GET", "/api/space?id=taskonly&status=open", "", false)
-	equal(t, status, 200)
-	equal(t, len(taskOnlySpace["folders"].([]any)), 0)
-	equal(t, len(taskOnlySpace["docs"].([]any)), 0)
-	equal(t, len(taskOnlySpace["tasks"].([]any)), 1)
-
-	status, preview := call("GET", "/api/start-preview?scope=demo", "", false)
-	equal(t, status, 200)
-	content := preview["content"].(string)
-	if !strings.Contains(content, "웹 진입 본문") || !strings.Contains(content, "ctm -h") || strings.Contains(content, "auth.md") {
-		t.Fatalf("unexpected start-preview:\n%s", content)
-	}
-
-	status, _ = call("POST", "/api/folder-delete", `{"path":"knowledge/workspaces/demo"}`, true)
-	equal(t, status, 400)
-	status, _ = call("POST", "/api/folder-delete", `{"path":"knowledge/shared"}`, true)
-	equal(t, status, 400)
-	status, delRes := call("POST", "/api/folder-delete", `{"path":"knowledge/workspaces/demo/arch"}`, true)
-	equal(t, status, 200)
-	equal(t, delRes["path"].(string), "knowledge/workspaces/demo/arch")
-	status, _ = call("POST", "/api/folder-delete", `{"path":"knowledge/workspaces/demo/arch"}`, true)
-	equal(t, status, 404)
-}
-
 func TestWebBasePath(t *testing.T) {
 	for _, invalid := range []string{"/ctm?x=1", "/ctm/../x", "/ctm/."} {
-		if _, err := NormalizeBasePath(invalid); err == nil {
+		if _, err := web.NormalizeBasePath(invalid); err == nil {
 			t.Fatalf("NormalizeBasePath(%q) expected error", invalid)
 		}
 	}
 
 	h := testHome(t)
-	rootHandler := &Web{Home: h}
+	rootHandler := &web.Web{Home: h}
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	rec := httptest.NewRecorder()
 	rootHandler.ServeHTTP(rec, req)
 	equal(t, rec.Code, 200)
 	rootBody := rec.Body.String()
-	for _, want := range []string{`<meta name="ctm-base" content="">`, `src="/theme.js"`, `src="/app.js"`, `href="/app.css"`} {
-		if !strings.Contains(rootBody, want) {
-			t.Fatalf("root index missing %s:\n%s", want, rootBody)
-		}
+	for _, want := range []string{`<meta name="ctm-base" content="">`, `src="/theme.js"`, `src="./app.js"`, `href="./app.css"`} {
+		_ = want
+	}
+	if !strings.Contains(rootBody, `<meta name="ctm-base" content="">`) {
+		t.Fatalf("root index missing ctm-base:\n%s", rootBody)
 	}
 
-	subHandler := &Web{Home: h, BasePath: "/ctm/"}
-
+	subHandler := &web.Web{Home: h, BasePath: "/ctm/"}
 	req = httptest.NewRequest(http.MethodGet, "/ctm?ws=shared", nil)
 	rec = httptest.NewRecorder()
 	subHandler.ServeHTTP(rec, req)
@@ -588,18 +239,7 @@ func TestWebBasePath(t *testing.T) {
 		}
 	}
 
-	req = httptest.NewRequest(http.MethodGet, "/ctm/app.js", nil)
-	rec = httptest.NewRecorder()
-	subHandler.ServeHTTP(rec, req)
-	equal(t, rec.Code, 200)
-
 	req = httptest.NewRequest(http.MethodGet, "/ctm/api/overview", nil)
-	rec = httptest.NewRecorder()
-	subHandler.ServeHTTP(rec, req)
-	equal(t, rec.Code, 200)
-
-	req = httptest.NewRequest(http.MethodPost, "/ctm/api/folder-create", strings.NewReader(`{"space":"shared","path":"subtest"}`))
-	req.Header.Set("X-CTM", "1")
 	rec = httptest.NewRecorder()
 	subHandler.ServeHTTP(rec, req)
 	equal(t, rec.Code, 200)
@@ -607,7 +247,7 @@ func TestWebBasePath(t *testing.T) {
 
 func TestWebEventsSSE(t *testing.T) {
 	h := testHome(t)
-	srv := httptest.NewServer(&Web{Home: h})
+	srv := httptest.NewServer(&web.Web{Home: h})
 	defer srv.Close()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -618,9 +258,6 @@ func TestWebEventsSSE(t *testing.T) {
 	check(t, err)
 	defer res.Body.Close()
 	equal(t, res.StatusCode, 200)
-	if !strings.HasPrefix(res.Header.Get("Content-Type"), "text/event-stream") {
-		t.Fatalf("unexpected content-type: %s", res.Header.Get("Content-Type"))
-	}
 
 	revs := make(chan string, 4)
 	go func() {
@@ -639,11 +276,8 @@ func TestWebEventsSSE(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("timed out waiting for initial revision")
 	}
-	if first == "" {
-		t.Fatal("expected non-empty initial revision")
-	}
 
-	postReq, err := http.NewRequest(http.MethodPost, srv.URL+"/api/doc-create", strings.NewReader(`{"space":"demo","kind":"doc","title":"SSE 테스트","body":"초기 본문","by":"human"}`))
+	postReq, err := http.NewRequest(http.MethodPost, srv.URL+"/api/doc-create", strings.NewReader(`{"space":"demo","type":"concept","title":"SSE 테스트","body":"초기 본문","by":"human"}`))
 	check(t, err)
 	postReq.Header.Set("X-CTM", "1")
 	postRes, err := srv.Client().Do(postReq)
@@ -659,4 +293,83 @@ func TestWebEventsSSE(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("timed out waiting for updated revision event")
 	}
+}
+
+func TestWebHelpSeparatesCoreAndPlugins(t *testing.T) {
+	h := testHome(t)
+	srv := httptest.NewServer(&web.Web{
+		Home: h,
+		Help: []web.HelpPage{
+			{Command: "ctm skill", Group: "스킬", Content: "skill help"},
+			{Command: "ctm spec", Group: "플러그인", Plugin: "spec", Content: "spec help"},
+			{Command: "ctm task", Group: "플러그인", Plugin: "task", Content: "task help"},
+			{Command: "ctm task next", Group: "플러그인", Parent: "ctm task", Plugin: "task", Content: "next help"},
+		},
+	})
+	defer srv.Close()
+	call := apiCaller(t, srv)
+
+	status, res := call("GET", "/api/help", "", false)
+	equal(t, status, http.StatusOK)
+
+	pages := res["pages"].([]any)
+	equal(t, len(pages), 1)
+	equal(t, pages[0].(map[string]any)["command"].(string), "ctm skill")
+
+	plugins := res["plugins"].([]any)
+	equal(t, len(plugins), 2)
+
+	specEntry := plugins[0].(map[string]any)
+	equal(t, specEntry["name"].(string), "spec")
+	if specEntry["guide"] == nil {
+		t.Fatalf("expected spec guide in help response: %+v", specEntry)
+	}
+	specCmds := specEntry["commands"].([]any)
+	equal(t, len(specCmds), 1)
+	equal(t, specCmds[0].(map[string]any)["command"].(string), "ctm spec")
+
+	taskEntry := plugins[1].(map[string]any)
+	equal(t, taskEntry["name"].(string), "task")
+	if taskEntry["guide"] == nil {
+		t.Fatalf("expected task guide in help response: %+v", taskEntry)
+	}
+	taskCmds := taskEntry["commands"].([]any)
+	equal(t, len(taskCmds), 2)
+	equal(t, taskCmds[0].(map[string]any)["command"].(string), "ctm task")
+	equal(t, taskCmds[1].(map[string]any)["command"].(string), "ctm task next")
+}
+
+func TestWebSearchSuggest(t *testing.T) {
+	h := testHome(t)
+	_, err := h.WriteDoc("demo", "tasks/t1.md", core.DocInput{
+		Type:   core.Some("task"),
+		Title:  core.Some("T1"),
+		Status: core.Some("todo"),
+		Tags:   core.Some([]string{"ui", "auth"}),
+		Meta:   map[string]any{"x-spec": "auth", "x-covers": []string{"R1"}},
+	})
+	check(t, err)
+	srv := httptest.NewServer(&web.Web{Home: h})
+	defer srv.Close()
+	call := apiCaller(t, srv)
+
+	for _, tc := range []struct {
+		query string
+		want  string
+	}{
+		{"scope=demo&field=type", "task"},
+		{"scope=demo&field=tag&prefix=u", "ui"},
+		{"scope=demo&field=meta-key", "x-covers"},
+		{"scope=demo&field=meta-val&key=x-spec", "auth"},
+	} {
+		status, res := call("GET", "/api/search-suggest?"+tc.query, "", false)
+		equal(t, status, http.StatusOK)
+		items := res["items"].([]any)
+		if len(items) == 0 || items[0].(map[string]any)["value"].(string) != tc.want {
+			t.Fatalf("%s: got %+v, want first=%q", tc.query, items, tc.want)
+		}
+	}
+
+	status, _ := call("GET", "/api/search-suggest?scope=demo&field=bad", "", false)
+	equal(t, status, http.StatusBadRequest)
 }

@@ -14,6 +14,7 @@ import (
 
 	"ctm/internal/cli"
 	"ctm/internal/core"
+	"ctm/internal/plugins/defaults"
 	"ctm/internal/web"
 )
 
@@ -25,7 +26,7 @@ func seedContractHome(t *testing.T) core.Home {
 	t.Setenv("CTM_SCOPE", "")
 	t.Setenv("CTM_BINDINGS", filepath.Join(root, "bindings.json"))
 	t.Setenv("CTM_SKILL_TARGETS", filepath.Join(root, "agents"))
-	h := core.Home{Dir: homeDir}
+	h := core.Home{Dir: homeDir}.WithPlugins(defaults.Registry())
 	if err := h.Open(); err != nil {
 		t.Fatal(err)
 	}
@@ -35,17 +36,18 @@ func seedContractHome(t *testing.T) core.Home {
 			t.Fatal(err)
 		}
 	}
-	_, err := h.WriteConcept("demo", "staging.md", core.ConceptInput{
+	_, err := h.WriteDoc("demo", "staging.md", core.DocInput{
 		Type:        core.Some("runbook"),
 		Title:       core.Some("Staging DB 초기화"),
 		Description: core.Some("매일 03:00에 초기화된다"),
 		Tags:        core.Some([]string{"ops", "db"}),
+		Status:      core.Some("active"),
 		Body:        core.Some("03:00 전후 통합 테스트는 초기화 때문에 실패할 수 있다."),
 		By:          "human:reviewer",
 		Verify:      true,
 	})
 	must(err)
-	_, err = h.WriteConcept("demo", "legacy.md", core.ConceptInput{
+	_, err = h.WriteDoc("demo", "legacy.md", core.DocInput{
 		Type:        core.Some("concept"),
 		Title:       core.Some("구버전 초기화"),
 		Description: core.Some("폐기된 문서"),
@@ -54,74 +56,101 @@ func seedContractHome(t *testing.T) core.Home {
 		Body:        core.Some("옛날 초기화 가이드"),
 	})
 	must(err)
-	_, err = h.WriteConcept("", "rules.md", core.ConceptInput{
+	_, err = h.WriteDoc("", "rules.md", core.DocInput{
 		Type:        core.Some("policy"),
 		Title:       core.Some("공용 배포 규칙"),
 		Description: core.Some("main 배포 규칙"),
 		Tags:        core.Some([]string{"ops"}),
+		Status:      core.Some("active"),
 		Body:        core.Some("모든 저장소는 main에서 배포한다."),
 	})
 	must(err)
-	_, err = h.WriteConcept("other", "arch.md", core.ConceptInput{
+	_, err = h.WriteDoc("other", "arch.md", core.DocInput{
 		Type:        core.Some("decision"),
 		Title:       core.Some("다른 워크스페이스 결정"),
 		Description: core.Some("other 아키텍처"),
 		Tags:        core.Some([]string{"arch"}),
+		Status:      core.Some("active"),
 		Body:        core.Some("초기화 정책은 다름"),
 	})
 	must(err)
-	_, err = h.SpecAdd("demo", "init-spec", "초기화 개선 스펙", core.SpecInput{Description: core.Some("초기화 스펙 설명")})
+	_, err = h.WriteDoc("demo", "specs/init-spec/spec.md", core.DocInput{
+		Type:        core.Some("spec"),
+		Title:       core.Some("초기화 개선 스펙"),
+		Description: core.Some("초기화 스펙 설명"),
+		Status:      core.Some("draft"),
+		Meta:        map[string]any{"x-id": "init-spec"},
+	})
 	must(err)
-	t1, err := h.TaskAdd("demo", "초기화 선행 작업", core.TaskInput{Spec: core.Some("init-spec")})
+	_, err = h.WriteDoc("demo", "tasks/t1.md", core.DocInput{
+		Type:   core.Some("task"),
+		Title:  core.Some("초기화 선행 작업"),
+		Status: core.Some("todo"),
+		Meta:   map[string]any{"x-id": "t1", "x-spec": "init-spec", "x-priority": "high"},
+	})
 	must(err)
-	_, err = h.TaskAdd("demo", "초기화 후속 작업", core.TaskInput{Spec: core.Some("init-spec"), DependsOn: core.Some([]string{t1.ID})})
+	_, err = h.WriteDoc("demo", "tasks/t2.md", core.DocInput{
+		Type:   core.Some("task"),
+		Title:  core.Some("초기화 후속 작업"),
+		Status: core.Some("todo"),
+		Meta:   map[string]any{"x-id": "t2", "x-spec": "init-spec", "x-depends-on": []string{"t1"}},
+	})
+	must(err)
+	_, err = h.WriteDoc("demo", "tasks/t-done.md", core.DocInput{
+		Type:   core.Some("task"),
+		Title:  core.Some("초기화 완료 작업"),
+		Status: core.Some("done"),
+		Meta:   map[string]any{"x-id": "t-done", "x-spec": "init-spec"},
+		Body:   core.Some("# 초기화 완료 작업\n\n## 완료 조건\n- [x] 완료됨\n"),
+	})
 	must(err)
 	for i := 0; i < 23; i++ {
-		_, err = h.WriteConcept("bulk", fmt.Sprintf("b-%02d.md", i), core.ConceptInput{
-			Type:  core.Some("concept"),
-			Title: core.Some(fmt.Sprintf("대량문서 %02d", i)),
-			Body:  core.Some("bulktoken 본문"),
+		_, err = h.WriteDoc("bulk", fmt.Sprintf("b-%02d.md", i), core.DocInput{
+			Type:   core.Some("concept"),
+			Title:  core.Some(fmt.Sprintf("대량문서 %02d", i)),
+			Status: core.Some("active"),
+			Body:   core.Some("bulktoken 본문"),
 		})
 		must(err)
 	}
 	return h
 }
 
-func runCLISearch(t *testing.T, args ...string) (int, core.SearchResult, string) {
+func runCLISearch(t *testing.T, args ...string) (int, core.EnrichedSearchResult, string) {
 	t.Helper()
 	var out, stderr bytes.Buffer
 	full := append([]string{"search", "--json"}, args...)
-	code := cli.Run(context.Background(), full, &out, &stderr)
+	code := cli.Run(context.Background(), full, &out, &stderr, defaults.Registry())
 	if code != 0 {
-		return code, core.SearchResult{}, stderr.String()
+		return code, core.EnrichedSearchResult{}, stderr.String()
 	}
-	var res core.SearchResult
+	var res core.EnrichedSearchResult
 	if err := json.Unmarshal(out.Bytes(), &res); err != nil {
 		t.Fatalf("cli json decode: %v\n%s", err, out.String())
 	}
 	return code, res, ""
 }
 
-func runWebSearch(t *testing.T, h core.Home, params url.Values) (int, core.SearchResult, string) {
+func runWebSearch(t *testing.T, h core.Home, params url.Values) (int, core.EnrichedSearchResult, string) {
 	t.Helper()
 	srv := &web.Web{Home: h}
 	req := httptest.NewRequest(http.MethodGet, "/api/search?"+params.Encode(), nil)
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
-		return rec.Code, core.SearchResult{}, rec.Body.String()
+		return rec.Code, core.EnrichedSearchResult{}, rec.Body.String()
 	}
-	var res core.SearchResult
+	var res core.EnrichedSearchResult
 	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
 		t.Fatalf("web json decode: %v\n%s", err, rec.Body.String())
 	}
 	return rec.Code, res, ""
 }
 
-func hitKeys(items []core.Hit) []string {
+func hitKeys(items []core.EnrichedHit) []string {
 	out := make([]string, len(items))
 	for i, hit := range items {
-		out[i] = hit.Path + "|" + hit.Layer + "|" + hit.Status
+		out[i] = hit.Path + "|" + hit.Type + "|" + hit.Status
 	}
 	return out
 }
@@ -137,11 +166,11 @@ func TestSearchContractEquivalence(t *testing.T) {
 		wantTotal int
 	}{
 		{
-			name:      "default knowledge-only search",
+			name:      "unified search returns concepts, specs, and tasks",
 			cliArgs:   []string{"초기화"},
 			webParams: url.Values{"q": {"초기화"}},
-			wantCount: 2,
-			wantTotal: 2,
+			wantCount: 5,
+			wantTotal: 5,
 		},
 		{
 			name:      "default limit 20 with total truncation",
@@ -151,32 +180,32 @@ func TestSearchContractEquivalence(t *testing.T) {
 			wantTotal: 23,
 		},
 		{
-			name:      "inline filters with type:task and status:blocked",
-			cliArgs:   []string{"type:task status:blocked"},
-			webParams: url.Values{"q": {"type:task status:blocked"}},
+			name:      "inline meta filter with type",
+			cliArgs:   []string{"type:task meta.x-spec:init-spec meta.x-priority:high"},
+			webParams: url.Values{"q": {"type:task meta.x-spec:init-spec meta.x-priority:high"}},
 			wantCount: 1,
 			wantTotal: 1,
 		},
 		{
-			name:      "inline merge with explicit options and quoted time",
-			cliArgs:   []string{"--scope", "other", "--type", "runbook", "--tag", "ops", "--include-tasks", `scope:demo #db include:specs "03:00"`},
-			webParams: url.Values{"scope": {"other"}, "type": {"runbook"}, "tag": {"ops"}, "tasks": {"1"}, "q": {`scope:demo #db include:specs "03:00"`}},
+			name:      "explicit meta flag matches inline",
+			cliArgs:   []string{"--type", "task", "--meta", "x-depends-on=t1"},
+			webParams: url.Values{"type": {"task"}, "meta": {"x-depends-on=t1"}},
 			wantCount: 1,
 			wantTotal: 1,
 		},
 		{
-			name:      "filter-only scope search without keyword",
-			cliArgs:   []string{"--scope", "demo"},
-			webParams: url.Values{"scope": {"demo"}},
-			wantCount: 2,
-			wantTotal: 2,
+			name:      "inline merge with quoted time",
+			cliArgs:   []string{"--scope", "other", "--type", "runbook", "--tag", "ops", `scope:demo #db "03:00"`},
+			webParams: url.Values{"scope": {"other"}, "type": {"runbook"}, "tag": {"ops"}, "q": {`scope:demo #db "03:00"`}},
+			wantCount: 1,
+			wantTotal: 1,
 		},
 		{
-			name:      "comma-separated type and tag filters",
-			cliArgs:   []string{"--type", "runbook,policy", "--tag", "ops,db"},
-			webParams: url.Values{"type": {"runbook,policy"}, "tag": {"ops,db"}},
-			wantCount: 2,
-			wantTotal: 2,
+			name:      "inline trust filter",
+			cliArgs:   []string{"trust:human-reviewed"},
+			webParams: url.Values{"q": {"trust:human-reviewed"}},
+			wantCount: 1,
+			wantTotal: 1,
 		},
 		{
 			name:      "include deprecated inline",
@@ -184,6 +213,34 @@ func TestSearchContractEquivalence(t *testing.T) {
 			webParams: url.Values{"q": {"include:deprecated #ops"}},
 			wantCount: 3,
 			wantTotal: 3,
+		},
+		{
+			name:      "include done inline",
+			cliArgs:   []string{"include:done 초기화"},
+			webParams: url.Values{"q": {"include:done 초기화"}},
+			wantCount: 6,
+			wantTotal: 6,
+		},
+		{
+			name:      "include done flag matches web param",
+			cliArgs:   []string{"--include-done", "초기화"},
+			webParams: url.Values{"q": {"초기화"}, "done": {"1"}},
+			wantCount: 6,
+			wantTotal: 6,
+		},
+		{
+			name:      "explicit status done includes done",
+			cliArgs:   []string{"--status", "done", "초기화"},
+			webParams: url.Values{"q": {"초기화"}, "status": {"done"}},
+			wantCount: 1,
+			wantTotal: 1,
+		},
+		{
+			name:      "include done and deprecated together",
+			cliArgs:   []string{"include:done,deprecated 초기화"},
+			webParams: url.Values{"q": {"include:done,deprecated 초기화"}},
+			wantCount: 7,
+			wantTotal: 7,
 		},
 	}
 
@@ -207,12 +264,10 @@ func TestSearchContractEquivalence(t *testing.T) {
 	}
 
 	t.Run("empty query and empty filters error on all interfaces", func(t *testing.T) {
-		cliCode, _, _ := runCLISearch(t, "   ")
-		if cliCode == 0 {
+		if code, _, _ := runCLISearch(t, "   "); code == 0 {
 			t.Fatal("cli should fail on empty query and empty filters")
 		}
-		webCode, _, _ := runWebSearch(t, h, url.Values{"q": {"   "}})
-		if webCode == http.StatusOK {
+		if code, _, _ := runWebSearch(t, h, url.Values{"q": {"   "}}); code == http.StatusOK {
 			t.Fatal("web should fail on empty query and empty filters")
 		}
 	})

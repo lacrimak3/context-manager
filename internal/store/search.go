@@ -1,11 +1,13 @@
-package core
+package store
 
 import (
+	"fmt"
 	"math"
 	"os"
 	"path"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -22,24 +24,26 @@ type SearchOptions struct {
 	Trust             string
 	Tags              []string
 	Status            string
+	Meta              map[string][]string
+	IncludeDone       bool
 	IncludeDeprecated bool
-	IncludeSpecs      bool
-	IncludeTasks      bool
 	Limit             int
 	AllTerms          bool
+	ExtraFilter       func(Doc) bool
+	ScoreMultiplier   func(Doc) float64
 }
 
 type ParsedSearch struct {
-	Text              string   `json:"text"`
-	Scope             string   `json:"scope,omitempty"`
-	Types             []string `json:"types,omitempty"`
-	Trust             string   `json:"trust,omitempty"`
-	Tags              []string `json:"tags,omitempty"`
-	Status            string   `json:"status,omitempty"`
-	IncludeDeprecated bool     `json:"include_deprecated,omitempty"`
-	IncludeSpecs      bool     `json:"include_specs,omitempty"`
-	IncludeTasks      bool     `json:"include_tasks,omitempty"`
-	AllTerms          bool     `json:"all_terms,omitempty"`
+	Text              string              `json:"text"`
+	Scope             string              `json:"scope,omitempty"`
+	Types             []string            `json:"types,omitempty"`
+	Trust             string              `json:"trust,omitempty"`
+	Tags              []string            `json:"tags,omitempty"`
+	Status            string              `json:"status,omitempty"`
+	Meta              map[string][]string `json:"meta,omitempty"`
+	IncludeDone       bool                `json:"include_done,omitempty"`
+	IncludeDeprecated bool                `json:"include_deprecated,omitempty"`
+	AllTerms          bool                `json:"all_terms,omitempty"`
 }
 
 type SearchResult struct {
@@ -48,18 +52,164 @@ type SearchResult struct {
 	Parsed ParsedSearch `json:"parsed"`
 }
 
+type SuggestItem struct {
+	Value string `json:"value"`
+	Count int    `json:"count"`
+}
+
+type SuggestOptions struct {
+	Scope  Scope
+	Field  string
+	Key    string
+	Prefix string
+	Limit  int
+}
+
+var standardMetaKeys = map[string]bool{
+	"type":          true,
+	"title":         true,
+	"description":   true,
+	"tags":          true,
+	"status":        true,
+	"generated":     true,
+	"verified":      true,
+	"sources":       true,
+	"source":        true,
+	"stale_after":   true,
+	"superseded_by": true,
+	"resource":      true,
+}
+
+func scalarSuggestValues(val any) []string {
+	switch typed := val.(type) {
+	case string:
+		if t := strings.TrimSpace(typed); t != "" {
+			return []string{t}
+		}
+	case bool:
+		return []string{strconv.FormatBool(typed)}
+	case int, int64, int32, uint, uint64, float64, float32:
+		return []string{fmt.Sprint(typed)}
+	case []any:
+		out := []string{}
+		for _, item := range typed {
+			out = append(out, scalarSuggestValues(item)...)
+		}
+		return out
+	case []string:
+		out := []string{}
+		for _, item := range typed {
+			if t := strings.TrimSpace(item); t != "" {
+				out = append(out, t)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+func (s Store) Suggest(opts SuggestOptions) ([]SuggestItem, error) {
+	field := strings.ToLower(strings.TrimSpace(opts.Field))
+	key := strings.TrimSpace(opts.Key)
+	switch field {
+	case "type", "status", "tag", "meta-key":
+	case "meta-val":
+		if key == "" {
+			return nil, errf("meta-val 추천에는 key가 필요합니다")
+		}
+	default:
+		return nil, errf("지원하지 않는 추천 항목입니다: %s", opts.Field)
+	}
+	limit := opts.Limit
+	if limit <= 0 {
+		limit = 12
+	}
+	if limit > 50 {
+		limit = 50
+	}
+	scope := opts.Scope
+	if !scope.All && len(scope.Spaces) == 0 {
+		scope = Scope{All: true}
+	}
+	docs, err := s.Load(scope)
+	if err != nil {
+		return nil, err
+	}
+	counts := map[string]int{}
+	labels := map[string]string{}
+	for _, doc := range docs {
+		var vals []string
+		switch field {
+		case "type":
+			if t := MetaText(doc.Meta, "type"); t != "" {
+				vals = []string{t}
+			}
+		case "status":
+			if st := MetaText(doc.Meta, "status"); st != "" {
+				vals = []string{st}
+			}
+		case "tag":
+			vals = MetaStrings(doc.Meta, "tags")
+		case "meta-key":
+			for k := range doc.Meta {
+				trimmed := strings.TrimSpace(k)
+				if trimmed != "" && !standardMetaKeys[strings.ToLower(trimmed)] {
+					vals = append(vals, trimmed)
+				}
+			}
+		case "meta-val":
+			if raw, ok := LookupMeta(doc.Meta, key); ok {
+				vals = scalarSuggestValues(raw)
+			}
+		}
+		seen := map[string]bool{}
+		for _, val := range vals {
+			fk := fold(val)
+			if fk == "" || seen[fk] {
+				continue
+			}
+			seen[fk] = true
+			if _, exists := labels[fk]; !exists {
+				labels[fk] = val
+			}
+			counts[fk]++
+		}
+	}
+	foldPrefix := fold(strings.TrimSpace(opts.Prefix))
+	items := make([]SuggestItem, 0, len(counts))
+	for fk, count := range counts {
+		label := labels[fk]
+		if foldPrefix != "" && !strings.Contains(fk, foldPrefix) {
+			continue
+		}
+		items = append(items, SuggestItem{Value: label, Count: count})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if foldPrefix != "" {
+			pi := strings.HasPrefix(fold(items[i].Value), foldPrefix)
+			pj := strings.HasPrefix(fold(items[j].Value), foldPrefix)
+			if pi != pj {
+				return pi
+			}
+		}
+		if items[i].Count != items[j].Count {
+			return items[i].Count > items[j].Count
+		}
+		return strings.ToLower(items[i].Value) < strings.ToLower(items[j].Value)
+	})
+	if len(items) > limit {
+		items = items[:limit]
+	}
+	return items, nil
+}
+
 type Hit struct {
 	Path        string   `json:"path"`
-	Layer       string   `json:"layer"`
 	Space       string   `json:"space"`
 	Type        string   `json:"type,omitempty"`
 	Title       string   `json:"title"`
 	Description string   `json:"description,omitempty"`
-	Trust       string   `json:"trust,omitempty"`
-	VerifiedBy  string   `json:"verified_by,omitempty"`
 	Status      string   `json:"status,omitempty"`
-	Demoted     bool     `json:"demoted,omitempty"`
-	Stale       bool     `json:"stale,omitempty"`
 	Tags        []string `json:"tags,omitempty"`
 	Line        int      `json:"line"`
 	Snippet     string   `json:"snippet"`
@@ -149,13 +299,43 @@ func splitCommaValues(raw string) []string {
 	return out
 }
 
-func formatScope(s Scope) string {
-	if s.All || len(s.Spaces) == 0 {
+func splitCommaValuesKeepEmpty(raw string) []string {
+	if raw == "" {
+		return []string{""}
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		out = append(out, strings.TrimSpace(p))
+	}
+	return out
+}
+
+func cloneMetaFilters(in map[string][]string) map[string][]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string][]string, len(in))
+	for k, vals := range in {
+		key := strings.TrimSpace(k)
+		if key == "" {
+			continue
+		}
+		out[key] = append(out[key], vals...)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func FormatScope(sc Scope) string {
+	if sc.All || len(sc.Spaces) == 0 {
 		return ""
 	}
 	nonEmpty := []string{}
 	hasShared := false
-	for _, sp := range s.Spaces {
+	for _, sp := range sc.Spaces {
 		if sp == "" {
 			hasShared = true
 		} else {
@@ -174,7 +354,7 @@ func formatScope(s Scope) string {
 	return strings.Join(nonEmpty, ",")
 }
 
-func resolveSearchOptions(opts SearchOptions) (Scope, ParsedSearch, error) {
+func ResolveSearchOptions(opts SearchOptions) (Scope, ParsedSearch, error) {
 	scope := opts.Scope
 	if !scope.All && len(scope.Spaces) == 0 {
 		scope = Scope{All: true}
@@ -187,11 +367,11 @@ func resolveSearchOptions(opts SearchOptions) (Scope, ParsedSearch, error) {
 	for _, raw := range opts.Tags {
 		tags = appendUniqueFold(tags, splitCommaValues(raw)...)
 	}
+	metaFilters := cloneMetaFilters(opts.Meta)
 	trust := strings.TrimSpace(opts.Trust)
 	status := strings.TrimSpace(opts.Status)
+	includeDone := opts.IncludeDone
 	includeDeprecated := opts.IncludeDeprecated
-	includeSpecs := opts.IncludeSpecs
-	includeTasks := opts.IncludeTasks
 	allTerms := opts.AllTerms
 
 	inlineScope := ""
@@ -213,11 +393,28 @@ func resolveSearchOptions(opts SearchOptions) (Scope, ParsedSearch, error) {
 			continue
 		}
 		key, val, hasColon := strings.Cut(tok.raw, ":")
-		if !hasColon || val == "" {
+		if !hasColon {
 			freeParts = append(freeParts, tok.raw)
 			continue
 		}
-		switch strings.ToLower(key) {
+		lowerKey := strings.ToLower(key)
+		if strings.HasPrefix(lowerKey, "meta.") {
+			metaKey := strings.TrimSpace(key[len("meta."):])
+			if metaKey == "" {
+				freeParts = append(freeParts, tok.raw)
+				continue
+			}
+			if metaFilters == nil {
+				metaFilters = map[string][]string{}
+			}
+			metaFilters[metaKey] = append(metaFilters[metaKey], splitCommaValuesKeepEmpty(val)...)
+			continue
+		}
+		if val == "" {
+			freeParts = append(freeParts, tok.raw)
+			continue
+		}
+		switch lowerKey {
 		case "scope":
 			inlineScope = val
 			hasInlineScope = true
@@ -245,13 +442,11 @@ func resolveSearchOptions(opts SearchOptions) (Scope, ParsedSearch, error) {
 				freeParts = append(freeParts, tok.raw)
 				continue
 			}
-			specsHit, tasksHit, depHit, valid := false, false, false, true
+			doneHit, depHit, valid := false, false, true
 			for _, item := range vals {
 				switch strings.ToLower(item) {
-				case "specs":
-					specsHit = true
-				case "tasks":
-					tasksHit = true
+				case "done":
+					doneHit = true
 				case "deprecated":
 					depHit = true
 				default:
@@ -262,8 +457,7 @@ func resolveSearchOptions(opts SearchOptions) (Scope, ParsedSearch, error) {
 				freeParts = append(freeParts, tok.raw)
 				continue
 			}
-			includeSpecs = includeSpecs || specsHit
-			includeTasks = includeTasks || tasksHit
+			includeDone = includeDone || doneHit
 			includeDeprecated = includeDeprecated || depHit
 		case "match":
 			if strings.EqualFold(val, "all") {
@@ -284,45 +478,38 @@ func resolveSearchOptions(opts SearchOptions) (Scope, ParsedSearch, error) {
 		scope = parsedScope
 	}
 
-	for _, t := range types {
-		switch strings.ToLower(t) {
-		case "spec":
-			includeSpecs = true
-		case "task":
-			includeTasks = true
-		}
-	}
-
 	parsed := ParsedSearch{
 		Text:              strings.Join(freeParts, " "),
-		Scope:             formatScope(scope),
+		Scope:             FormatScope(scope),
 		Types:             types,
 		Trust:             trust,
 		Tags:              tags,
 		Status:            status,
+		Meta:              metaFilters,
+		IncludeDone:       includeDone,
 		IncludeDeprecated: includeDeprecated,
-		IncludeSpecs:      includeSpecs,
-		IncludeTasks:      includeTasks,
 		AllTerms:          allTerms,
 	}
 	return scope, parsed, nil
 }
 
-func (p ParsedSearch) hasFilter() bool {
+func (p ParsedSearch) HasFilter() bool {
 	return p.Scope != "" ||
 		len(p.Types) > 0 ||
 		p.Trust != "" ||
 		len(p.Tags) > 0 ||
 		p.Status != "" ||
+		len(p.Meta) > 0 ||
+		p.IncludeDone ||
 		p.IncludeDeprecated ||
-		p.IncludeSpecs ||
-		p.IncludeTasks ||
 		p.AllTerms
 }
 
-func fold(text string) string { return strings.ToLower(norm.NFKC.String(text)) }
+func fold(text string) string {
+	return strings.ToLower(norm.NFKC.String(text))
+}
 
-func tokenize(text string) []string {
+func Tokenize(text string) []string {
 	folded := fold(text)
 	tokens := []string{}
 	var buf strings.Builder
@@ -356,31 +543,27 @@ func tokenFreq(docTokens []string, queryTerm string) float64 {
 	return freq
 }
 
-func matchesTrustFilter(doc *Doc, filter string) bool {
-	switch strings.ToLower(strings.TrimSpace(filter)) {
-	case "", "all":
+func MatchesAnyFold(value string, filter []string) bool {
+	if len(filter) == 0 {
 		return true
-	case "verified":
-		return doc.Trust == TrustHumanReviewed || doc.Trust == TrustMachineConfirmed
-	case TrustHumanReviewed, TrustMachineConfirmed, TrustUnverified:
-		return doc.Trust == strings.ToLower(strings.TrimSpace(filter))
-	case "demoted":
-		return doc.Demoted
-	case "stale":
-		return doc.Stale
-	default:
-		return strings.EqualFold(doc.Trust, strings.TrimSpace(filter))
 	}
+	vf := fold(value)
+	for _, want := range filter {
+		if fold(want) == vf {
+			return true
+		}
+	}
+	return false
 }
 
-func hasAnyTag(docTags, filter []string) bool {
+func HasAnyTag(docTags, filter []string) bool {
 	if len(filter) == 0 {
 		return true
 	}
 	for _, want := range filter {
-		w := fold(want)
+		wf := fold(want)
 		for _, tag := range docTags {
-			if fold(tag) == w {
+			if fold(tag) == wf {
 				return true
 			}
 		}
@@ -388,129 +571,91 @@ func hasAnyTag(docTags, filter []string) bool {
 	return false
 }
 
-func matchesTypeFilter(docType string, filter []string) bool {
-	if len(filter) == 0 {
+func MatchesStatus(docStatus, filter string) bool {
+	f := strings.ToLower(strings.TrimSpace(filter))
+	if f == "" || f == "all" {
 		return true
 	}
-	dt := fold(docType)
-	for _, want := range filter {
-		if fold(want) == dt {
-			return true
-		}
+	st := strings.ToLower(strings.TrimSpace(docStatus))
+	if f == "open" {
+		return st != "deprecated" && st != "done"
 	}
-	return false
+	if st == "" {
+		st = "active"
+	}
+	return st == f
 }
 
-func (h Home) Search(opts SearchOptions) (SearchResult, error) {
-	scope, parsed, err := resolveSearchOptions(opts)
+func (s Store) Search(opts SearchOptions) (SearchResult, []Doc, error) {
+	scope, parsed, err := ResolveSearchOptions(opts)
 	if err != nil {
-		return SearchResult{}, err
+		return SearchResult{}, nil, err
 	}
-	terms := tokenize(parsed.Text)
-	if len(terms) == 0 && !parsed.hasFilter() {
-		return SearchResult{}, errf("검색어나 필터를 입력하세요")
+	terms := Tokenize(parsed.Text)
+	if len(terms) == 0 && !parsed.HasFilter() {
+		return SearchResult{}, nil, errf("검색어나 필터를 입력하세요")
 	}
 	limit := opts.Limit
 	if limit == 0 {
 		limit = DefaultSearchLimit
 	}
 	if limit < 1 || limit > 200 {
-		return SearchResult{}, errf("결과 수는 1부터 200까지 지정하세요")
+		return SearchResult{}, nil, errf("결과 수는 1부터 200까지 지정하세요")
 	}
-	view, err := h.Load(scope)
+	allDocs, err := s.Load(scope)
 	if err != nil {
-		return SearchResult{}, err
+		return SearchResult{}, nil, err
 	}
-	taskStatusByPath := map[string]string{}
-	if parsed.IncludeTasks {
-		taskSpaces := map[string]bool{}
-		for _, doc := range view.Docs {
-			if doc.Layer == LayerTasks {
-				taskSpaces[doc.Space] = true
-			}
-		}
-		for sp := range taskSpaces {
-			for _, task := range tasksIn(view, sp, "", true) {
-				st := task.Status
-				if task.Blocked && st == "todo" {
-					st = "blocked"
-				}
-				taskStatusByPath[task.Path] = st
-			}
-		}
-	}
-	effectiveStatusOf := func(doc *Doc) string {
-		if doc.Layer == LayerTasks {
-			if st, ok := taskStatusByPath[doc.Path]; ok {
-				return st
-			}
-		}
-		return doc.Status
-	}
-	candidates := []*Doc{}
-	for _, doc := range view.Docs {
-		switch doc.Layer {
-		case LayerTasks:
-			if !parsed.IncludeTasks {
-				continue
-			}
-			if !parsed.IncludeDeprecated && strings.EqualFold(doc.Status, "deprecated") && !strings.EqualFold(parsed.Status, "deprecated") {
-				continue
-			}
-		case LayerSpecs:
-			if !parsed.IncludeSpecs {
-				continue
-			}
-			if !parsed.IncludeDeprecated && strings.EqualFold(doc.Status, "deprecated") && !strings.EqualFold(parsed.Status, "deprecated") {
-				continue
-			}
-		default:
-			if !parsed.IncludeDeprecated && strings.EqualFold(doc.Status, "deprecated") && !strings.EqualFold(parsed.Status, "deprecated") {
-				continue
-			}
-		}
-		if parsed.Status != "" && !strings.EqualFold(effectiveStatusOf(doc), parsed.Status) {
+	candidates := []Doc{}
+	for _, doc := range allDocs {
+		status := MetaText(doc.Meta, "status")
+		if !parsed.IncludeDeprecated && strings.EqualFold(status, "deprecated") && !strings.EqualFold(parsed.Status, "deprecated") {
 			continue
 		}
-		if !matchesTypeFilter(doc.Type, parsed.Types) {
+		if !parsed.IncludeDone && strings.EqualFold(status, "done") && !strings.EqualFold(parsed.Status, "done") {
 			continue
 		}
-		if !matchesTrustFilter(doc, parsed.Trust) {
+		if parsed.Status != "" && !MatchesStatus(status, parsed.Status) {
 			continue
 		}
-		if !hasAnyTag(doc.Tags, parsed.Tags) {
+		if !MatchesAnyFold(MetaText(doc.Meta, "type"), parsed.Types) {
+			continue
+		}
+		if !HasAnyTag(MetaStrings(doc.Meta, "tags"), parsed.Tags) {
+			continue
+		}
+		if !MatchesMetaFilters(doc.Meta, parsed.Meta) {
+			continue
+		}
+		if opts.ExtraFilter != nil && !opts.ExtraFilter(doc) {
 			continue
 		}
 		candidates = append(candidates, doc)
 	}
 	n := len(candidates)
 	if n == 0 {
-		return SearchResult{Items: []Hit{}, Total: 0, Parsed: parsed}, nil
+		return SearchResult{Items: []Hit{}, Total: 0, Parsed: parsed}, []Doc{}, nil
 	}
-
 	hits := []Hit{}
+	hitDocs := map[string]Doc{}
 	if len(terms) == 0 {
 		for _, doc := range candidates {
+			hitDocs[doc.Path] = doc
 			hits = append(hits, Hit{
 				Path:        doc.Path,
-				Layer:       doc.Layer,
 				Space:       doc.Space,
-				Type:        doc.Type,
+				Type:        MetaText(doc.Meta, "type"),
 				Title:       doc.Title,
-				Description: doc.Description,
-				Trust:       doc.Trust,
-				VerifiedBy:  doc.LatestVerifiedBy(),
-				Status:      effectiveStatusOf(doc),
-				Demoted:     doc.Demoted,
-				Stale:       doc.Stale,
-				Tags:        doc.Tags,
-				Snippet:     shorten(doc.Description, 160),
+				Description: MetaText(doc.Meta, "description"),
+				Status:      MetaText(doc.Meta, "status"),
+				Tags:        MetaStrings(doc.Meta, "tags"),
+				Snippet:     Shorten(MetaText(doc.Meta, "description"), 160),
 				Score:       0,
 			})
 		}
 	} else {
 		type indexed struct {
-			doc        *Doc
+			doc        Doc
 			titleToks  []string
 			descToks   []string
 			metaToks   []string
@@ -521,17 +666,16 @@ func (h Home) Search(opts SearchOptions) (SearchResult, error) {
 		docs := make([]indexed, n)
 		totalDL := 0.0
 		for i, doc := range candidates {
-			tToks := tokenize(doc.Title)
-			dToks := tokenize(doc.Description)
-			mToks := tokenize(doc.Type + " " + strings.Join(doc.Tags, " "))
-			pToks := tokenize(doc.Path)
-			bToks := tokenize(doc.Body)
+			tToks := Tokenize(doc.Title)
+			dToks := Tokenize(MetaText(doc.Meta, "description"))
+			mToks := Tokenize(MetaText(doc.Meta, "type") + " " + strings.Join(MetaStrings(doc.Meta, "tags"), " "))
+			pToks := Tokenize(doc.Path)
+			bToks := Tokenize(doc.Body)
 			dl := float64(len(tToks)+len(dToks)+len(mToks)+len(pToks)+len(bToks)) + 1.0
 			docs[i] = indexed{doc, tToks, dToks, mToks, pToks, bToks, dl}
 			totalDL += dl
 		}
 		avgDL := totalDL / float64(n)
-
 		df := make([]int, len(terms))
 		for tIdx, term := range terms {
 			for i := range docs {
@@ -544,17 +688,10 @@ func (h Home) Search(opts SearchOptions) (SearchResult, error) {
 				}
 			}
 		}
-
 		const (
 			k1 = 1.2
 			b  = 0.75
 		)
-		trustBoost := map[string]float64{
-			TrustHumanReviewed:    1.15,
-			TrustMachineConfirmed: 1.05,
-			TrustUnverified:       1.0,
-		}
-
 		for i := range docs {
 			item := docs[i]
 			score := 0.0
@@ -576,34 +713,26 @@ func (h Home) Search(opts SearchOptions) (SearchResult, error) {
 			if matched == 0 || (parsed.AllTerms && matched < len(terms)) {
 				continue
 			}
-			if boost := trustBoost[item.doc.Trust]; boost > 0 {
-				score *= boost
-			}
-			if item.doc.Stale || item.doc.Demoted {
-				score *= 0.9
+			if opts.ScoreMultiplier != nil {
+				score *= opts.ScoreMultiplier(item.doc)
 			}
 			hit := Hit{
 				Path:        item.doc.Path,
-				Layer:       item.doc.Layer,
 				Space:       item.doc.Space,
-				Type:        item.doc.Type,
+				Type:        MetaText(item.doc.Meta, "type"),
 				Title:       item.doc.Title,
-				Description: item.doc.Description,
-				Trust:       item.doc.Trust,
-				VerifiedBy:  item.doc.LatestVerifiedBy(),
-				Status:      effectiveStatusOf(item.doc),
-				Demoted:     item.doc.Demoted,
-				Stale:       item.doc.Stale,
-				Tags:        item.doc.Tags,
+				Description: MetaText(item.doc.Meta, "description"),
+				Status:      MetaText(item.doc.Meta, "status"),
+				Tags:        MetaStrings(item.doc.Meta, "tags"),
 				Score:       math.Round(score*1000) / 1000,
 			}
-			offset := lineCount(item.doc.Source) - lineCount(item.doc.Body)
+			offset := LineCount(item.doc.Source) - LineCount(item.doc.Body)
 			for lineIdx, line := range strings.Split(item.doc.Body, "\n") {
 				folded := fold(line)
 				for _, term := range terms {
 					if hit.Line == 0 && strings.Contains(folded, term) {
 						hit.Line = offset + lineIdx + 1
-						hit.Snippet = shorten(line, 160)
+						hit.Snippet = Shorten(line, 160)
 						break
 					}
 				}
@@ -611,28 +740,13 @@ func (h Home) Search(opts SearchOptions) (SearchResult, error) {
 					break
 				}
 			}
+			hitDocs[item.doc.Path] = item.doc
 			hits = append(hits, hit)
-		}
-	}
-
-	layerRank := func(layer string) int {
-		switch layer {
-		case LayerKnowledge:
-			return 0
-		case LayerSpecs:
-			return 1
-		case LayerTasks:
-			return 2
-		default:
-			return 3
 		}
 	}
 	sort.SliceStable(hits, func(i, j int) bool {
 		if hits[i].Score != hits[j].Score {
 			return hits[i].Score > hits[j].Score
-		}
-		if ri, rj := layerRank(hits[i].Layer), layerRank(hits[j].Layer); ri != rj {
-			return ri < rj
 		}
 		return hits[i].Path < hits[j].Path
 	})
@@ -640,29 +754,35 @@ func (h Home) Search(opts SearchOptions) (SearchResult, error) {
 	if len(hits) > limit {
 		hits = hits[:limit]
 	}
-	return SearchResult{Items: hits, Total: total, Parsed: parsed}, nil
+	matchedDocs := make([]Doc, 0, len(hits))
+	for _, h := range hits {
+		matchedDocs = append(matchedDocs, hitDocs[h.Path])
+	}
+	return SearchResult{Items: hits, Total: total, Parsed: parsed}, matchedDocs, nil
 }
 
 type ListOptions struct {
-	Scope     Scope
-	Dir       string
-	Types     []string
-	Trust     string
-	Status    string
-	Tags      []string
-	Recursive bool
+	Scope          Scope
+	Dir            string
+	Types          []string
+	Status         string
+	Tags           []string
+	Meta           map[string][]string
+	Recursive      bool
+	ExtraFilter    func(Doc) bool
+	HasExtraFilter bool
 }
 
-type KnowledgeFolder struct {
+type FolderEntry struct {
 	Name string `json:"name"`
 	Path string `json:"path"`
 	Docs int    `json:"docs"`
 }
 
-type KnowledgeList struct {
-	Path    string            `json:"path"`
-	Folders []KnowledgeFolder `json:"folders"`
-	Docs    []*Doc            `json:"docs"`
+type DocList struct {
+	Path    string        `json:"path"`
+	Folders []FolderEntry `json:"folders"`
+	Docs    []Doc         `json:"docs"`
 }
 
 func cleanListDir(raw string) (string, error) {
@@ -674,47 +794,19 @@ func cleanListDir(raw string) (string, error) {
 		return "", errf("%w: %s", ErrInvalidPath, raw)
 	}
 	trimmed := strings.TrimRight(raw, "/")
-	if trimmed == "" {
-		return "", errf("%w: %s", ErrInvalidPath, raw)
-	}
-	if !cleanRelative(trimmed) {
+	if trimmed == "" || !CleanRelative(trimmed) {
 		return "", errf("%w: %s", ErrInvalidPath, raw)
 	}
 	return trimmed, nil
 }
 
-func validateListStatus(raw string) (string, error) {
-	st := strings.ToLower(strings.TrimSpace(raw))
-	switch st {
-	case "", "all", "open", "active", "draft", "deprecated":
-		return st, nil
-	default:
-		return "", errf("status는 open, active, draft, deprecated, all 중 하나여야 합니다: %s", raw)
-	}
-}
-
-func matchesKnowledgeStatus(doc *Doc, filter string) bool {
-	f := strings.ToLower(strings.TrimSpace(filter))
-	if f == "" || f == "all" {
-		return true
-	}
-	st := strings.ToLower(strings.TrimSpace(doc.Status))
-	if st == "" {
-		st = "active"
-	}
-	if f == "open" {
-		return st == "active" || st == "draft"
-	}
-	return st == f
-}
-
 func hasListFilter(opts ListOptions) bool {
 	st := strings.ToLower(strings.TrimSpace(opts.Status))
-	return (st != "" && st != "all") || len(opts.Types) > 0 || strings.TrimSpace(opts.Trust) != "" || len(opts.Tags) > 0
+	return (st != "" && st != "all") || len(opts.Types) > 0 || len(opts.Tags) > 0 || len(opts.Meta) > 0 || opts.HasExtraFilter
 }
 
-func includesReservedOKF(opts ListOptions) bool {
-	if len(opts.Types) > 0 || strings.TrimSpace(opts.Trust) != "" || len(opts.Tags) > 0 {
+func includesReservedIndex(opts ListOptions) bool {
+	if len(opts.Types) > 0 || len(opts.Tags) > 0 || len(opts.Meta) > 0 || opts.HasExtraFilter {
 		return false
 	}
 	switch strings.ToLower(strings.TrimSpace(opts.Status)) {
@@ -725,22 +817,17 @@ func includesReservedOKF(opts ListOptions) bool {
 	}
 }
 
-func (h Home) ListKnowledge(opts ListOptions) (*KnowledgeList, error) {
+func (s Store) List(opts ListOptions) (*DocList, error) {
 	dir, err := cleanListDir(opts.Dir)
 	if err != nil {
 		return nil, err
 	}
-	statusFilter, err := validateListStatus(opts.Status)
-	if err != nil {
-		return nil, err
-	}
-	opts.Status = statusFilter
 	scope := opts.Scope
 	if !scope.All && len(scope.Spaces) == 0 {
 		scope = Scope{All: true}
 	}
 	multiScope := !scope.All && len(scope.Spaces) > 1
-	base := knowledgeRoot
+	base := KnowledgeRoot
 	if !scope.All && len(scope.Spaces) == 1 {
 		sp := scope.Spaces[0]
 		if sp != "" {
@@ -748,12 +835,12 @@ func (h Home) ListKnowledge(opts ListOptions) (*KnowledgeList, error) {
 				return nil, err
 			}
 		}
-		base = knowledgeSpaceRoot(sp)
+		base = SpaceRoot(sp)
 	}
 	targetDir := base
 	if !multiScope && dir != "" {
 		targetDir = base + "/" + dir
-		if !cleanRelative(targetDir) || !strings.HasPrefix(targetDir, knowledgeRoot+"/") {
+		if !CleanRelative(targetDir) || !strings.HasPrefix(targetDir, KnowledgeRoot+"/") {
 			return nil, errf("%w: %s", ErrInvalidPath, opts.Dir)
 		}
 	}
@@ -761,8 +848,8 @@ func (h Home) ListKnowledge(opts ListOptions) (*KnowledgeList, error) {
 		if dir != "" {
 			foundDir := false
 			for _, sp := range scope.Spaces {
-				candidate := knowledgeSpaceRoot(sp) + "/" + dir
-				info, statErr := os.Stat(h.path(candidate))
+				candidate := SpaceRoot(sp) + "/" + dir
+				info, statErr := os.Stat(s.Path(candidate))
 				if statErr == nil {
 					if !info.IsDir() {
 						return nil, errf("%w: %s", ErrInvalidPath, candidate)
@@ -779,7 +866,7 @@ func (h Home) ListKnowledge(opts ListOptions) (*KnowledgeList, error) {
 			}
 		}
 	} else {
-		info, statErr := os.Stat(h.path(targetDir))
+		info, statErr := os.Stat(s.Path(targetDir))
 		if os.IsNotExist(statErr) {
 			return nil, errf("%w: %s", ErrNotFound, targetDir)
 		}
@@ -790,18 +877,15 @@ func (h Home) ListKnowledge(opts ListOptions) (*KnowledgeList, error) {
 			return nil, errf("%w: %s", ErrInvalidPath, targetDir)
 		}
 	}
-	view, err := h.Load(scope)
+	allDocs, err := s.Load(scope)
 	if err != nil {
 		return nil, err
 	}
-	matched := []*Doc{}
-	for _, doc := range view.Docs {
-		if doc.Layer != LayerKnowledge {
-			continue
-		}
+	matched := []Doc{}
+	for _, doc := range allDocs {
 		if multiScope {
 			if dir != "" {
-				prefix := knowledgeSpaceRoot(doc.Space) + "/" + dir + "/"
+				prefix := SpaceRoot(doc.Space) + "/" + dir + "/"
 				if !strings.HasPrefix(doc.Path, prefix) {
 					continue
 				}
@@ -809,16 +893,19 @@ func (h Home) ListKnowledge(opts ListOptions) (*KnowledgeList, error) {
 		} else if !strings.HasPrefix(doc.Path, targetDir+"/") {
 			continue
 		}
-		if !matchesTypeFilter(doc.Type, opts.Types) {
+		if !MatchesAnyFold(MetaText(doc.Meta, "type"), opts.Types) {
 			continue
 		}
-		if !matchesKnowledgeStatus(doc, opts.Status) {
+		if !MatchesStatus(MetaText(doc.Meta, "status"), opts.Status) {
 			continue
 		}
-		if !matchesTrustFilter(doc, opts.Trust) {
+		if !HasAnyTag(MetaStrings(doc.Meta, "tags"), opts.Tags) {
 			continue
 		}
-		if !hasAnyTag(doc.Tags, opts.Tags) {
+		if !MatchesMetaFilters(doc.Meta, opts.Meta) {
+			continue
+		}
+		if opts.ExtraFilter != nil && !opts.ExtraFilter(doc) {
 			continue
 		}
 		matched = append(matched, doc)
@@ -826,27 +913,27 @@ func (h Home) ListKnowledge(opts ListOptions) (*KnowledgeList, error) {
 	if opts.Recursive || multiScope {
 		listPath := targetDir
 		if multiScope {
-			listPath = knowledgeRoot
+			listPath = KnowledgeRoot
 		}
-		return &KnowledgeList{
+		return &DocList{
 			Path:    listPath,
-			Folders: []KnowledgeFolder{},
+			Folders: []FolderEntry{},
 			Docs:    matched,
 		}, nil
 	}
-	entries, err := os.ReadDir(h.path(targetDir))
+	entries, err := os.ReadDir(s.Path(targetDir))
 	if err != nil {
 		return nil, err
 	}
-	folders := []KnowledgeFolder{}
-	docs := []*Doc{}
+	folders := []FolderEntry{}
+	docs := []Doc{}
 	for _, doc := range matched {
 		if path.Dir(doc.Path) == targetDir {
 			docs = append(docs, doc)
 		}
 	}
 	filtered := hasListFilter(opts)
-	includeReserved := includesReservedOKF(opts)
+	includeReserved := includesReservedIndex(opts)
 	for _, entry := range entries {
 		name := entry.Name()
 		if strings.HasPrefix(name, ".") {
@@ -861,15 +948,15 @@ func (h Home) ListKnowledge(opts ListOptions) (*KnowledgeList, error) {
 					count++
 				}
 			}
-			if count > 0 || (!filtered && targetDir == knowledgeRoot) {
-				folders = append(folders, KnowledgeFolder{Name: name, Path: rel, Docs: count})
+			if count > 0 || (!filtered && targetDir == KnowledgeRoot) {
+				folders = append(folders, FolderEntry{Name: name, Path: rel, Docs: count})
 			}
 			continue
 		}
-		if !includeReserved || !entry.Type().IsRegular() || !isReservedOKF(rel) {
+		if !includeReserved || !entry.Type().IsRegular() || !IsReservedIndex(rel) {
 			continue
 		}
-		raw, err := os.ReadFile(h.path(rel))
+		raw, err := os.ReadFile(s.Path(rel))
 		if err != nil {
 			return nil, err
 		}
@@ -877,13 +964,11 @@ func (h Home) ListKnowledge(opts ListOptions) (*KnowledgeList, error) {
 		if !utf8.ValidString(source) {
 			return nil, errf("UTF-8 문서가 아닙니다: %s", rel)
 		}
-		doc := h.parseDoc(rel, source)
-		doc.Layer = "okf"
-		docs = append(docs, doc)
+		docs = append(docs, ParseDoc(rel, source))
 	}
 	sort.Slice(folders, func(i, j int) bool { return folders[i].Name < folders[j].Name })
 	sort.Slice(docs, func(i, j int) bool { return docs[i].Path < docs[j].Path })
-	return &KnowledgeList{
+	return &DocList{
 		Path:    targetDir,
 		Folders: folders,
 		Docs:    docs,
