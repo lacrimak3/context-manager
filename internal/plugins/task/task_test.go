@@ -2,6 +2,8 @@ package task
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -116,16 +118,21 @@ func TestTaskInspectCheckWriteNextAndWeb(t *testing.T) {
 		t.Fatalf("web next: %s", encoded)
 	}
 
-	badRef, err := h.WriteDoc("demo", "tasks/t3.md", core.DocInput{
+	_, err = h.WriteDoc("demo", "tasks/t3.md", core.DocInput{
 		Type: core.Some("task"),
 		Meta: map[string]any{"x-spec": "missing-spec"},
 		Body: core.Some("# Draft\n"),
 	})
-	if err != nil {
-		t.Fatalf("draft with missing spec should warn, not block: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "존재하지 않는 스펙") {
+		t.Fatalf("expected missing spec block, got %v", err)
 	}
-	if len(badRef.Warnings) == 0 {
-		t.Fatal("expected warning for missing spec on write")
+
+	brokenPath := filepath.Join(h.Dir, "knowledge", "workspaces", "demo", "tasks", "disk-broken.md")
+	if err := os.MkdirAll(filepath.Dir(brokenPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(brokenPath, []byte("---\ntype: task\nstatus: todo\nx-spec: missing-spec\n---\n\n# Broken\n"), 0o644); err != nil {
+		t.Fatal(err)
 	}
 
 	issues, err := h.Validate(core.Scope{Spaces: []string{"demo"}}, false)
@@ -144,9 +151,64 @@ func TestTaskInspectCheckWriteNextAndWeb(t *testing.T) {
 
 	_, err = h.WriteDoc("demo", "tasks/t4.md", core.DocInput{
 		Type: core.Some("task"),
-		Meta: map[string]any{"x-id": "t4", "x-depends-on": []string{"t4"}},
+		Meta: map[string]any{"x-id": "t4", "x-spec": "auth", "x-depends-on": []string{"t4"}},
 	})
 	if err == nil || !strings.Contains(err.Error(), "자기 자신") {
 		t.Fatalf("expected self dependency block, got %v", err)
+	}
+
+	_, err = h.WriteDoc("demo", "tasks/no-spec.md", core.DocInput{
+		Type: core.Some("task"),
+		Meta: map[string]any{"x-id": "no-spec"},
+		Body: core.Some("# No Spec\n"),
+	})
+	if err == nil || !strings.Contains(err.Error(), "스펙에 속해야") {
+		t.Fatalf("expected missing spec creation block, got %v", err)
+	}
+
+	_, err = h.UpdateDoc(t2.Path, core.DocInput{UnsetMeta: []string{"x-spec"}})
+	if err == nil || !strings.Contains(err.Error(), "스펙 연결을 해제할 수 없습니다") {
+		t.Fatalf("expected detach spec block, got %v", err)
+	}
+
+	legacyPath := filepath.Join(h.Dir, "knowledge", "workspaces", "demo", "tasks", "legacy.md")
+	if err := os.WriteFile(legacyPath, []byte("---\ntype: task\nstatus: todo\nx-id: legacy\n---\n\n# Legacy\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.WriteDoc("demo", "tasks/legacy.md", core.DocInput{Body: core.Some("# Legacy updated\n")}); err != nil {
+		t.Fatalf("expected legacy standalone task to remain editable, got %v", err)
+	}
+
+	if _, err := h.WriteDoc("demo", "tasks/alice.md", core.DocInput{
+		Type:   core.Some("task"),
+		Title:  core.Some("Alice Task"),
+		Status: core.Some("todo"),
+		Meta:   map[string]any{"x-id": "t-alice", "x-spec": "auth", "x-owner": "alice", "x-priority": "high"},
+		Body:   core.Some("# Alice Task\n"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	all, err = h.Load(core.Scope{Spaces: []string{"demo"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := Next(all, "demo", "alice"); got.Task == nil || got.Task.ID != "t-alice" {
+		t.Fatalf("expected alice owner next to pick t-alice, got %+v", got)
+	}
+	unassigned := Next(all, "demo", "")
+	if unassigned.Task == nil || unassigned.Task.ID == "t-alice" {
+		t.Fatalf("expected unassigned next to skip alice task, got %+v", unassigned)
+	}
+	foundT2 := false
+	for _, c := range unassigned.Candidates {
+		if c.ID == "t-alice" {
+			t.Fatalf("expected unassigned candidates to exclude t-alice, got %+v", unassigned.Candidates)
+		}
+		if c.ID == "t2" {
+			foundT2 = true
+		}
+	}
+	if !foundT2 {
+		t.Fatalf("expected t2 in unassigned candidates, got %+v", unassigned.Candidates)
 	}
 }

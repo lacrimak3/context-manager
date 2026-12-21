@@ -417,7 +417,7 @@ func checkRules(doc *core.Doc, all []*core.Doc, isWrite bool) []core.ValidationI
 	if data.Spec != "" {
 		sp := specsByID[data.Spec]
 		if sp == nil {
-			add("broken_spec_ref", refSeverity, "존재하지 않는 스펙을 가리킵니다: "+data.Spec)
+			add("broken_spec_ref", "error", "존재하지 않는 스펙을 가리킵니다: "+data.Spec)
 		} else {
 			knownItems := parseSpecItemIDs(sp.Body)
 			for _, cov := range data.Covers {
@@ -451,11 +451,29 @@ func (p *Plugin) Validate(doc *core.Doc, all []*core.Doc) []core.ValidationIssue
 	return checkRules(doc, all, false)
 }
 
-func (p *Plugin) CheckWrite(_, next *core.Doc, all []*core.Doc) []core.ValidationIssue {
+func (p *Plugin) CheckWrite(prev, next *core.Doc, all []*core.Doc) []core.ValidationIssue {
 	if next == nil || !p.Match(next) {
 		return nil
 	}
-	return checkRules(next, all, true)
+	issues := checkRules(next, all, true)
+	prevWasTask := prev != nil && p.Match(prev)
+	nextSpec := specRefOf(next)
+	if !prevWasTask && nextSpec == "" {
+		issues = append(issues, core.ValidationIssue{
+			Path:     next.Path,
+			Code:     "task_missing_spec",
+			Severity: "error",
+			Message:  "작업은 스펙에 속해야 합니다. x-spec에 스펙 ID를 지정하세요",
+		})
+	} else if prevWasTask && specRefOf(prev) != "" && nextSpec == "" {
+		issues = append(issues, core.ValidationIssue{
+			Path:     next.Path,
+			Code:     "task_detach_spec",
+			Severity: "error",
+			Message:  "작업에서 스펙 연결을 해제할 수 없습니다",
+		})
+	}
+	return issues
 }
 
 func priorityRank(p string) int {
@@ -500,7 +518,7 @@ func Next(all []*core.Doc, space, owner string) NextChoice {
 		switch {
 		case t.Status == "doing" || t.Status == "review":
 			doing = append(doing, t)
-		case t.Frontier:
+		case t.Frontier || (owner != "" && t.Status == "todo" && !t.Blocked && t.Owner == owner):
 			frontier = append(frontier, t)
 		case t.Status == "todo" && t.Blocked:
 			blocked = append(blocked, t)

@@ -341,7 +341,13 @@ func TestWebHelpSeparatesCoreAndPlugins(t *testing.T) {
 
 func TestWebSearchSuggest(t *testing.T) {
 	h := testHome(t)
-	_, err := h.WriteDoc("demo", "tasks/t1.md", core.DocInput{
+	_, err := h.WriteDoc("demo", "specs/auth/spec.md", core.DocInput{
+		Type:  core.Some("spec"),
+		Title: core.Some("Auth"),
+		Meta:  map[string]any{"x-id": "auth"},
+	})
+	check(t, err)
+	_, err = h.WriteDoc("demo", "tasks/t1.md", core.DocInput{
 		Type:   core.Some("task"),
 		Title:  core.Some("T1"),
 		Status: core.Some("todo"),
@@ -357,7 +363,7 @@ func TestWebSearchSuggest(t *testing.T) {
 		query string
 		want  string
 	}{
-		{"scope=demo&field=type", "task"},
+		{"scope=demo&field=type", "spec"},
 		{"scope=demo&field=tag&prefix=u", "ui"},
 		{"scope=demo&field=meta-key", "x-covers"},
 		{"scope=demo&field=meta-val&key=x-spec", "auth"},

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"math"
 	"reflect"
 	"slices"
 	"strings"
@@ -74,20 +75,95 @@ func MergeSlice[T comparable](in Optional[[]T], base, cur []T, clean func([]T) [
 	return Optional[[]T]{}
 }
 
+func normalizeMetaCompare(v any) any {
+	v = NormalizeValue(v)
+	switch typed := v.(type) {
+	case int:
+		return int64(typed)
+	case int8:
+		return int64(typed)
+	case int16:
+		return int64(typed)
+	case int32:
+		return int64(typed)
+	case int64:
+		return typed
+	case uint:
+		if uint64(typed) <= math.MaxInt64 {
+			return int64(typed)
+		}
+		return uint64(typed)
+	case uint8:
+		return int64(typed)
+	case uint16:
+		return int64(typed)
+	case uint32:
+		return int64(typed)
+	case uint64:
+		if typed <= math.MaxInt64 {
+			return int64(typed)
+		}
+		return typed
+	case float32:
+		f := float64(typed)
+		if !math.IsNaN(f) && !math.IsInf(f, 0) && math.Trunc(f) == f && f >= float64(math.MinInt64) && f < 9223372036854775808.0 {
+			return int64(f)
+		}
+		return f
+	case float64:
+		if !math.IsNaN(typed) && !math.IsInf(typed, 0) && math.Trunc(typed) == typed && typed >= float64(math.MinInt64) && typed < 9223372036854775808.0 {
+			return int64(typed)
+		}
+		return typed
+	case []string:
+		out := make([]any, len(typed))
+		for i, item := range typed {
+			out[i] = item
+		}
+		return out
+	case []any:
+		out := make([]any, len(typed))
+		for i, item := range typed {
+			out[i] = normalizeMetaCompare(item)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(typed))
+		for k, val := range typed {
+			out[k] = normalizeMetaCompare(val)
+		}
+		return out
+	default:
+		rv := reflect.ValueOf(v)
+		if rv.IsValid() && rv.Kind() == reflect.Slice {
+			out := make([]any, rv.Len())
+			for i := 0; i < rv.Len(); i++ {
+				out[i] = normalizeMetaCompare(rv.Index(i).Interface())
+			}
+			return out
+		}
+		return v
+	}
+}
+
+func metaValuesEqual(a, b any) bool {
+	return reflect.DeepEqual(normalizeMetaCompare(a), normalizeMetaCompare(b))
+}
+
 func MergeMetaMap(in map[string]any, unset []string, baseMeta, curMeta map[string]any, conflicts *[]string) (map[string]any, []string) {
 	outSet := map[string]any{}
 	outUnset := []string{}
 	for key, val := range in {
 		baseVal, baseOk := baseMeta[key]
 		curVal, curOk := curMeta[key]
-		if baseOk && reflect.DeepEqual(val, baseVal) {
+		if baseOk && metaValuesEqual(val, baseVal) {
 			continue
 		}
-		if (!baseOk && !curOk) || (baseOk && curOk && reflect.DeepEqual(curVal, baseVal)) {
+		if (!baseOk && !curOk) || (baseOk && curOk && metaValuesEqual(curVal, baseVal)) {
 			outSet[key] = val
 			continue
 		}
-		if curOk && reflect.DeepEqual(val, curVal) {
+		if curOk && metaValuesEqual(val, curVal) {
 			continue
 		}
 		*conflicts = appendUnique(*conflicts, key)
@@ -101,7 +177,7 @@ func MergeMetaMap(in map[string]any, unset []string, baseMeta, curMeta map[strin
 		if !curOk {
 			continue
 		}
-		if reflect.DeepEqual(curVal, baseMeta[key]) {
+		if metaValuesEqual(curVal, baseMeta[key]) {
 			outUnset = appendUnique(outUnset, key)
 			continue
 		}

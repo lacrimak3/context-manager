@@ -193,3 +193,38 @@ func TestSearchSuggest(t *testing.T) {
 		t.Fatal("expected error for empty meta-val key")
 	}
 }
+
+func TestMergeMetaMapTypeNormalization(t *testing.T) {
+	conflicts := []string{}
+	set, unset := MergeMetaMap(
+		map[string]any{
+			"covers": []string{"R1", "R2"},
+			"rank":   float64(1),
+		},
+		nil,
+		map[string]any{
+			"covers": []any{"R1", "R2"},
+			"rank":   int(1),
+		},
+		map[string]any{
+			"covers": []any{"R1", "R3"},
+			"rank":   int(2),
+		},
+		&conflicts,
+	)
+	if len(conflicts) != 0 || len(set) != 0 || len(unset) != 0 {
+		t.Fatalf("expected no change and no conflict, got set=%#v unset=%#v conflicts=%#v", set, unset, conflicts)
+	}
+
+	conflicts = nil
+	set, unset = MergeMetaMap(
+		map[string]any{"rank": float64(2), "covers": []string{"R1"}},
+		nil,
+		map[string]any{"rank": int(1), "covers": []any{"R1", "R2"}},
+		map[string]any{"rank": int(2), "covers": []any{"R1"}},
+		&conflicts,
+	)
+	if len(conflicts) != 0 || len(set) != 0 || len(unset) != 0 {
+		t.Fatalf("expected identical incoming/current normalized values to converge, got set=%#v unset=%#v conflicts=%#v", set, unset, conflicts)
+	}
+}

@@ -25,6 +25,7 @@ func (p *Plugin) RegisterCommands(root *cobra.Command, ctx cli.PluginContext) {
 			"  x-priority: high | normal | low\n" +
 			"  status: todo | doing | waiting | review | done | deprecated\n\n" +
 			"자동 검사:\n" +
+			"  신규 작업은 존재하는 스펙(x-spec)이 필수이며 스펙 연결을 해제할 수 없습니다.\n" +
 			"  status: done 저장 시 미체크 완료 조건이나 순환 의존이 있으면 저장이 차단됩니다.\n\n" +
 			"작성 기준과 예시는 ctm task guide로 확인합니다.",
 		Example: "  ctm task guide\n" +
