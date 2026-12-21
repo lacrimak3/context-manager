@@ -21,7 +21,7 @@ NODE_PATH="$HOME/.local/lib/node_modules" CTM_BIN=./ctm node scripts/check-merma
 ## 3-Tier Architecture
 
 - `cmd/ctm`: composition root wiring `internal/plugins/defaults.Registry()` into `internal/cli.Run`.
-- `internal/store`: pure Markdown document store (`knowledge/` only), lossless YAML frontmatter parsing/updating, arbitrary `Meta` filtering (scalar, slice, dot-path, inline `meta.<key>:<val>`), markdown links, Git history, and 3-way `base` merge.
+- `internal/store`: pure Markdown document store (`knowledge/` only), lossless YAML frontmatter parsing/updating, arbitrary `Meta` filtering (scalar, slice, dot-path, inline `[key]` / `[key:val]`), markdown links, Git history, and 3-way `base` merge.
 - `internal/okf`: OKF v0.3 convention layer — standard fields, trust tier (`unverified`, `machine-confirmed`, `human-reviewed`, `demoted`, `stale`), `index.md` generation, frontmatter mutations, and base validation.
 - `internal/core`: `Home` facade, `Doc` (embeds `store.Doc` and `okf.Fields`), skill library, bindings, and plugin interfaces/registry (`Plugin`, `WriteChecker`, `WebPlugin`).
 - `internal/plugins/spec`: matches `type: spec`, embeds `spec-guide.md`, provides `Inspect` (R/US/D/Q + linked task coverage), `Validate`, `CheckWrite`, and web actions (`GET board`, `POST resolve`).

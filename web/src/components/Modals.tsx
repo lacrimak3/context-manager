@@ -35,10 +35,12 @@ export const CommandPalette: React.FC<{
   const [scopeAll, setScopeAll] = useState(false);
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [suggestions, setSuggestions] = useState<SuggestItem[]>([]);
+  const [suggestLoading, setSuggestLoading] = useState(false);
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [loading, setLoading] = useState(false);
   const [cursor, setCursor] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const suggestScopeRef = useRef("");
 
   const flags = useMemo(() => parseQueryFlags(query), [query]);
   const activeOptionCount =
@@ -72,6 +74,8 @@ export const CommandPalette: React.FC<{
     setScopeAll(false);
     setOptionsOpen(false);
     setSuggestions([]);
+    setSuggestLoading(false);
+    suggestScopeRef.current = "";
     setHits([]);
     setCursor(0);
     setTimeout(() => inputRef.current?.focus(), 10);
@@ -80,23 +84,33 @@ export const CommandPalette: React.FC<{
   useEffect(() => {
     if (!open || !activeFilter) {
       setSuggestions([]);
+      setSuggestLoading(false);
+      suggestScopeRef.current = "";
       return;
     }
     if (activeFilter.kind === "trust") {
       const prefix = activeFilter.prefix.trim().toLowerCase();
       const items = TRUST_VALUES.filter((v) => !prefix || v.toLowerCase().includes(prefix)).map((value) => ({ value, count: 0 }));
       setSuggestions(items);
+      setSuggestLoading(false);
       setCursor(0);
       return;
     }
     if (activeFilter.kind === "include") {
-      const existing = new Set((activeFilter.includeExisting || []).map((v) => v.toLowerCase()));
+      const existing = new Set((activeFilter.existingValues || []).map((v) => v.toLowerCase()));
       const prefix = activeFilter.prefix.trim().toLowerCase();
       const items = INCLUDE_VALUES.filter((v) => !existing.has(v) && (!prefix || v.includes(prefix))).map((value) => ({ value, count: 0 }));
       setSuggestions(items);
+      setSuggestLoading(false);
       setCursor(0);
       return;
     }
+    const scopeKey = `${activeFilter.kind}:${activeFilter.key || ""}`;
+    if (suggestScopeRef.current !== scopeKey) {
+      suggestScopeRef.current = scopeKey;
+      setSuggestions([]);
+    }
+    setSuggestLoading(true);
     let cancelled = false;
     const timer = setTimeout(async () => {
       try {
@@ -108,11 +122,18 @@ export const CommandPalette: React.FC<{
           limit: "10",
         });
         if (!cancelled) {
-          setSuggestions(res.items || []);
+          const existing =
+            activeFilter.kind === "meta-val"
+              ? new Set((activeFilter.existingValues || []).map((v) => v.toLowerCase()))
+              : null;
+          const items = (res.items || []).filter((item) => !existing || !existing.has(item.value.toLowerCase()));
+          setSuggestions(items);
           setCursor(0);
         }
       } catch {
         if (!cancelled) setSuggestions([]);
+      } finally {
+        if (!cancelled) setSuggestLoading(false);
       }
     }, 70);
     return () => {
@@ -126,13 +147,13 @@ export const CommandPalette: React.FC<{
     activeFilter?.kind,
     activeFilter?.key,
     activeFilter?.prefix,
-    activeFilter?.includeExisting?.join(","),
+    activeFilter?.existingValues?.join(","),
   ]);
 
   useEffect(() => {
     if (!open) return;
     const q = query.trim();
-    if (!q || (activeFilter && activeFilter.prefix === "")) {
+    if (!q || (activeFilter && (activeFilter.prefix === "" || activeFilter.unclosed))) {
       setHits([]);
       setLoading(false);
       return;
@@ -160,7 +181,7 @@ export const CommandPalette: React.FC<{
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [open, query, scopeAll, activeSpace, activeFilter?.kind, activeFilter?.prefix]);
+  }, [open, query, scopeAll, activeSpace, activeFilter?.kind, activeFilter?.prefix, activeFilter?.unclosed]);
 
   if (!open) return null;
 
@@ -256,7 +277,7 @@ export const CommandPalette: React.FC<{
             onClick={(e) => syncCaret(e.currentTarget)}
             onKeyUp={(e) => syncCaret(e.currentTarget)}
             onSelect={(e) => syncCaret(e.currentTarget)}
-            placeholder="문서 검색 (type:, status:, #tag, meta.key:val)..."
+            placeholder="문서 검색 (type:, status:, #tag, [key:val])..."
             className="flex-1 min-w-0 bg-transparent text-sm focus:outline-none"
           />
           {activeSpace && (
@@ -405,6 +426,14 @@ export const CommandPalette: React.FC<{
                   )}
                 </button>
               ))}
+            </div>
+          ) : activeFilter?.unclosed ? (
+            <div className="p-6 text-center text-xs text-zinc-400">
+              {suggestLoading
+                ? "불러오는 중"
+                : activeFilter.kind === "meta-key"
+                  ? "일치하는 속성 없음 · ]로 닫아 검색"
+                  : "일치하는 값 없음 · ]로 닫아 검색"}
             </div>
           ) : loading ? (
             <div className="p-6 text-center text-xs text-zinc-400">검색 중</div>

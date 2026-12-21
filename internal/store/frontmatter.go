@@ -222,6 +222,15 @@ func MatchesMetaFilters(meta map[string]any, filters map[string][]string) bool {
 	return true
 }
 
+func MatchesMetaExists(meta map[string]any, keys []string) bool {
+	for _, key := range keys {
+		if _, exists := LookupMeta(meta, key); !exists {
+			return false
+		}
+	}
+	return true
+}
+
 func UpdateFrontmatter(source string, mutate func(mapping *yaml.Node) error) (string, error) {
 	head, body := SplitFrontmatter(source)
 	var root yaml.Node

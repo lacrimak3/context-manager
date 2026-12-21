@@ -181,10 +181,24 @@ func TestSearchContractEquivalence(t *testing.T) {
 		},
 		{
 			name:      "inline meta filter with type",
-			cliArgs:   []string{"type:task meta.x-spec:init-spec meta.x-priority:high"},
-			webParams: url.Values{"q": {"type:task meta.x-spec:init-spec meta.x-priority:high"}},
+			cliArgs:   []string{"type:task [x-spec:init-spec] [x-priority:high]"},
+			webParams: url.Values{"q": {"type:task [x-spec:init-spec] [x-priority:high]"}},
 			wantCount: 1,
 			wantTotal: 1,
+		},
+		{
+			name:      "inline meta exists filter",
+			cliArgs:   []string{"[x-priority]"},
+			webParams: url.Values{"q": {"[x-priority]"}},
+			wantCount: 1,
+			wantTotal: 1,
+		},
+		{
+			name:      "inline meta empty filter",
+			cliArgs:   []string{"[x-spec:]"},
+			webParams: url.Values{"q": {"[x-spec:]"}},
+			wantCount: 20,
+			wantTotal: 27,
 		},
 		{
 			name:      "explicit meta flag matches inline",

@@ -232,8 +232,8 @@ func NewCommand(out, stderr io.Writer, reg *core.Registry) *cobra.Command {
 	}
 
 	search := withScope(&cobra.Command{Use: "search [QUERY]", Short: "문서 검색", Args: cobra.MaximumNArgs(1),
-		Long:    "knowledge/ 아래 문서에서 낱말과 프론트매터 필터로 검색합니다. done·deprecated 문서는 기본 제외됩니다. 인라인 문법(scope:, type:, trust:, status:, tag:/#tag, meta.<key>:<val>, include:done, include:deprecated, match:all)을 지원합니다.",
-		Example: "  ctm search \"staging 초기화\"\n  ctm search --type task --status todo\n  ctm search \"meta.x-spec:auth #ops\"\n  ctm search --meta x-priority=high --type task"}, queryUsage)
+		Long:    "knowledge/ 아래 문서에서 낱말과 프론트매터 필터로 검색합니다. done·deprecated 문서는 기본 제외됩니다. 인라인 문법(scope:, type:, trust:, status:, tag:/#tag, [key], [key:val], include:done, include:deprecated, match:all)을 지원합니다.",
+		Example: "  ctm search \"staging 초기화\"\n  ctm search --type task --status todo\n  ctm search \"[x-spec:auth] #ops\"\n  ctm search \"[x-spec]\"\n  ctm search --meta x-priority=high --type task"}, queryUsage)
 	searchJSON := withJSON(search)
 	searchTypes := search.Flags().StringSlice("type", nil, "문서 종류 필터 (예: concept, spec, task)")
 	searchTrust := search.Flags().String("trust", "", "확인 상태 필터: human-reviewed, machine-confirmed, unverified, verified, demoted, stale")

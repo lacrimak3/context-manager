@@ -25,6 +25,7 @@ type SearchOptions struct {
 	Tags              []string
 	Status            string
 	Meta              map[string][]string
+	MetaExists        []string
 	IncludeDone       bool
 	IncludeDeprecated bool
 	Limit             int
@@ -41,6 +42,7 @@ type ParsedSearch struct {
 	Tags              []string            `json:"tags,omitempty"`
 	Status            string              `json:"status,omitempty"`
 	Meta              map[string][]string `json:"meta,omitempty"`
+	MetaExists        []string            `json:"meta_exists,omitempty"`
 	IncludeDone       bool                `json:"include_done,omitempty"`
 	IncludeDeprecated bool                `json:"include_deprecated,omitempty"`
 	AllTerms          bool                `json:"all_terms,omitempty"`
@@ -250,6 +252,39 @@ func splitQueryTokens(raw string) []queryToken {
 			tokens = append(tokens, queryToken{raw: string(runes[start:i]), quoted: true})
 			continue
 		}
+		if runes[i] == '[' {
+			i++
+			inQuote := false
+			for i < n {
+				r := runes[i]
+				if inQuote {
+					if r == '\\' && i+1 < n && runes[i+1] == '"' {
+						i += 2
+						continue
+					}
+					if r == '"' {
+						inQuote = false
+					}
+					i++
+					continue
+				}
+				if r == '"' {
+					inQuote = true
+					i++
+					continue
+				}
+				if r == ']' {
+					i++
+					break
+				}
+				if unicode.IsSpace(r) {
+					break
+				}
+				i++
+			}
+			tokens = append(tokens, queryToken{raw: string(runes[start:i]), quoted: false})
+			continue
+		}
 		for i < n && !unicode.IsSpace(runes[i]) {
 			i++
 		}
@@ -299,15 +334,52 @@ func splitCommaValues(raw string) []string {
 	return out
 }
 
-func splitCommaValuesKeepEmpty(raw string) []string {
+func splitBracketValuesKeepEmpty(raw string) []string {
 	if raw == "" {
 		return []string{""}
 	}
-	parts := strings.Split(raw, ",")
-	out := make([]string, 0, len(parts))
-	for _, p := range parts {
-		out = append(out, strings.TrimSpace(p))
+	runes := []rune(raw)
+	out := []string{}
+	var buf strings.Builder
+	inQuote := false
+	wasQuoted := false
+	flush := func() {
+		val := buf.String()
+		if !wasQuoted {
+			val = strings.TrimSpace(val)
+		}
+		out = append(out, val)
+		buf.Reset()
+		wasQuoted = false
 	}
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		if inQuote {
+			if r == '\\' && i+1 < len(runes) && runes[i+1] == '"' {
+				buf.WriteRune('"')
+				i++
+				continue
+			}
+			if r == '"' {
+				inQuote = false
+				continue
+			}
+			buf.WriteRune(r)
+			continue
+		}
+		if r == '"' && strings.TrimSpace(buf.String()) == "" {
+			buf.Reset()
+			inQuote = true
+			wasQuoted = true
+			continue
+		}
+		if r == ',' {
+			flush()
+			continue
+		}
+		buf.WriteRune(r)
+	}
+	flush()
 	return out
 }
 
@@ -368,6 +440,12 @@ func ResolveSearchOptions(opts SearchOptions) (Scope, ParsedSearch, error) {
 		tags = appendUniqueFold(tags, splitCommaValues(raw)...)
 	}
 	metaFilters := cloneMetaFilters(opts.Meta)
+	metaExists := []string{}
+	for _, raw := range opts.MetaExists {
+		if k := strings.TrimSpace(raw); k != "" {
+			metaExists = appendUnique(metaExists, k)
+		}
+	}
 	trust := strings.TrimSpace(opts.Trust)
 	status := strings.TrimSpace(opts.Status)
 	includeDone := opts.IncludeDone
@@ -380,6 +458,31 @@ func ResolveSearchOptions(opts SearchOptions) (Scope, ParsedSearch, error) {
 
 	for _, tok := range splitQueryTokens(opts.Query) {
 		if tok.quoted {
+			freeParts = append(freeParts, tok.raw)
+			continue
+		}
+		if strings.HasPrefix(tok.raw, "[") && strings.HasSuffix(tok.raw, "]") && len(tok.raw) >= 2 {
+			inner := strings.TrimSpace(tok.raw[1 : len(tok.raw)-1])
+			if inner == "" {
+				freeParts = append(freeParts, tok.raw)
+				continue
+			}
+			if metaKey, metaVal, hasColon := strings.Cut(inner, ":"); hasColon {
+				metaKey = strings.TrimSpace(metaKey)
+				if metaKey == "" || !hasLetterOrDigit(metaKey) {
+					freeParts = append(freeParts, tok.raw)
+					continue
+				}
+				if metaFilters == nil {
+					metaFilters = map[string][]string{}
+				}
+				metaFilters[metaKey] = append(metaFilters[metaKey], splitBracketValuesKeepEmpty(metaVal)...)
+				continue
+			}
+			if hasLetterOrDigit(inner) {
+				metaExists = appendUnique(metaExists, inner)
+				continue
+			}
 			freeParts = append(freeParts, tok.raw)
 			continue
 		}
@@ -398,18 +501,6 @@ func ResolveSearchOptions(opts SearchOptions) (Scope, ParsedSearch, error) {
 			continue
 		}
 		lowerKey := strings.ToLower(key)
-		if strings.HasPrefix(lowerKey, "meta.") {
-			metaKey := strings.TrimSpace(key[len("meta."):])
-			if metaKey == "" {
-				freeParts = append(freeParts, tok.raw)
-				continue
-			}
-			if metaFilters == nil {
-				metaFilters = map[string][]string{}
-			}
-			metaFilters[metaKey] = append(metaFilters[metaKey], splitCommaValuesKeepEmpty(val)...)
-			continue
-		}
 		if val == "" {
 			freeParts = append(freeParts, tok.raw)
 			continue
@@ -486,6 +577,7 @@ func ResolveSearchOptions(opts SearchOptions) (Scope, ParsedSearch, error) {
 		Tags:              tags,
 		Status:            status,
 		Meta:              metaFilters,
+		MetaExists:        metaExists,
 		IncludeDone:       includeDone,
 		IncludeDeprecated: includeDeprecated,
 		AllTerms:          allTerms,
@@ -500,6 +592,7 @@ func (p ParsedSearch) HasFilter() bool {
 		len(p.Tags) > 0 ||
 		p.Status != "" ||
 		len(p.Meta) > 0 ||
+		len(p.MetaExists) > 0 ||
 		p.IncludeDone ||
 		p.IncludeDeprecated ||
 		p.AllTerms
@@ -625,6 +718,9 @@ func (s Store) Search(opts SearchOptions) (SearchResult, []Doc, error) {
 			continue
 		}
 		if !MatchesMetaFilters(doc.Meta, parsed.Meta) {
+			continue
+		}
+		if !MatchesMetaExists(doc.Meta, parsed.MetaExists) {
 			continue
 		}
 		if opts.ExtraFilter != nil && !opts.ExtraFilter(doc) {

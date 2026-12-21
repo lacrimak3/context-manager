@@ -16,7 +16,7 @@ ctm은 코딩 에이전트(Claude Code, Codex, Cursor 등)를 위해 **순수 �
 ```
 
 - **3단 코어 분리**:
-  - `internal/store`: 순수 마크다운 파일 I/O, 알 수 없는 YAML 필드 무손실 보존, 링크 추출, 범용 프론트매터 필터링(`--meta`, `meta.<key>:<val>`), Git 커밋·이력·3-way 병합
+  - `internal/store`: 순수 마크다운 파일 I/O, 알 수 없는 YAML 필드 무손실 보존, 링크 추출, 범용 프론트매터 필터링(`--meta`, `[key]`, `[key:val]`), Git 커밋·이력·3-way 병합
   - `internal/okf`: OKF v0.3 표준 필드, 신뢰 등급(`unverified` → `machine-confirmed` → `human-reviewed`, 자동 강등 `demoted`, 만료 `stale`), `index.md` 동기화, 기본 검증
   - `internal/core`: 문서·스킬·바인딩 파사드와 플러그인 레지스트리(`Plugin`, `WriteChecker`, `WebPlugin`)
 - **도메인 플러그인 확장**: 플러그인이 문서 매칭(`Match`), 작성 가이드(`ctm <플러그인> guide`), 읽기 요약(`Inspect`), 규칙 검증(`Validate`), 저장 직전 검사(`CheckWrite`), 최소 CLI 확장(`ctm task next`), 웹 API/UI 슬롯(`web/src/plugins/`)을 제공합니다.
@@ -42,7 +42,7 @@ ctm write --scope my-workspace staging.md --type runbook \
   --description "staging 초기화 시각" --source "docs/ops.md" \
   --body "staging DB는 매일 03:00에 초기화된다."
 ctm ls --scope my-workspace --type task --meta x-spec=auth -R           # 공통 프론트매터 필터 목록
-ctm search --scope my-workspace "meta.x-spec:auth 초기화"                # 인메모리 BM25 + 메타 검색
+ctm search --scope my-workspace "[x-spec:auth] 초기화"                    # 인메모리 BM25 + 메타 검색
 ctm read --scope my-workspace specs/auth/spec.md                        # 본문 + 플러그인 요약(Inspect)
 ctm spec -h                                                             # 스펙 속성·사용법·검사 규칙
 ctm spec guide                                                          # 스펙 작성 기준과 예시

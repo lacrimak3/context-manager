@@ -61,7 +61,7 @@ func TestLinksAndSearchMetaInline(t *testing.T) {
 	if err := s.EnsureSpace("demo"); err != nil {
 		t.Fatal(err)
 	}
-	a := "---\ntype: task\nstatus: todo\nx-spec: auth\nx-covers:\n  - R1\ntags:\n  - ops\n---\n\n# Auth Task\n\nSee [spec](/workspaces/demo/auth.md) and [outside](/specs/demo/old.md) and `http://example.com`.\nCall agent:codex at 12:30.\n"
+	a := "---\ntype: task\nstatus: todo\nx-spec: auth\nx-owner: kim lee\nx-covers:\n  - R1\ntags:\n  - ops\n---\n\n# Auth Task\n\nSee [spec](/workspaces/demo/auth.md) and [outside](/specs/demo/old.md) and `http://example.com`.\nCall agent:codex at 12:30.\n"
 	b := "---\ntype: spec\nstatus: active\n---\n\n# Auth Spec\n\nDetails.\n"
 	if err := WriteFile(s.Path("knowledge/workspaces/demo/task-a.md"), a); err != nil {
 		t.Fatal(err)
@@ -81,7 +81,7 @@ func TestLinksAndSearchMetaInline(t *testing.T) {
 	}
 
 	res, _, err := s.Search(SearchOptions{
-		Query: "type:task meta.x-spec:auth meta.x-covers:R1,R2 agent:codex 12:30",
+		Query: "type:task [x-spec:auth] [x-covers:R1,R2] agent:codex 12:30",
 		Scope: Scope{Spaces: []string{"demo", ""}},
 	})
 	if err != nil {
@@ -92,6 +92,45 @@ func TestLinksAndSearchMetaInline(t *testing.T) {
 	}
 	if res.Parsed.Text != "agent:codex 12:30" {
 		t.Fatalf("parsed text should keep non-filter colons, got %q", res.Parsed.Text)
+	}
+
+	existsRes, _, err := s.Search(SearchOptions{Query: "[x-spec]", Scope: Scope{Spaces: []string{"demo"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if existsRes.Total != 1 || existsRes.Items[0].Path != "knowledge/workspaces/demo/task-a.md" || !reflect.DeepEqual(existsRes.Parsed.MetaExists, []string{"x-spec"}) {
+		t.Fatalf("exists search: %+v", existsRes)
+	}
+
+	emptyRes, _, err := s.Search(SearchOptions{Query: "[x-spec:]", Scope: Scope{Spaces: []string{"demo"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if emptyRes.Total != 1 || emptyRes.Items[0].Path != "knowledge/workspaces/demo/auth.md" {
+		t.Fatalf("empty meta search: %+v", emptyRes)
+	}
+
+	ownerRes, _, err := s.Search(SearchOptions{Query: `[x-owner:"kim lee"]`, Scope: Scope{Spaces: []string{"demo"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ownerRes.Total != 1 || ownerRes.Items[0].Path != "knowledge/workspaces/demo/task-a.md" {
+		t.Fatalf("quoted bracket value search: %+v", ownerRes)
+	}
+
+	_, quotedParsed, err := ResolveSearchOptions(SearchOptions{Query: `"[x-spec:auth]"`})
+	if err != nil || len(quotedParsed.Meta) != 0 || len(quotedParsed.MetaExists) != 0 {
+		t.Fatalf("quoted literal should not parse as meta filter: %+v err=%v", quotedParsed, err)
+	}
+
+	_, unclosedParsed, err := ResolveSearchOptions(SearchOptions{Query: "[x-spec [foo bar]"})
+	if err != nil || len(unclosedParsed.MetaExists) != 0 || len(unclosedParsed.Meta) != 0 || unclosedParsed.Text != "[x-spec [foo bar]" {
+		t.Fatalf("unclosed/spaced brackets should fall back to text: %+v err=%v", unclosedParsed, err)
+	}
+
+	_, legacyParsed, err := ResolveSearchOptions(SearchOptions{Query: "meta.x-spec:auth"})
+	if err != nil || len(legacyParsed.Meta) != 0 {
+		t.Fatalf("legacy meta. prefix should not parse as meta filter: %+v err=%v", legacyParsed, err)
 	}
 
 	list, err := s.List(ListOptions{

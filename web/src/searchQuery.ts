@@ -9,7 +9,7 @@ export const SEARCH_OPERATORS: SearchOperatorDef[] = [
   { token: "status:", label: "status:", description: "문서 상태" },
   { token: "#", label: "#", description: "태그" },
   { token: "trust:", label: "trust:", description: "신뢰 등급" },
-  { token: "meta.", label: "meta.", description: "프론트매터 속성" },
+  { token: "[", label: "[key:val]", description: "프론트매터 속성" },
   { token: "include:", label: "include:", description: "done·deprecated 포함" },
 ];
 
@@ -59,6 +59,35 @@ function scanSpans(query: string): QuerySpan[] {
         i++;
       }
       spans.push({ raw: query.slice(start, i), start, end: i, quoted: true });
+      continue;
+    }
+    if (query[i] === "[") {
+      i++;
+      let inQuote = false;
+      while (i < n) {
+        const ch = query[i];
+        if (inQuote) {
+          if (ch === "\\" && i + 1 < n && query[i + 1] === '"') {
+            i += 2;
+            continue;
+          }
+          if (ch === '"') inQuote = false;
+          i++;
+          continue;
+        }
+        if (ch === '"') {
+          inQuote = true;
+          i++;
+          continue;
+        }
+        if (ch === "]") {
+          i++;
+          break;
+        }
+        if (/\s/.test(ch)) break;
+        i++;
+      }
+      spans.push({ raw: query.slice(start, i), start, end: i, quoted: false });
       continue;
     }
     while (i < n && !/\s/.test(query[i])) i++;
@@ -165,7 +194,8 @@ export interface ActiveFilter {
   key?: string;
   prefix: string;
   hash?: boolean;
-  includeExisting?: string[];
+  existingValues?: string[];
+  unclosed?: boolean;
   tokenStart: number;
   tokenEnd: number;
 }
@@ -194,21 +224,37 @@ export function detectActiveFilter(query: string, caret: number): ActiveFilter |
   if (lower.startsWith("include:")) {
     const parts = raw.slice(8).split(",");
     const prefix = parts[parts.length - 1] ?? "";
-    const includeExisting = parts
+    const existingValues = parts
       .slice(0, -1)
       .map((p) => p.trim())
       .filter(Boolean);
-    return { kind: "include", prefix, includeExisting, tokenStart: span.start, tokenEnd: span.end };
+    return { kind: "include", prefix, existingValues, tokenStart: span.start, tokenEnd: span.end };
   }
-  if (lower.startsWith("meta.")) {
-    const rest = raw.slice(5);
-    const colonIdx = rest.indexOf(":");
+  if (raw.startsWith("[")) {
+    const closed = raw.length >= 2 && raw.endsWith("]");
+    if (closed && pos === span.end) return null;
+    const inner = closed ? raw.slice(1, -1) : raw.slice(1);
+    const colonIdx = inner.indexOf(":");
     if (colonIdx >= 0) {
-      const key = rest.slice(0, colonIdx).trim();
+      const key = inner.slice(0, colonIdx).trim();
       if (!key) return null;
-      return { kind: "meta-val", key, prefix: rest.slice(colonIdx + 1), tokenStart: span.start, tokenEnd: span.end };
+      const parts = inner.slice(colonIdx + 1).split(",");
+      const prefix = parts[parts.length - 1] ?? "";
+      const existingValues = parts
+        .slice(0, -1)
+        .map((p) => p.trim())
+        .filter(Boolean);
+      return {
+        kind: "meta-val",
+        key,
+        prefix,
+        existingValues,
+        unclosed: !closed,
+        tokenStart: span.start,
+        tokenEnd: span.end,
+      };
     }
-    return { kind: "meta-key", prefix: rest, tokenStart: span.start, tokenEnd: span.end };
+    return { kind: "meta-key", prefix: inner, unclosed: !closed, tokenStart: span.start, tokenEnd: span.end };
   }
   return null;
 }
@@ -224,11 +270,13 @@ export function formatCompletionPreview(filter: ActiveFilter, value: string): st
     case "trust":
       return `trust:${value}`;
     case "include":
-      return `include:${[...(filter.includeExisting || []), value].join(",")}`;
+      return `include:${[...(filter.existingValues || []), value].join(",")}`;
     case "meta-key":
-      return `meta.${value}:`;
-    case "meta-val":
-      return `meta.${filter.key}:${value}`;
+      return `[${value}:`;
+    case "meta-val": {
+      const formatted = /\s/.test(value) ? `"${value.replace(/"/g, '\\"')}"` : value;
+      return `[${filter.key}:${[...(filter.existingValues || []), formatted].join(",")}]`;
+    }
   }
 }
 

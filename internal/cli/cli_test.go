@@ -77,8 +77,11 @@ func TestUnifiedAgentAndPluginFlow(t *testing.T) {
 	if out := ok(t, "ls", "-R", "--type", "task", "--meta", "x-spec=auth"); !strings.Contains(out, "login.md") || strings.Contains(out, "spec.md") {
 		t.Fatalf("ls meta filter:\n%s", out)
 	}
-	if out := ok(t, "search", "type:task meta.x-spec:auth meta.x-priority:high"); !strings.Contains(out, "login.md") {
+	if out := ok(t, "search", "type:task [x-spec:auth] [x-priority:high]"); !strings.Contains(out, "login.md") {
 		t.Fatalf("search inline meta:\n%s", out)
+	}
+	if out := ok(t, "search", "[x-spec]"); !strings.Contains(out, "login.md") || strings.Contains(out, "spec.md") {
+		t.Fatalf("search meta exists:\n%s", out)
 	}
 
 	readSpec := ok(t, "read", "specs/auth/spec.md")
