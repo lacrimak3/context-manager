@@ -4,7 +4,7 @@ const os = require("os");
 const crypto = require("crypto");
 const { execFileSync } = require("child_process");
 
-const KNOWLEDGE_ROOT = "knowledge";
+const DEFAULT_IGNORE_RULES = "";
 const MAX_BUF = 64 * 1024 * 1024;
 const HELP_TEXT = `Git 이력을 CTM 내장 버전관리(.ctm/objects, .ctm/revs, .ctm/HEAD) 형식으로 일회성 변환합니다.
 
@@ -22,7 +22,7 @@ const HELP_TEXT = `Git 이력을 CTM 내장 버전관리(.ctm/objects, .ctm/revs
 사전 조건 및 동작:
   - 변환 전에 ctm server를 먼저 중지하세요 (ctm server stop).
   - 원본 .git 디렉터리는 읽을 뿐 수정하거나 삭제하지 않습니다.
-  - 추적 대상: knowledge/, skills/own/, skills/skills.json (숨김 경로 제외).
+  - 고정 제외: .ctm/, skills/vendor/, .git/, .ctm-save-* (추가 제외·재포함은 .ctmignore 또는 .gitignore 규칙 적용).
   - Git 커밋(--first-parent) 이후 작업 트리에 추가 변경이 있으면 마지막에 "현재 작업 상태 동기화" 리비전을 추가합니다.
 
 예시:
@@ -60,22 +60,164 @@ function sha256Hex(buf) {
   return crypto.createHash("sha256").update(buf).digest("hex");
 }
 
-function hasHiddenSegment(rel) {
-  return rel.split("/").some((part) => part.startsWith("."));
+function isInternalExcluded(rel) {
+  if (!rel || rel.includes("\\") || path.isAbsolute(rel) || rel.startsWith("/")) {
+    return true;
+  }
+  if (rel === "skills/vendor" || rel.startsWith("skills/vendor/")) {
+    return true;
+  }
+  const parts = rel.split("/");
+  for (let i = 0; i < parts.length; i += 1) {
+    if (parts[i] === ".." || parts[i] === ".git") {
+      return true;
+    }
+    if (i === 0 && parts[i] === ".ctm") {
+      return true;
+    }
+  }
+  return parts[parts.length - 1].startsWith(".ctm-save-");
 }
 
-function isTrackedPath(rel) {
-  if (!rel || rel.includes("\\") || path.isAbsolute(rel) || rel.startsWith("/")) {
+function escapeRegex(s) {
+  return s.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+}
+
+function globSegmentToRegex(seg) {
+  let out = "^";
+  for (let i = 0; i < seg.length; i += 1) {
+    const ch = seg[i];
+    if (ch === "*") {
+      out += "[^/]*";
+    } else if (ch === "?") {
+      out += "[^/]";
+    } else if (ch === "[") {
+      const close = seg.indexOf("]", i + 1);
+      if (close === -1) {
+        out += "\\[";
+      } else {
+        let cls = seg.slice(i + 1, close);
+        if (cls.startsWith("!")) {
+          cls = "^" + cls.slice(1);
+        }
+        out += `[${cls}]`;
+        i = close;
+      }
+    } else {
+      out += escapeRegex(ch);
+    }
+  }
+  out += "$";
+  return new RegExp(out);
+}
+
+function parseIgnoreRules(content) {
+  const rules = [];
+  for (const raw of String(content || "").split("\n")) {
+    const trimmed = raw.replace(/\r$/, "").trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    let line = trimmed;
+    let negated = false;
+    if (line.startsWith("!")) {
+      negated = true;
+      line = line.slice(1);
+    }
+    let dirOnly = false;
+    if (line.endsWith("/")) {
+      dirOnly = true;
+      line = line.slice(0, -1);
+    }
+    let anchored = false;
+    if (line.startsWith("/")) {
+      anchored = true;
+      line = line.slice(1);
+    }
+    if (!line) continue;
+    if (line.includes("/")) {
+      anchored = true;
+    }
+    const parts = line.split("/");
+    rules.push({
+      pattern: line,
+      negated,
+      dirOnly,
+      anchored,
+      parts,
+      partRegexes: parts.map((p) => (p === "**" ? null : globSegmentToRegex(p))),
+      baseRegex: globSegmentToRegex(line),
+    });
+  }
+  return rules;
+}
+
+function matchGlobParts(rule, patIdx, targetParts, tIdx) {
+  if (patIdx >= rule.parts.length) {
+    return tIdx >= targetParts.length;
+  }
+  if (rule.parts[patIdx] === "**") {
+    if (matchGlobParts(rule, patIdx + 1, targetParts, tIdx)) {
+      return true;
+    }
+    if (tIdx < targetParts.length && matchGlobParts(rule, patIdx, targetParts, tIdx + 1)) {
+      return true;
+    }
     return false;
   }
-  if (hasHiddenSegment(rel)) {
+  if (tIdx >= targetParts.length) {
     return false;
   }
-  return (
-    rel === "skills/skills.json" ||
-    rel.startsWith(`${KNOWLEDGE_ROOT}/`) ||
-    rel.startsWith("skills/own/")
-  );
+  if (!rule.partRegexes[patIdx].test(targetParts[tIdx])) {
+    return false;
+  }
+  return matchGlobParts(rule, patIdx + 1, targetParts, tIdx + 1);
+}
+
+function matchPrefixParts(rule, dirParts) {
+  for (let i = 0; i < dirParts.length; i += 1) {
+    if (i >= rule.parts.length) return false;
+    if (rule.parts[i] === "**") return true;
+    if (!rule.partRegexes[i].test(dirParts[i])) return false;
+  }
+  return true;
+}
+
+function createIgnoreMatcher(content) {
+  const rules = parseIgnoreRules(content);
+  const matchRule = (rule, rel, isDir) => {
+    if (rule.dirOnly && !isDir) return false;
+    if (!rule.anchored) {
+      return rule.baseRegex.test(path.posix.basename(rel));
+    }
+    return matchGlobParts(rule, 0, rel.split("/"), 0);
+  };
+  const ignored = (rel, isDir) => {
+    if (isInternalExcluded(rel)) return true;
+    const parts = rel.split("/");
+    let state = false;
+    for (let i = 0; i < parts.length; i += 1) {
+      const cand = parts.slice(0, i + 1).join("/");
+      const candIsDir = isDir || i < parts.length - 1;
+      for (const rule of rules) {
+        if (matchRule(rule, cand, candIsDir)) {
+          state = !rule.negated;
+        }
+      }
+    }
+    return state;
+  };
+  const canSkipDir = (rel) => {
+    if (isInternalExcluded(rel)) return true;
+    if (!ignored(rel, true)) return false;
+    const dirParts = rel.split("/");
+    for (const rule of rules) {
+      if (!rule.negated) continue;
+      if (!rule.anchored) return false;
+      if (rule.parts.length > dirParts.length && matchPrefixParts(rule, dirParts)) return false;
+      if (rule.parts.includes("**")) return false;
+    }
+    return true;
+  };
+  return { ignored, canSkipDir };
 }
 
 function writeAtomic(target, data, mode = 0o644) {
@@ -141,40 +283,42 @@ function gitRun(homeDir, args, encoding = "utf8") {
   });
 }
 
+function loadWorkIgnore(homeDir) {
+  const ctmIgnore = path.join(homeDir, ".ctmignore");
+  if (fs.existsSync(ctmIgnore)) {
+    return createIgnoreMatcher(fs.readFileSync(ctmIgnore, "utf8"));
+  }
+  const gitIgnore = path.join(homeDir, ".gitignore");
+  if (fs.existsSync(gitIgnore)) {
+    return createIgnoreMatcher(fs.readFileSync(gitIgnore, "utf8"));
+  }
+  return createIgnoreMatcher(DEFAULT_IGNORE_RULES);
+}
+
 function scanWorkingTree(homeDir, objectsDir, dryRun) {
+  const matcher = loadWorkIgnore(homeDir);
   const tree = {};
-  const roots = [KNOWLEDGE_ROOT, "skills/own", "skills/skills.json"];
   const walk = (abs, rel) => {
-    const stat = fs.statSync(abs);
-    if (stat.isFile()) {
-      if (!isTrackedPath(rel)) return;
-      const raw = fs.readFileSync(abs);
-      tree[rel] = dryRun ? sha256Hex(raw) : putObject(objectsDir, raw);
-      return;
-    }
-    if (!stat.isDirectory()) return;
     for (const entry of fs.readdirSync(abs, { withFileTypes: true })) {
-      if (entry.name.startsWith(".")) continue;
       const childRel = rel ? `${rel}/${entry.name}` : entry.name;
       if (entry.isDirectory()) {
+        if (matcher.canSkipDir(childRel)) continue;
         walk(path.join(abs, entry.name), childRel);
-      } else if (entry.isFile() && isTrackedPath(childRel)) {
+      } else if (entry.isFile() && !matcher.ignored(childRel, false)) {
         const raw = fs.readFileSync(path.join(abs, entry.name));
         tree[childRel] = dryRun ? sha256Hex(raw) : putObject(objectsDir, raw);
       }
     }
   };
-  for (const root of roots) {
-    const abs = path.join(homeDir, root);
-    if (!fs.existsSync(abs)) continue;
-    walk(abs, root);
-  }
+  walk(homeDir, "");
   return tree;
 }
 
 function listCommitTree(homeDir, commit, blobCache, objectsDir, dryRun) {
   const raw = gitRun(homeDir, ["ls-tree", "-r", "-z", commit], "buffer");
-  const tree = {};
+  const entries = [];
+  let ctmIgnoreOid = "";
+  let gitIgnoreOid = "";
   let start = 0;
   while (start < raw.length) {
     const end = raw.indexOf(0, start);
@@ -188,7 +332,18 @@ function listCommitTree(homeDir, commit, blobCache, objectsDir, dryRun) {
     const [mode, type, oid] = meta;
     const rel = line.slice(tab + 1);
     if (type !== "blob" || (mode !== "100644" && mode !== "100755")) continue;
-    if (!isTrackedPath(rel)) continue;
+    if (rel === ".ctmignore") ctmIgnoreOid = oid;
+    if (rel === ".gitignore") gitIgnoreOid = oid;
+    entries.push({ oid, rel });
+  }
+  const ignoreOid = ctmIgnoreOid || gitIgnoreOid;
+  const ignoreContent = ignoreOid
+    ? gitRun(homeDir, ["cat-file", "blob", ignoreOid], "utf8")
+    : DEFAULT_IGNORE_RULES;
+  const matcher = createIgnoreMatcher(ignoreContent);
+  const tree = {};
+  for (const { oid, rel } of entries) {
+    if (matcher.ignored(rel, false)) continue;
     let hash = blobCache.get(oid);
     if (!hash) {
       const data = gitRun(homeDir, ["cat-file", "blob", oid], "buffer");

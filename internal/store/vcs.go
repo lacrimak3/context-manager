@@ -77,27 +77,6 @@ func sha256Hex(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func hasHiddenSegment(rel string) bool {
-	for _, part := range strings.Split(rel, "/") {
-		if strings.HasPrefix(part, ".") {
-			return true
-		}
-	}
-	return false
-}
-
-func isTrackedPath(rel string) bool {
-	if rel == "" || strings.Contains(rel, "\\") || filepath.IsAbs(rel) {
-		return false
-	}
-	if hasHiddenSegment(rel) {
-		return false
-	}
-	return rel == "skills/skills.json" ||
-		strings.HasPrefix(rel, KnowledgeRoot+"/") ||
-		strings.HasPrefix(rel, "skills/own/")
-}
-
 func (s Store) objectPath(hash string) string {
 	return s.State(objectsDir + "/" + hash)
 }
@@ -240,66 +219,42 @@ func (s Store) loadHead() (*revision, error) {
 }
 
 func (s Store) scanTrackedFiles() (map[string]string, error) {
+	matcher := s.loadIgnore()
 	tree := map[string]string{}
-	roots := []string{KnowledgeRoot, "skills/own", "skills/skills.json"}
-	for _, root := range roots {
-		abs := s.Path(root)
-		info, err := os.Stat(abs)
-		if os.IsNotExist(err) {
-			continue
+	err := filepath.WalkDir(s.Dir, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
 		}
-		if err != nil {
-			return nil, err
-		}
-		if !info.IsDir() {
-			if isTrackedPath(root) {
-				raw, err := os.ReadFile(abs)
-				if err != nil {
-					return nil, err
-				}
-				hash, err := s.putObject(raw)
-				if err != nil {
-					return nil, err
-				}
-				tree[root] = hash
-			}
-			continue
-		}
-		err = filepath.WalkDir(abs, func(p string, d fs.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				return walkErr
-			}
-			if p != abs && strings.HasPrefix(d.Name(), ".") {
-				if d.IsDir() {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if !d.Type().IsRegular() {
-				return nil
-			}
-			rel, err := filepath.Rel(s.Dir, p)
-			if err != nil {
-				return err
-			}
-			rel = filepath.ToSlash(rel)
-			if !isTrackedPath(rel) {
-				return nil
-			}
-			raw, err := os.ReadFile(p)
-			if err != nil {
-				return err
-			}
-			hash, err := s.putObject(raw)
-			if err != nil {
-				return err
-			}
-			tree[rel] = hash
+		if p == s.Dir {
 			return nil
-		})
-		if err != nil {
-			return nil, err
 		}
+		rel, err := filepath.Rel(s.Dir, p)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if d.IsDir() {
+			if matcher.canSkipDir(rel) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() || matcher.ignored(rel, false) {
+			return nil
+		}
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		hash, err := s.putObject(raw)
+		if err != nil {
+			return err
+		}
+		tree[rel] = hash
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return tree, nil
 }
@@ -370,54 +325,35 @@ func (s Store) Status(paths ...string) ([]Change, error) {
 	if head != nil {
 		baseTree = head.Tree
 	}
+	matcher := s.loadIgnore()
 	workTree := map[string]string{}
-	roots := []string{KnowledgeRoot, "skills/own", "skills/skills.json"}
-	for _, root := range roots {
-		abs := s.Path(root)
-		info, err := os.Stat(abs)
-		if os.IsNotExist(err) {
-			continue
+	_ = filepath.WalkDir(s.Dir, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
 		}
+		if p == s.Dir {
+			return nil
+		}
+		rel, err := filepath.Rel(s.Dir, p)
 		if err != nil {
-			return nil, err
+			return nil
 		}
-		if !info.IsDir() {
-			if isTrackedPath(root) && matchFilterPaths(root, paths) {
-				raw, err := os.ReadFile(abs)
-				if err == nil {
-					workTree[root] = sha256Hex(raw)
-				}
-			}
-			continue
-		}
-		_ = filepath.WalkDir(abs, func(p string, d fs.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				return nil
-			}
-			if p != abs && strings.HasPrefix(d.Name(), ".") {
-				if d.IsDir() {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if !d.Type().IsRegular() {
-				return nil
-			}
-			rel, err := filepath.Rel(s.Dir, p)
-			if err != nil {
-				return nil
-			}
-			rel = filepath.ToSlash(rel)
-			if !isTrackedPath(rel) || !matchFilterPaths(rel, paths) {
-				return nil
-			}
-			raw, err := os.ReadFile(p)
-			if err == nil {
-				workTree[rel] = sha256Hex(raw)
+		rel = filepath.ToSlash(rel)
+		if d.IsDir() {
+			if matcher.canSkipDir(rel) {
+				return filepath.SkipDir
 			}
 			return nil
-		})
-	}
+		}
+		if !d.Type().IsRegular() || matcher.ignored(rel, false) || !matchFilterPaths(rel, paths) {
+			return nil
+		}
+		raw, err := os.ReadFile(p)
+		if err == nil {
+			workTree[rel] = sha256Hex(raw)
+		}
+		return nil
+	})
 
 	changes := []Change{}
 	for rel, workHash := range workTree {
@@ -567,6 +503,7 @@ func (s Store) Commit(message string, paths ...string) error {
 		nextTree[k] = v
 	}
 
+	matcher := s.loadIgnore()
 	for _, raw := range paths {
 		p := strings.TrimSuffix(strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(raw)), "./"), "/")
 		if p == "" {
@@ -588,7 +525,7 @@ func (s Store) Commit(message string, paths ...string) error {
 			return err
 		}
 		if !info.IsDir() {
-			if !isTrackedPath(p) {
+			if matcher.ignored(p, false) {
 				continue
 			}
 			data, err := os.ReadFile(abs)
@@ -612,21 +549,18 @@ func (s Store) Commit(message string, paths ...string) error {
 			if walkErr != nil {
 				return walkErr
 			}
-			if fp != abs && strings.HasPrefix(d.Name(), ".") {
-				if d.IsDir() {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if !d.Type().IsRegular() {
-				return nil
-			}
 			rel, err := filepath.Rel(s.Dir, fp)
 			if err != nil {
 				return err
 			}
 			rel = filepath.ToSlash(rel)
-			if !isTrackedPath(rel) {
+			if d.IsDir() {
+				if rel != "." && matcher.canSkipDir(rel) {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !d.Type().IsRegular() || matcher.ignored(rel, false) {
 				return nil
 			}
 			data, err := os.ReadFile(fp)

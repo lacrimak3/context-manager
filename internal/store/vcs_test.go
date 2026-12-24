@@ -146,3 +146,87 @@ func TestOpenLeavesExistingDotGitUntouched(t *testing.T) {
 		t.Fatalf("existing .git sentinel was modified: %q err=%v", string(raw), err)
 	}
 }
+
+func TestCTMIgnoreRulesAndInternalExclusions(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "home")
+	s := Store{Dir: dir}
+	if err := s.Open(func(st Store) error {
+		return WriteFile(st.Path("knowledge/index.md"), "# Root\n")
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := os.Stat(s.Path(ignoreFile)); !os.IsNotExist(err) {
+		t.Fatalf("expected no auto-created .ctmignore, got err=%v", err)
+	}
+
+	if err := WriteFile(s.Path("custom/note.md"), "hello\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteFile(s.Path("skills/vendor/ext/SKILL.md"), "ignored\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteFile(s.Path(".git/config"), "x\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteFile(s.Path("nested/.git/HEAD"), "x\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteFile(s.Path("custom/.ctm-save-123"), "x\n"); err != nil {
+		t.Fatal(err)
+	}
+	changes, err := s.Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(changes) != 1 || changes[0].Path != "custom/note.md" {
+		t.Fatalf("expected only custom/note.md in status, got %+v", changes)
+	}
+	if err := s.Commit("add custom", "custom"); err != nil {
+		t.Fatal(err)
+	}
+	if !s.IsTracked("custom/note.md") || s.IsTracked("skills/vendor/ext/SKILL.md") {
+		t.Fatal("custom/note.md should be tracked and skills/vendor always excluded")
+	}
+
+	rules := "!/skills/vendor/ext/SKILL.md\n/scratch/\n!/scratch/keep.md\n*.tmp\n!keep.tmp\n"
+	if err := WriteFile(s.Path(ignoreFile), rules); err != nil {
+		t.Fatal(err)
+	}
+	for rel, body := range map[string]string{
+		"scratch/a.md":    "skip\n",
+		"scratch/keep.md": "keep\n",
+		"drop.tmp":        "skip\n",
+		"keep.tmp":        "keep\n",
+	} {
+		if err := WriteFile(s.Path(rel), body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	changes, err = s.Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, c := range changes {
+		got[c.Path] = true
+	}
+	for _, want := range []string{ignoreFile, "scratch/keep.md", "keep.tmp"} {
+		if !got[want] {
+			t.Fatalf("expected %s in status, got %+v", want, changes)
+		}
+	}
+	for _, skip := range []string{"skills/vendor/ext/SKILL.md", "scratch/a.md", "drop.tmp", ".git/config", "nested/.git/HEAD", "custom/.ctm-save-123"} {
+		if got[skip] {
+			t.Fatalf("expected %s to be excluded, got %+v", skip, changes)
+		}
+	}
+
+	if err := s.Open(nil); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(s.Path(ignoreFile))
+	if err != nil || string(raw) != rules {
+		t.Fatalf("user .ctmignore should not be overwritten on Open: %q err=%v", string(raw), err)
+	}
+}
