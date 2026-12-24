@@ -229,4 +229,22 @@ func TestCTMIgnoreRulesAndInternalExclusions(t *testing.T) {
 	if err != nil || string(raw) != rules {
 		t.Fatalf("user .ctmignore should not be overwritten on Open: %q err=%v", string(raw), err)
 	}
+
+	reversed := "!/scratch/keep.md\n/scratch/\n"
+	if err := WriteFile(s.Path(ignoreFile), reversed); err != nil {
+		t.Fatal(err)
+	}
+	if !s.loadIgnore().ignored("scratch/keep.md", false) {
+		t.Fatal("last-match-wins failed: later /scratch/ should ignore scratch/keep.md")
+	}
+
+	if err := WriteFile(s.Path(ignoreFile), "/custom/note.md\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Commit("ignore custom note", "custom/note.md"); err != nil {
+		t.Fatal(err)
+	}
+	if s.IsTracked("custom/note.md") {
+		t.Fatal("single-file Commit should remove newly ignored tracked file from HEAD")
+	}
 }

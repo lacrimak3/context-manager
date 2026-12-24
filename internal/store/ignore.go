@@ -121,12 +121,13 @@ func (m *ignoreMatcher) ignored(rel string, isDir bool) bool {
 	}
 	parts := strings.Split(rel, "/")
 	state := false
-	for i := 0; i < len(parts); i++ {
-		cand := strings.Join(parts[:i+1], "/")
-		candIsDir := isDir || i < len(parts)-1
-		for _, rule := range m.rules {
+	for _, rule := range m.rules {
+		for i := 0; i < len(parts); i++ {
+			cand := strings.Join(parts[:i+1], "/")
+			candIsDir := isDir || i < len(parts)-1
 			if m.matchRule(rule, cand, candIsDir) {
 				state = !rule.negated
+				break
 			}
 		}
 	}

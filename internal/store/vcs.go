@@ -526,6 +526,7 @@ func (s Store) Commit(message string, paths ...string) error {
 		}
 		if !info.IsDir() {
 			if matcher.ignored(p, false) {
+				delete(nextTree, p)
 				continue
 			}
 			data, err := os.ReadFile(abs)
@@ -539,10 +540,14 @@ func (s Store) Commit(message string, paths ...string) error {
 			nextTree[p] = hash
 			continue
 		}
-		prefix := p + "/"
-		for k := range nextTree {
-			if strings.HasPrefix(k, prefix) {
-				delete(nextTree, k)
+		if p == "." {
+			clear(nextTree)
+		} else {
+			prefix := p + "/"
+			for k := range nextTree {
+				if strings.HasPrefix(k, prefix) {
+					delete(nextTree, k)
+				}
 			}
 		}
 		err = filepath.WalkDir(abs, func(fp string, d fs.DirEntry, walkErr error) error {
