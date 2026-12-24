@@ -307,20 +307,25 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    const stopDrag = () => {
+      if (!draggingRef.current) return;
+      draggingRef.current = false;
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+    };
     const onMove = (e: MouseEvent) => {
       if (!draggingRef.current) return;
       const next = Math.min(440, Math.max(220, e.clientX));
       setSidebarWidth(next);
     };
-    const onUp = () => {
-      draggingRef.current = false;
-      document.body.style.cursor = "";
-    };
     window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
+    window.addEventListener("mouseup", stopDrag);
+    window.addEventListener("blur", stopDrag);
     return () => {
+      stopDrag();
       window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("mouseup", stopDrag);
+      window.removeEventListener("blur", stopDrag);
     };
   }, []);
 
@@ -451,11 +456,14 @@ export const App: React.FC = () => {
             <Sidebar {...sidebarProps} onCollapseDesktop={() => setSidebarOpen(false)} />
           </div>
           <div
-            onMouseDown={() => {
+            onMouseDown={(e) => {
+              if (e.button !== 0) return;
+              e.preventDefault();
               draggingRef.current = true;
               document.body.style.cursor = "col-resize";
+              document.body.style.userSelect = "none";
             }}
-            className="w-1 cursor-col-resize hover:bg-indigo-500/40 active:bg-indigo-500/60 transition-colors absolute right-0 top-0 bottom-0"
+            className="w-1 cursor-col-resize select-none hover:bg-indigo-500/40 active:bg-indigo-500/60 transition-colors absolute right-0 top-0 bottom-0"
             title="사이드바 너비 조절"
           />
         </div>
