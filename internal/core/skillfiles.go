@@ -381,20 +381,16 @@ func (h Home) SkillMove(from, to string) (string, error) {
 			return "", errf("%w. 검토를 기다리는 변경을 먼저 처리해 주세요", ErrConflict)
 		}
 	}
-	tracked, err := h.git(nil, "--literal-pathspecs", "ls-files", "--", from)
-	if err != nil {
-		return "", err
-	}
+	tracked := h.Store().IsTracked(from)
 	if err := os.Rename(h.path(from), h.path(destination)); err != nil {
 		return "", err
 	}
-	if strings.TrimSpace(tracked) != "" {
+	if tracked {
 		if err := h.commit("스킬 이동: "+from+" → "+destination, from, destination); err != nil {
 			return "", err
 		}
 	}
-	_, err = h.SkillSync(false)
-	return destination, err
+	return destination, nil
 }
 
 func (h Home) ownSkillTaken(name string) bool {

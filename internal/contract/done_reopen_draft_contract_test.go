@@ -23,6 +23,9 @@ func seedDoneReopenHome(t *testing.T) doneReopenFixture {
 	homeDir := filepath.Join(root, "home")
 	t.Setenv("CTM_HOME", homeDir)
 	t.Setenv("CTM_SCOPE", "demo")
+	t.Setenv("CTM_HOSTS", filepath.Join(root, "hosts.json"))
+	t.Setenv("CTM_BINDINGS", filepath.Join(root, "bindings.json"))
+	t.Setenv("CTM_SKILLS_STATE", filepath.Join(root, "skills-state.json"))
 	t.Setenv("CTM_SKILL_TARGETS", filepath.Join(root, "agents"))
 	h := core.Home{Dir: homeDir}.WithPlugins(defaults.Registry())
 	if err := h.Open(); err != nil {

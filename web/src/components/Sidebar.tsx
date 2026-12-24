@@ -18,16 +18,19 @@ import {
   PanelLeftClose,
   Plus,
   Search,
+  Server,
   Star,
   Sun,
   Trash2,
 } from "lucide-react";
-import type { OverviewSpace, ThemeChoice, TreeNode, WorkspaceTree } from "../types";
+import type { HostStatus, OverviewSpace, ThemeChoice, TreeNode, WorkspaceTree } from "../types";
 import { docHref, spaceHref, spaClick, viewHref } from "../nav";
 import { allCreateTemplates, allSidebarSections, decorateTreeNode } from "../plugins/registry";
 import type { PluginHostActions } from "../plugins/types";
 
 interface SidebarProps {
+  hosts: HostStatus[];
+  activeHost: string;
   spaces: OverviewSpace[];
   activeSpace: string;
   tree: WorkspaceTree | null;
@@ -38,6 +41,8 @@ interface SidebarProps {
   refreshTick: number;
   theme: ThemeChoice;
   host: PluginHostActions;
+  onSelectHost: (hostId: string) => void;
+  onOpenConnectHost: () => void;
   onSelectSpace: (space: string) => void;
   onSelectDoc: (path: string) => void;
   onSelectView: (view: string) => void;
@@ -81,6 +86,8 @@ function collectAncestorFolders(nodes: TreeNode[], targetPath: string): string[]
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
+  hosts,
+  activeHost,
   spaces,
   activeSpace,
   tree,
@@ -91,6 +98,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   refreshTick,
   theme,
   host,
+  onSelectHost,
+  onOpenConnectHost,
   onSelectSpace,
   onSelectDoc,
   onSelectView,
@@ -116,7 +125,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   } | null>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
   const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [hostMenuOpen, setHostMenuOpen] = useState(false);
   const [spaceFilter, setSpaceFilter] = useState("");
+  const hostMenuRef = useRef<HTMLDivElement>(null);
   const [pinnedSpaces, setPinnedSpaces] = useState<string[]>(() => {
     try {
       const raw = localStorage.getItem("ctm-pinned-spaces");
@@ -436,6 +447,32 @@ export const Sidebar: React.FC<SidebarProps> = ({
     );
   };
 
+  useEffect(() => {
+    if (!hostMenuOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (hostMenuRef.current && !hostMenuRef.current.contains(e.target as Node)) {
+        setHostMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setHostMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onDocClick);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDocClick);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [hostMenuOpen]);
+
+  const currentHostInfo = hosts.find((h) => h.id === activeHost) || {
+    id: activeHost,
+    name: activeHost === "local" ? "로컬" : activeHost,
+    kind: "local",
+    default: true,
+    online: true,
+  };
+
   const ThemeIcon = theme === "dark" ? Moon : theme === "light" ? Sun : Monitor;
 
   return (
@@ -740,6 +777,88 @@ export const Sidebar: React.FC<SidebarProps> = ({
           >
             <ThemeIcon className="w-3.5 h-3.5" />
           </button>
+        </div>
+      </div>
+
+      <div className="px-2 py-1.5 border-t border-zinc-200 dark:border-zinc-800">
+        <div className="relative" ref={hostMenuRef}>
+          <button
+            type="button"
+            aria-label="홈 선택"
+            aria-expanded={hostMenuOpen}
+            onClick={() => setHostMenuOpen((v) => !v)}
+            className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-md text-xs font-medium text-zinc-800 dark:text-zinc-200 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 transition-colors"
+          >
+            <span className="flex items-center gap-1.5 min-w-0">
+              <span
+                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                  currentHostInfo.online ? "bg-emerald-500" : "bg-zinc-400"
+                }`}
+              />
+              <span className="truncate">{currentHostInfo.name}</span>
+            </span>
+            <ChevronsUpDown className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+          </button>
+          {hostMenuOpen && (
+            <div className="absolute left-0 right-0 bottom-full mb-1 z-40 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 shadow-xl overflow-hidden py-1">
+              <div className="max-h-48 overflow-y-auto thin-scroll px-1">
+                {hosts.map((h) => (
+                  <button
+                    key={h.id}
+                    type="button"
+                    onClick={() => {
+                      setHostMenuOpen(false);
+                      onSelectHost(h.id);
+                      onCloseMobile?.();
+                    }}
+                    className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-md text-xs text-left ${
+                      h.id === activeHost
+                        ? "bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300 font-medium"
+                        : "text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                    }`}
+                  >
+                    <span className="flex items-center gap-1.5 min-w-0">
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                          h.online ? "bg-emerald-500" : "bg-zinc-400"
+                        }`}
+                      />
+                      <span className="truncate">{h.name}</span>
+                    </span>
+                    {h.default && (
+                      <span className="text-[10px] text-zinc-400 shrink-0">기본</span>
+                    )}
+                  </button>
+                ))}
+              </div>
+              <div className="my-1 border-t border-zinc-200 dark:border-zinc-800" />
+              <div className="px-1 space-y-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHostMenuOpen(false);
+                    onOpenConnectHost();
+                    onCloseMobile?.();
+                  }}
+                  className="w-full flex items-center gap-1.5 px-2 py-1.5 rounded-md text-xs text-left text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                >
+                  <Plus className="w-3.5 h-3.5 text-zinc-400" />
+                  <span>홈 연결</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHostMenuOpen(false);
+                    handleViewClick("hosts");
+                  }}
+                  className="w-full flex items-center gap-1.5 px-2 py-1.5 rounded-md text-xs text-left text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                >
+                  <Server className="w-3.5 h-3.5 text-zinc-400" />
+                  <span>홈·기기 관리</span>
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 

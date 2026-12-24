@@ -58,7 +58,6 @@ func TrustBadge(trust string, demoted, stale bool) string {
 }
 
 var (
-	runGit           = store.RunGit
 	writeFile        = store.WriteFile
 	expandHome       = store.ExpandHome
 	splitFrontmatter = store.SplitFrontmatter
@@ -121,9 +120,6 @@ func Discover(explicit string) (Home, error) {
 func (h Home) path(rel string) string   { return h.Store().Path(rel) }
 func (h Home) state(name string) string { return h.Store().State(name) }
 func (h Home) Lock() (func(), error)    { return h.Store().Lock() }
-func (h Home) git(input []byte, args ...string) (string, error) {
-	return h.Store().Git(input, args...)
-}
 func (h Home) commit(message string, paths ...string) error {
 	return h.Store().Commit(message, paths...)
 }

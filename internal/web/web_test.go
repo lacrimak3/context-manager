@@ -8,21 +8,29 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"ctm/internal/client"
 	"ctm/internal/core"
+	"ctm/internal/host"
 	"ctm/internal/plugins/spec"
 	"ctm/internal/plugins/task"
+	"ctm/internal/protocol"
 	"ctm/internal/web"
+	git "github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/object"
 )
 
 func testHome(t *testing.T) core.Home {
 	t.Helper()
 	root := t.TempDir()
+	t.Setenv("CTM_HOSTS", filepath.Join(root, "hosts.json"))
+	t.Setenv("CTM_BINDINGS", filepath.Join(root, "bindings.json"))
+	t.Setenv("CTM_SKILLS_STATE", filepath.Join(root, "skills-state.json"))
 	t.Setenv("CTM_SKILL_TARGETS", strings.Join([]string{
 		filepath.Join(root, ".agents", "skills"),
 		filepath.Join(root, ".claude", "skills"),
@@ -32,6 +40,16 @@ func testHome(t *testing.T) core.Home {
 	h := core.Home{Dir: filepath.Join(root, "home")}.WithPlugins(reg)
 	check(t, h.Open())
 	return h
+}
+
+func testManager(h core.Home) *client.Manager {
+	return client.NewManager(h.Dir, func(homeDir string) (protocol.Backend, error) {
+		hh := core.Home{Dir: homeDir}.WithPlugins(h.Plugins)
+		if err := hh.Open(); err != nil {
+			return nil, err
+		}
+		return host.NewService(hh), nil
+	})
 }
 
 func check(t *testing.T, err error) {
@@ -56,12 +74,18 @@ func gitRepo(t *testing.T, files map[string]string) string {
 		check(t, os.MkdirAll(filepath.Dir(full), 0o755))
 		check(t, os.WriteFile(full, []byte(content), 0o644))
 	}
-	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"add", "-A"}, {"commit", "-q", "-m", "init"}} {
-		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@t"}, args...)...)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-	}
+	repo, err := git.PlainInitWithOptions(dir, &git.PlainInitOptions{
+		InitOptions: git.InitOptions{DefaultBranch: plumbing.NewBranchReferenceName("main")},
+	})
+	check(t, err)
+	wt, err := repo.Worktree()
+	check(t, err)
+	_, err = wt.Add(".")
+	check(t, err)
+	_, err = wt.Commit("init", &git.CommitOptions{
+		Author: &object.Signature{Name: "t", Email: "t@t", When: time.Now()},
+	})
+	check(t, err)
 	return dir
 }
 
@@ -92,7 +116,7 @@ func apiCaller(t *testing.T, server *httptest.Server) func(method, target, body 
 
 func TestWebGenericAndPluginAPIs(t *testing.T) {
 	h := testHome(t)
-	server := httptest.NewServer(&web.Web{Home: h})
+	server := httptest.NewServer(&web.Web{Manager: testManager(h)})
 	defer server.Close()
 	call := apiCaller(t, server)
 
@@ -171,7 +195,7 @@ func TestWebSkillAPIs(t *testing.T) {
 	_, err := h.SkillAdd(origin, "pack")
 	check(t, err)
 
-	server := httptest.NewServer(&web.Web{Home: h})
+	server := httptest.NewServer(&web.Web{Manager: testManager(h)})
 	defer server.Close()
 	call := apiCaller(t, server)
 
@@ -201,7 +225,7 @@ func TestWebBasePath(t *testing.T) {
 	}
 
 	h := testHome(t)
-	rootHandler := &web.Web{Home: h}
+	rootHandler := &web.Web{Manager: testManager(h)}
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	rec := httptest.NewRecorder()
 	rootHandler.ServeHTTP(rec, req)
@@ -214,7 +238,7 @@ func TestWebBasePath(t *testing.T) {
 		t.Fatalf("root index missing ctm-base:\n%s", rootBody)
 	}
 
-	subHandler := &web.Web{Home: h, BasePath: "/ctm/"}
+	subHandler := &web.Web{Manager: testManager(h), BasePath: "/ctm/"}
 	req = httptest.NewRequest(http.MethodGet, "/ctm?ws=shared", nil)
 	rec = httptest.NewRecorder()
 	subHandler.ServeHTTP(rec, req)
@@ -247,7 +271,7 @@ func TestWebBasePath(t *testing.T) {
 
 func TestWebEventsSSE(t *testing.T) {
 	h := testHome(t)
-	srv := httptest.NewServer(&web.Web{Home: h})
+	srv := httptest.NewServer(&web.Web{Manager: testManager(h)})
 	defer srv.Close()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -298,7 +322,7 @@ func TestWebEventsSSE(t *testing.T) {
 func TestWebHelpSeparatesCoreAndPlugins(t *testing.T) {
 	h := testHome(t)
 	srv := httptest.NewServer(&web.Web{
-		Home: h,
+		Manager: testManager(h),
 		Help: []web.HelpPage{
 			{Command: "ctm skill", Group: "스킬", Content: "skill help"},
 			{Command: "ctm spec", Group: "플러그인", Plugin: "spec", Content: "spec help"},
@@ -355,7 +379,7 @@ func TestWebSearchSuggest(t *testing.T) {
 		Meta:   map[string]any{"x-spec": "auth", "x-covers": []string{"R1"}},
 	})
 	check(t, err)
-	srv := httptest.NewServer(&web.Web{Home: h})
+	srv := httptest.NewServer(&web.Web{Manager: testManager(h)})
 	defer srv.Close()
 	call := apiCaller(t, srv)
 
@@ -378,4 +402,39 @@ func TestWebSearchSuggest(t *testing.T) {
 
 	status, _ := call("GET", "/api/search-suggest?scope=demo&field=bad", "", false)
 	equal(t, status, http.StatusBadRequest)
+}
+
+func TestWebHostAndSkillSyncAPIs(t *testing.T) {
+	h := testHome(t)
+	_, err := h.SkillNew("local-demo", "로컬 데모 스킬")
+	check(t, err)
+	_, err = h.SkillSet([]string{"local-demo"}, true, false)
+	check(t, err)
+
+	srv := httptest.NewServer(&web.Web{Manager: testManager(h)})
+	defer srv.Close()
+	call := apiCaller(t, srv)
+
+	status, hostsRes := call("GET", "/api/hosts", "", false)
+	equal(t, status, http.StatusOK)
+	equal(t, hostsRes["default"].(string), "local")
+	hosts := hostsRes["hosts"].([]any)
+	equal(t, len(hosts), 1)
+
+	status, _ = call("GET", "/api/ssh-hosts", "", false)
+	equal(t, status, http.StatusOK)
+
+	status, peersRes := call("GET", "/api/host-peers", "", false)
+	equal(t, status, http.StatusOK)
+	share := peersRes["share"].(map[string]any)
+	equal(t, share["role"].(string), "local")
+
+	status, syncRes := call("POST", "/api/skill-sync", `{}`, true)
+	equal(t, status, http.StatusOK)
+	added := syncRes["added"].([]any)
+	equal(t, len(added), 1)
+	equal(t, added[0].(string), "own/local-demo")
+
+	status, _ = call("POST", "/api/hosts/default", `{"id":"local"}`, true)
+	equal(t, status, http.StatusOK)
 }

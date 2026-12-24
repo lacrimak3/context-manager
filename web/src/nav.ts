@@ -1,6 +1,13 @@
 import type React from "react";
+import { getActiveHost } from "./api";
 import { appPath } from "./base";
 import type { DocTab } from "./types";
+
+function withHost(p: URLSearchParams, host?: string): URLSearchParams {
+  const h = (host ?? getActiveHost()).trim();
+  if (h && h !== "local") p.set("host", h);
+  return p;
+}
 
 export function inferSpaceFromPath(docPath: string): string | null {
   const parts = docPath.split("/");
@@ -9,32 +16,35 @@ export function inferSpaceFromPath(docPath: string): string | null {
   return null;
 }
 
-export function docHref(docPath: string, fallbackSpace?: string, tab?: DocTab): string {
+export function docHref(docPath: string, fallbackSpace?: string, tab?: DocTab, host?: string): string {
   const ws = inferSpaceFromPath(docPath) ?? fallbackSpace ?? "";
-  const p = new URLSearchParams();
+  const p = withHost(new URLSearchParams(), host);
   if (ws) p.set("ws", ws);
   p.set("doc", docPath);
   if (tab && tab !== "read") p.set("tab", tab);
   return appPath("?" + p.toString());
 }
 
-export function spaceHref(space: string): string {
-  if (!space) return appPath();
-  const p = new URLSearchParams();
-  p.set("ws", space);
-  return appPath("?" + p.toString());
+export function spaceHref(space: string, host?: string): string {
+  const p = withHost(new URLSearchParams(), host);
+  if (space) p.set("ws", space);
+  const qs = p.toString();
+  return qs ? appPath("?" + qs) : appPath();
 }
 
-export function viewHref(view: string, ws?: string): string {
-  if (view === "overview") return appPath();
-  const p = new URLSearchParams();
+export function viewHref(view: string, ws?: string, host?: string): string {
+  const p = withHost(new URLSearchParams(), host);
+  if (view === "overview") {
+    const qs = p.toString();
+    return qs ? appPath("?" + qs) : appPath();
+  }
   if (ws) p.set("ws", ws);
   p.set("view", view);
   return appPath("?" + p.toString());
 }
 
-export function skillHref(skillPath: string, ws?: string, filePath?: string): string {
-  const p = new URLSearchParams();
+export function skillHref(skillPath: string, ws?: string, filePath?: string, host?: string): string {
+  const p = withHost(new URLSearchParams(), host);
   if (ws) p.set("ws", ws);
   p.set("view", "skills");
   if (skillPath && skillPath !== "skills") p.set("skill", skillPath);

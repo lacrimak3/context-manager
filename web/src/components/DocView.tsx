@@ -444,7 +444,7 @@ export const DocView: React.FC<DocViewProps> = ({
   const handleDelete = async () => {
     if (!doc) return;
     setMenuOpen(false);
-    if (!window.confirm(`"${doc.title}" 문서를 삭제할까요? (Git 이력에는 남습니다)`)) return;
+    if (!window.confirm(`"${doc.title}" 문서를 삭제할까요? (변경 이력에는 남습니다)`)) return;
     try {
       await apiPost("doc-delete", { path: doc.path });
       onToast("문서를 삭제했습니다");

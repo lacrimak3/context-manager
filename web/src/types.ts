@@ -183,6 +183,70 @@ export interface HelpPage {
   content: string;
 }
 
+export interface HostStatus {
+  id: string;
+  name: string;
+  kind: "local" | "tailcat" | "ssh" | string;
+  addr?: string;
+  ssh_host?: string;
+  role?: string;
+  default: boolean;
+  online: boolean;
+  error?: string;
+}
+
+export interface HostsResponse {
+  hosts: HostStatus[];
+  default: string;
+  active: string;
+}
+
+export interface SSHHostEntry {
+  alias: string;
+  hostname?: string;
+  user?: string;
+  port?: string;
+}
+
+export interface ShareStatus {
+  sharing: boolean;
+  addr?: string;
+  role: string;
+}
+
+export interface PeerInfo {
+  id: string;
+  name: string;
+  role: "permanent" | "temporary" | string;
+  online: boolean;
+  active_conn?: number;
+  created_at?: string;
+  last_seen_at?: string;
+  expires_at?: string;
+}
+
+export interface HostPeersResponse {
+  host: string;
+  share: ShareStatus;
+  peers: PeerInfo[];
+}
+
+export interface PairingKeyResult {
+  key: string;
+  kind: "permanent" | "temporary" | string;
+  addr: string;
+  expires_at: string;
+  ttl?: string;
+}
+
+export interface SkillSyncResult {
+  added: string[];
+  updated: string[];
+  removed: string[];
+  unchanged: string[];
+  conflicts: string[];
+}
+
 export interface GuideDoc {
   name: string;
   title: string;

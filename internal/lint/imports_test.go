@@ -27,23 +27,27 @@ func TestImportBoundaries(t *testing.T) {
 	rules := []boundaryRule{
 		{
 			dir:           "internal/store",
-			forbiddenPkgs: []string{"ctm/internal/okf", "ctm/internal/core", "ctm/internal/plugins"},
+			forbiddenPkgs: []string{"ctm/internal/okf", "ctm/internal/core", "ctm/internal/plugins", "ctm/internal/protocol", "ctm/internal/host", "ctm/internal/client", "ctm/internal/server"},
 		},
 		{
 			dir:           "internal/okf",
-			forbiddenPkgs: []string{"ctm/internal/store", "ctm/internal/core", "ctm/internal/plugins"},
+			forbiddenPkgs: []string{"ctm/internal/store", "ctm/internal/core", "ctm/internal/plugins", "ctm/internal/protocol", "ctm/internal/host", "ctm/internal/client", "ctm/internal/server"},
+		},
+		{
+			dir:           "internal/protocol",
+			forbiddenPkgs: []string{"ctm/internal/store", "ctm/internal/okf", "ctm/internal/core", "ctm/internal/plugins", "ctm/internal/host", "ctm/internal/client", "ctm/internal/server", "ctm/internal/cli", "ctm/internal/web"},
 		},
 		{
 			dir:           "internal/core",
-			forbiddenPkgs: []string{"ctm/internal/plugins", "ctm/internal/cli", "ctm/internal/web"},
+			forbiddenPkgs: []string{"ctm/internal/plugins", "ctm/internal/cli", "ctm/internal/web", "ctm/internal/protocol", "ctm/internal/host", "ctm/internal/client", "ctm/internal/server"},
 		},
 		{
 			dir:           "internal/cli",
-			forbiddenPkgs: []string{"ctm/internal/plugins"},
+			forbiddenPkgs: []string{"ctm/internal/plugins", "ctm/internal/core", "ctm/internal/store", "ctm/internal/host", "ctm/internal/server"},
 		},
 		{
 			dir:           "internal/web",
-			forbiddenPkgs: []string{"ctm/internal/plugins"},
+			forbiddenPkgs: []string{"ctm/internal/plugins", "ctm/internal/core", "ctm/internal/store", "ctm/internal/host", "ctm/internal/server"},
 			forbidStdYAML: true,
 		},
 	}

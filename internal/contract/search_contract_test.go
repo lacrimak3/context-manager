@@ -24,7 +24,9 @@ func seedContractHome(t *testing.T) core.Home {
 	homeDir := filepath.Join(root, "home")
 	t.Setenv("CTM_HOME", homeDir)
 	t.Setenv("CTM_SCOPE", "")
+	t.Setenv("CTM_HOSTS", filepath.Join(root, "hosts.json"))
 	t.Setenv("CTM_BINDINGS", filepath.Join(root, "bindings.json"))
+	t.Setenv("CTM_SKILLS_STATE", filepath.Join(root, "skills-state.json"))
 	t.Setenv("CTM_SKILL_TARGETS", filepath.Join(root, "agents"))
 	h := core.Home{Dir: homeDir}.WithPlugins(defaults.Registry())
 	if err := h.Open(); err != nil {
@@ -120,7 +122,7 @@ func runCLISearch(t *testing.T, args ...string) (int, core.EnrichedSearchResult,
 	t.Helper()
 	var out, stderr bytes.Buffer
 	full := append([]string{"search", "--json"}, args...)
-	code := cli.Run(context.Background(), full, &out, &stderr, defaults.Registry())
+	code := cli.Run(context.Background(), full, &out, &stderr, testCLIConfig(t))
 	if code != 0 {
 		return code, core.EnrichedSearchResult{}, stderr.String()
 	}
@@ -133,7 +135,7 @@ func runCLISearch(t *testing.T, args ...string) (int, core.EnrichedSearchResult,
 
 func runWebSearch(t *testing.T, h core.Home, params url.Values) (int, core.EnrichedSearchResult, string) {
 	t.Helper()
-	srv := &web.Web{Home: h}
+	srv := &web.Web{Manager: testManager(h)}
 	req := httptest.NewRequest(http.MethodGet, "/api/search?"+params.Encode(), nil)
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, req)

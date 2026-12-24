@@ -15,7 +15,6 @@ import (
 
 const (
 	KnowledgeRoot = "knowledge"
-	ignoreRules   = "/.ctm/\n/skills/vendor/\n"
 )
 
 type Store struct {
@@ -56,59 +55,26 @@ func (s Store) Open(initFiles func(Store) error) error {
 		KnowledgeRoot + "/workspaces",
 		"skills/own",
 		"skills/vendor",
-		".ctm",
+		".ctm/" + objectsDir,
+		".ctm/" + revsDir,
 	} {
 		if err := os.MkdirAll(s.Path(dir), 0755); err != nil {
 			return err
 		}
 	}
-	ignore := s.Path(".gitignore")
-	current, err := os.ReadFile(ignore)
-	if err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	missing := ""
-	for _, rule := range strings.Split(strings.TrimSpace(ignoreRules), "\n") {
-		if !strings.Contains("\n"+string(current)+"\n", "\n"+rule+"\n") {
-			missing += rule + "\n"
-		}
-	}
-	if missing != "" {
-		if len(current) > 0 && !strings.HasSuffix(string(current), "\n") {
-			missing = "\n" + missing
-		}
-		if err := os.WriteFile(ignore, append(current, missing...), 0644); err != nil {
-			return err
-		}
-	}
-	if _, err := os.Stat(s.Path(".git")); err == nil && missing != "" {
+	if _, err := os.Stat(s.State(headFile)); os.IsNotExist(err) {
 		unlock, err := s.Lock()
 		if err != nil {
 			return err
 		}
 		defer unlock()
-		return s.Commit("ctm 설정", ".gitignore")
-	} else if os.IsNotExist(err) {
-		unlock, err := s.Lock()
-		if err != nil {
-			return err
-		}
-		defer unlock()
-		if _, err := os.Stat(s.Path(".git")); os.IsNotExist(err) {
-			if initFiles != nil {
+		if _, err := os.Stat(s.State(headFile)); os.IsNotExist(err) {
+			if _, idxErr := os.Stat(s.Path(KnowledgeRoot + "/index.md")); os.IsNotExist(idxErr) && initFiles != nil {
 				if err := initFiles(s); err != nil {
 					return err
 				}
 			}
-			if _, err := s.Git(nil, "init", "-q", "-b", "main"); err != nil {
-				return err
-			}
-			if _, err := s.Git(nil, "add", "-A"); err != nil {
-				return err
-			}
-			if _, err := s.Git(nil, "commit", "-q", "--allow-empty", "-m", "ctm 시작"); err != nil {
-				return err
-			}
+			return s.initVCSUnlocked()
 		}
 	}
 	return nil

@@ -1,11 +1,12 @@
 package task
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 
 	"ctm/internal/cli"
-	"ctm/internal/core"
+	"ctm/internal/protocol"
 	"github.com/spf13/cobra"
 )
 
@@ -51,23 +52,34 @@ func (p *Plugin) RegisterCommands(root *cobra.Command, ctx cli.PluginContext) {
 		if err != nil {
 			return err
 		}
-		h, err := ctx.Open()
+		b, err := ctx.Client(cmd.Context())
 		if err != nil {
 			return err
 		}
-		all, err := h.Load(core.Scope{Spaces: []string{id}})
+		query := map[string][]string{"space": {id}}
+		if *nextOwner != "" {
+			query["owner"] = []string{*nextOwner}
+		}
+		raw, err := b.PluginCall(cmd.Context(), protocol.PluginCallRequest{
+			Plugin: "task",
+			Method: "GET",
+			Action: "next",
+			Query:  query,
+		})
 		if err != nil {
 			return ctx.WrapErr(err)
 		}
-		choice := Next(all, id, *nextOwner)
-		content := ""
-		base := ""
-		if choice.Task != nil {
-			if doc, err := h.Read(choice.Task.Path, id); err == nil {
-				content = doc.Source
-				base = doc.Base
-			}
+		var resp struct {
+			Choice  NextChoice `json:"choice"`
+			Base    string     `json:"base"`
+			Content string     `json:"content"`
 		}
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			return ctx.WrapErr(err)
+		}
+		choice := resp.Choice
+		content := resp.Content
+		base := resp.Base
 		return ctx.Print(*nextJSON, map[string]any{"choice": choice, "base": base, "content": content}, func() {
 			fmt.Fprintln(ctx.Out, choice.Reason)
 			for _, t := range choice.Candidates {

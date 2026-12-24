@@ -3,11 +3,14 @@ package core
 import (
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	git "github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/object"
 )
 
 func testHome(t *testing.T) Home {
@@ -60,26 +63,23 @@ func gitRepo(t *testing.T, files map[string]string) string {
 	for rel, content := range files {
 		check(t, writeFile(filepath.Join(dir, filepath.FromSlash(rel)), content))
 	}
-	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"add", "-A"}, {"commit", "-q", "-m", "init"}} {
-		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@t"}, args...)...)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-	}
+	repo, err := git.PlainInitWithOptions(dir, &git.PlainInitOptions{
+		InitOptions: git.InitOptions{DefaultBranch: plumbing.NewBranchReferenceName("main")},
+	})
+	check(t, err)
+	wt, err := repo.Worktree()
+	check(t, err)
+	_, err = wt.Add(".")
+	check(t, err)
+	_, err = wt.Commit("init", &git.CommitOptions{
+		Author: &object.Signature{Name: "t", Email: "t@t", When: time.Now()},
+	})
+	check(t, err)
 	return dir
 }
 
 func skillFile(name, description string) string {
 	return "---\nname: " + name + "\ndescription: " + description + "\n---\n\n본문\n"
-}
-
-func linked(target, name string) bool {
-	info, err := os.Lstat(filepath.Join(target, name))
-	if err != nil || info.Mode()&os.ModeSymlink == 0 {
-		return false
-	}
-	_, err = os.Stat(filepath.Join(target, name, "SKILL.md"))
-	return err == nil
 }
 
 func TestScopesAndOKFPaths(t *testing.T) {
@@ -201,15 +201,27 @@ func TestValidateHistoryRevertAndSkills(t *testing.T) {
 		t.Fatalf("revert did not restore previous body:\n%s", reverted.Body)
 	}
 
-	targets, _ := skillTargets()
-	agents, claude, gemini := targets[0], targets[1], targets[2]
 	_, err = h.SkillNew("deploy", "배포 절차. 배포할 때 사용한다.")
 	check(t, err)
 	_, err = h.SkillSet([]string{"deploy"}, true, false)
 	check(t, err)
-	if !linked(claude, "deploy") || !linked(gemini, "deploy") {
-		t.Fatal("an enabled own skill is linked")
+	checkEnabled := func(id string, want bool) {
+		t.Helper()
+		sources, serr := h.Skills()
+		check(t, serr)
+		for _, src := range sources {
+			for _, sk := range src.Skills {
+				if sk.ID == id {
+					equal(t, sk.Enabled, want)
+					return
+				}
+			}
+		}
+		if want {
+			t.Fatalf("skill %s not found", id)
+		}
 	}
+	checkEnabled("own/deploy", true)
 
 	origin := gitRepo(t, map[string]string{
 		"skills/engineering/tdd/SKILL.md": skillFile("tdd", "테스트 먼저 작성한다."),
@@ -220,17 +232,16 @@ func TestValidateHistoryRevertAndSkills(t *testing.T) {
 	equal(t, len(source.Skills), 1)
 	_, err = h.SkillSet([]string{"pack/tdd"}, true, false)
 	check(t, err)
-	if !linked(agents, "tdd") {
-		t.Fatal("enabled vendor skill is linked")
-	}
+	checkEnabled("pack/tdd", true)
 	forked, err := h.SkillFork("pack/tdd")
 	check(t, err)
 	equal(t, forked.Path, "skills/own/tdd")
 	equal(t, forked.Absolute, h.path("skills/own/tdd"))
 	check(t, h.SkillRemove("pack"))
-	if exists(h, "skills/vendor/pack") || !linked(agents, "tdd") {
-		t.Fatal("removing a source keeps forked own skills")
+	if exists(h, "skills/vendor/pack") {
+		t.Fatal("removing a source must delete vendor dir")
 	}
+	checkEnabled("own/tdd", true)
 }
 
 func TestDeleteFolderAndPluginRegistry(t *testing.T) {

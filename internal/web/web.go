@@ -18,7 +18,8 @@ import (
 	"sync"
 	"time"
 
-	"ctm/internal/core"
+	"ctm/internal/client"
+	"ctm/internal/protocol"
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/extension"
 )
@@ -46,19 +47,14 @@ type HelpPage struct {
 }
 
 type Web struct {
-	Home     core.Home
+	Manager  *client.Manager
 	Help     []HelpPage
 	BasePath string
 
-	initOnce     sync.Once
-	base         string
-	baseErr      error
-	indexHTML    []byte
-	eventsMu     sync.Mutex
-	eventSubs    map[chan string]struct{}
-	eventWatcher bool
-	eventLastRev string
-	stopEvents   chan struct{}
+	initOnce  sync.Once
+	base      string
+	baseErr   error
+	indexHTML []byte
 }
 
 type object = map[string]any
@@ -119,6 +115,16 @@ func reply(w http.ResponseWriter, status int, value any) {
 	_ = json.NewEncoder(w).Encode(value)
 }
 
+func requestHostID(r *http.Request) string {
+	if h := strings.TrimSpace(r.URL.Query().Get("host")); h != "" {
+		return h
+	}
+	if h := strings.TrimSpace(r.Header.Get("X-CTM-Host")); h != "" {
+		return h
+	}
+	return client.LocalHostID
+}
+
 func (web *Web) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	if err := web.ensureInit(); err != nil {
@@ -169,8 +175,9 @@ func (web *Web) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusNotFound, object{"error": "대상 없음"})
 		return
 	}
+	hostID := requestHostID(r)
 	if operation == "events" && r.Method == http.MethodGet {
-		web.serveEvents(w, r)
+		web.serveEvents(w, r, hostID)
 		return
 	}
 	var body []byte
@@ -188,26 +195,30 @@ func (web *Web) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusMethodNotAllowed, object{"error": "지원하지 않는 요청"})
 		return
 	}
-	value, err := web.api(r.Method, operation, r.URL.Query(), body)
+	value, err := web.api(r.Context(), hostID, r.Method, operation, r.URL.Query(), body)
 	if err != nil {
 		status, code := http.StatusBadRequest, "failed"
 		payload := object{"error": err.Error()}
 		switch {
-		case errors.Is(err, core.ErrNotFound):
+		case errors.Is(err, protocol.ErrNotFound):
 			status, code = http.StatusNotFound, "not_found"
-		case errors.Is(err, core.ErrConflict):
+		case errors.Is(err, protocol.ErrUnauthorized):
+			status, code = http.StatusUnauthorized, "unauthorized"
+		case errors.Is(err, protocol.ErrForbidden):
+			status, code = http.StatusForbidden, "forbidden"
+		case errors.Is(err, protocol.ErrConflict):
 			status, code = http.StatusConflict, "conflict"
-			var ce *core.ConflictError
-			if errors.As(err, &ce) && len(ce.Conflicts) > 0 {
-				payload["conflicts"] = ce.Conflicts
+			var pe *protocol.Error
+			if errors.As(err, &pe) && len(pe.Conflicts) > 0 {
+				payload["conflicts"] = pe.Conflicts
 			}
-		case errors.Is(err, core.ErrWriteBlocked):
+		case errors.Is(err, protocol.ErrWriteBlocked):
 			status, code = http.StatusConflict, "write_blocked"
-			var we *core.WriteBlockedError
-			if errors.As(err, &we) && len(we.Issues) > 0 {
-				payload["issues"] = we.Issues
+			var pe *protocol.Error
+			if errors.As(err, &pe) && len(pe.Issues) > 0 {
+				payload["issues"] = pe.Issues
 			}
-		case errors.Is(err, core.ErrSkillConflict):
+		case errors.Is(err, protocol.ErrSkillConflict):
 			status, code = http.StatusConflict, "skill_conflict"
 		}
 		payload["code"] = code
@@ -216,92 +227,29 @@ func (web *Web) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reply(w, http.StatusOK, value)
-	if r.Method == http.MethodPost {
-		web.notifyRevision()
-	}
 }
 
-func (web *Web) broadcastRevisionLocked(rev string) {
-	for ch := range web.eventSubs {
-		select {
-		case ch <- rev:
-		default:
-			select {
-			case <-ch:
-			default:
-			}
-			select {
-			case ch <- rev:
-			default:
-			}
-		}
-	}
-}
-
-func (web *Web) notifyRevision() {
-	rev := web.Home.Revision()
-	if rev == "" {
-		return
-	}
-	web.eventsMu.Lock()
-	changed := rev != web.eventLastRev
-	web.eventLastRev = rev
-	if changed {
-		web.broadcastRevisionLocked(rev)
-	}
-	web.eventsMu.Unlock()
-}
-
-func (web *Web) ensureEventWatcherLocked() {
-	if web.eventWatcher {
-		return
-	}
-	web.eventWatcher = true
-	go func() {
-		ticker := time.NewTicker(time.Second)
-		defer ticker.Stop()
-		for range ticker.C {
-			web.eventsMu.Lock()
-			active := len(web.eventSubs) > 0
-			if !active {
-				web.eventWatcher = false
-				web.eventsMu.Unlock()
-				return
-			}
-			web.eventsMu.Unlock()
-			web.notifyRevision()
-		}
-	}()
-}
-
-func (web *Web) serveEvents(w http.ResponseWriter, r *http.Request) {
+func (web *Web) serveEvents(w http.ResponseWriter, r *http.Request, hostID string) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		reply(w, http.StatusInternalServerError, object{"error": "스트림을 지원하지 않습니다"})
 		return
 	}
+	b, _, err := web.Manager.Open(r.Context(), hostID)
+	if err != nil {
+		reply(w, http.StatusBadGateway, object{"error": err.Error()})
+		return
+	}
+	ch, err := b.SubscribeRevision(r.Context())
+	if err != nil {
+		reply(w, http.StatusBadGateway, object{"error": err.Error()})
+		return
+	}
+
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
-
-	rev := web.Home.Revision()
-	ch := make(chan string, 1)
-	web.eventsMu.Lock()
-	if web.eventSubs == nil {
-		web.eventSubs = make(map[chan string]struct{})
-	}
-	web.eventSubs[ch] = struct{}{}
-	if rev != "" {
-		web.eventLastRev = rev
-	}
-	web.ensureEventWatcherLocked()
-	web.eventsMu.Unlock()
-	defer func() {
-		web.eventsMu.Lock()
-		delete(web.eventSubs, ch)
-		web.eventsMu.Unlock()
-	}()
 
 	writeEvent := func(value string) bool {
 		if _, err := io.WriteString(w, "event: revision\ndata: "+value+"\n\n"); err != nil {
@@ -310,6 +258,8 @@ func (web *Web) serveEvents(w http.ResponseWriter, r *http.Request) {
 		flusher.Flush()
 		return true
 	}
+
+	rev, _ := b.Revision(r.Context())
 	if !writeEvent(rev) {
 		return
 	}
@@ -319,9 +269,10 @@ func (web *Web) serveEvents(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
-		case <-web.stopEvents:
-			return
-		case nextRev := <-ch:
+		case nextRev, ok := <-ch:
+			if !ok {
+				return
+			}
 			if !writeEvent(nextRev) {
 				return
 			}
@@ -350,8 +301,7 @@ func parseMetaQuery(values []string) (map[string][]string, error) {
 	return out, nil
 }
 
-func (web *Web) api(method, operation string, q url.Values, body []byte) (any, error) {
-	h := web.Home
+func (web *Web) api(ctx context.Context, hostID, method, operation string, q url.Values, body []byte) (any, error) {
 	post := method == http.MethodPost
 	get := q.Get
 	decode := func(target any) error {
@@ -361,38 +311,164 @@ func (web *Web) api(method, operation string, q url.Values, body []byte) (any, e
 		return nil
 	}
 
+	switch {
+	case operation == "hosts" && !post:
+		hosts, defID, err := web.Manager.ListHosts(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return object{"hosts": hosts, "default": defID, "active": hostID}, nil
+	case operation == "hosts/default" && post:
+		var req struct {
+			ID string `json:"id"`
+		}
+		if err := decode(&req); err != nil {
+			return nil, err
+		}
+		if err := web.Manager.SetDefaultHost(req.ID); err != nil {
+			return nil, err
+		}
+		return object{"default": req.ID}, nil
+	case operation == "hosts/connect-pair" && post:
+		var req struct {
+			Name string `json:"name"`
+			Key  string `json:"key"`
+		}
+		if err := decode(&req); err != nil {
+			return nil, err
+		}
+		cfg, err := web.Manager.ConnectPair(ctx, req.Name, req.Key)
+		if err != nil {
+			return nil, err
+		}
+		return cfg, nil
+	case operation == "hosts/connect-ssh" && post:
+		var req struct {
+			Name    string `json:"name"`
+			SSHHost string `json:"ssh_host"`
+		}
+		if err := decode(&req); err != nil {
+			return nil, err
+		}
+		cfg, err := web.Manager.ConnectSSH(ctx, req.Name, req.SSHHost)
+		if err != nil {
+			return nil, err
+		}
+		return cfg, nil
+	case operation == "hosts/remove" && post:
+		var req struct {
+			ID string `json:"id"`
+		}
+		if err := decode(&req); err != nil {
+			return nil, err
+		}
+		if err := web.Manager.RemoveHost(req.ID); err != nil {
+			return nil, err
+		}
+		return object{"removed": req.ID}, nil
+	case operation == "ssh-hosts" && !post:
+		return object{"hosts": web.Manager.ListSSHHosts()}, nil
+	case operation == "skill-sync" && post:
+		var req struct {
+			Replace bool `json:"replace"`
+		}
+		if len(bytes.TrimSpace(body)) > 0 {
+			if err := decode(&req); err != nil {
+				return nil, err
+			}
+		}
+		return web.Manager.SyncSkills(ctx, hostID, req.Replace)
+	}
+
+	b, resolvedHost, err := web.Manager.Open(ctx, hostID)
+	if err != nil {
+		return nil, err
+	}
+
+	switch {
+	case operation == "host-peers" && !post:
+		st, err := b.ShareStatus(ctx)
+		if err != nil {
+			return nil, err
+		}
+		peers := []protocol.PeerInfo{}
+		if st.Role != "temporary" {
+			list, err := b.ListPeers(ctx)
+			if err == nil {
+				peers = list
+			}
+		}
+		return object{"host": resolvedHost, "share": st, "peers": peers}, nil
+	case operation == "host-share" && post:
+		var req struct {
+			On bool `json:"on"`
+		}
+		if err := decode(&req); err != nil {
+			return nil, err
+		}
+		if req.On {
+			return b.StartSharing(ctx)
+		}
+		return b.StopSharing(ctx)
+	case operation == "host-pair-key" && post:
+		var req protocol.IssuePairingKeyRequest
+		if len(bytes.TrimSpace(body)) > 0 {
+			if err := decode(&req); err != nil {
+				return nil, err
+			}
+		}
+		return b.IssuePairingKey(ctx, req)
+	case operation == "host-peer-revoke" && post:
+		var req struct {
+			PeerID string `json:"peer_id"`
+		}
+		if err := decode(&req); err != nil {
+			return nil, err
+		}
+		if err := b.RevokePeer(ctx, req.PeerID); err != nil {
+			return nil, err
+		}
+		return object{"peer_id": req.PeerID}, nil
+	}
+
 	if rest, ok := strings.CutPrefix(operation, "plugins/"); ok {
 		name, action, hasAction := strings.Cut(strings.TrimRight(rest, "/"), "/")
 		if !hasAction || name == "" || action == "" {
-			return nil, core.ErrNotFound
+			return nil, protocol.ErrNotFound
 		}
-		p := h.Plugins.ByName(name)
-		wp, ok := p.(core.WebPlugin)
-		if !ok {
-			return nil, core.ErrNotFound
-		}
-		return wp.HandleWeb(h, core.WebRequest{
+		raw, err := b.PluginCall(ctx, protocol.PluginCallRequest{
+			Plugin: name,
 			Method: method,
 			Action: action,
-			Query:  get,
+			Query:  q,
 			Body:   body,
 		})
+		if err != nil {
+			return nil, err
+		}
+		var out any
+		if len(raw) > 0 {
+			if err := json.Unmarshal(raw, &out); err != nil {
+				return nil, err
+			}
+		}
+		return out, nil
 	}
 
 	switch {
 	case operation == "overview" && !post:
-		return h.Overview()
+		return b.Overview(ctx)
 	case operation == "tree" && !post:
-		space, err := core.ParseSpace(get("id"))
+		space, err := protocol.ParseSpace(get("id"))
 		if err != nil {
 			return nil, err
 		}
-		return h.WorkspaceTree(space)
+		return b.WorkspaceTree(ctx, space)
 	case operation == "docs" && !post:
-		scope := core.Scope{All: true}
+		scope := protocol.Scope{All: true}
 		if id := strings.TrimSpace(get("scope")); id != "" && id != "all" {
 			var err error
-			if scope, err = core.ParseScope(id); err != nil {
+			if scope, err = protocol.ParseScope(id); err != nil {
 				return nil, err
 			}
 		}
@@ -407,7 +483,7 @@ func (web *Web) api(method, operation string, q url.Values, body []byte) (any, e
 		if raw := strings.TrimSpace(get("tag")); raw != "" {
 			tags = strings.Split(raw, ",")
 		}
-		return h.ListWithTrust(core.ListOptions{
+		return b.List(ctx, protocol.ListOptions{
 			Scope:     scope,
 			Dir:       get("dir"),
 			Types:     types,
@@ -415,16 +491,17 @@ func (web *Web) api(method, operation string, q url.Values, body []byte) (any, e
 			Tags:      tags,
 			Meta:      metaFilters,
 			Recursive: get("recursive") == "1",
-		}, get("trust"))
+			Trust:     get("trust"),
+		})
 	case operation == "doc" && !post:
-		detail, err := h.ReadDetail(get("path"), "")
+		detail, err := b.ReadDetail(ctx, get("path"), "")
 		if err != nil {
 			return nil, err
 		}
 		doc := detail.Doc
 		sources := doc.Sources
 		if sources == nil {
-			sources = []core.SourceRef{}
+			sources = []protocol.SourceRef{}
 		}
 		result := object{
 			"path":              doc.Path,
@@ -460,17 +537,11 @@ func (web *Web) api(method, operation string, q url.Values, body []byte) (any, e
 		}
 		return result, nil
 	case operation == "doc-save" && post:
-		var request struct {
-			Path    string `json:"path"`
-			Content string `json:"content"`
-			Base    string `json:"base"`
-			By      string `json:"by"`
-			Verify  bool   `json:"verify"`
-		}
+		var request protocol.SaveRawDocRequest
 		if err := decode(&request); err != nil {
 			return nil, err
 		}
-		doc, err := h.SaveRawDoc(request.Path, request.Content, request.Base, request.By, request.Verify)
+		doc, err := b.SaveRawDoc(ctx, request)
 		if err != nil {
 			return nil, err
 		}
@@ -478,7 +549,7 @@ func (web *Web) api(method, operation string, q url.Values, body []byte) (any, e
 	case operation == "doc-update" && post:
 		var request struct {
 			Path string `json:"path"`
-			core.DocInput
+			protocol.DocInput
 		}
 		if err := decode(&request); err != nil {
 			return nil, err
@@ -486,70 +557,58 @@ func (web *Web) api(method, operation string, q url.Values, body []byte) (any, e
 		if strings.TrimSpace(request.By) == "" {
 			request.By = "human"
 		}
-		doc, err := h.UpdateDoc(request.Path, request.DocInput)
+		doc, err := b.UpdateDoc(ctx, protocol.UpdateDocRequest{Path: request.Path, Input: request.DocInput})
 		if err != nil {
 			return nil, err
 		}
 		return object{"path": doc.Path, "status": doc.Status, "trust": doc.Trust, "demoted": doc.Demoted, "base": doc.Base, "warnings": doc.Warnings}, nil
 	case operation == "doc-create" && post:
-		var request struct {
-			Space  string         `json:"space"`
-			Path   string         `json:"path"`
-			Type   string         `json:"type"`
-			Title  string         `json:"title"`
-			Status string         `json:"status"`
-			Body   string         `json:"body"`
-			By     string         `json:"by"`
-			Meta   map[string]any `json:"meta"`
-		}
+		var request protocol.CreateDocRequest
 		if err := decode(&request); err != nil {
 			return nil, err
 		}
-		space := strings.TrimSpace(request.Space)
-		if space == "shared" {
-			space = ""
+		request.Space = strings.TrimSpace(request.Space)
+		if request.Space == "shared" {
+			request.Space = ""
 		}
-		doc, err := h.CreateDoc(space, request.Path, request.Type, request.Title, request.Status, request.Body, request.By, request.Meta)
+		doc, err := b.CreateDoc(ctx, request)
 		if err != nil {
 			return nil, err
 		}
 		return object{"path": doc.Path, "title": doc.Title, "type": doc.Type, "status": doc.Status, "warnings": doc.Warnings}, nil
 	case operation == "folder-create" && post:
-		var request struct {
-			Space string `json:"space"`
-			Path  string `json:"path"`
-		}
+		var request protocol.SpacePathRequest
 		if err := decode(&request); err != nil {
 			return nil, err
 		}
-		space := strings.TrimSpace(request.Space)
-		if space == "shared" {
-			space = ""
+		request.Space = strings.TrimSpace(request.Space)
+		if request.Space == "shared" {
+			request.Space = ""
 		}
-		created, err := h.CreateFolder(space, request.Path)
+		created, err := b.CreateFolder(ctx, request)
 		if err != nil {
 			return nil, err
 		}
 		return object{"path": created}, nil
 	case operation == "doc-history" && !post:
-		entries, err := h.History("", get("path"), 50)
+		entries, err := b.History(ctx, protocol.HistoryRequest{Path: get("path"), Limit: 50})
 		if err != nil {
 			return nil, err
 		}
 		return object{"entries": entries}, nil
 	case operation == "doc-diff" && !post:
 		if fromID, toID := get("from"), get("to"); fromID != "" && toID != "" {
-			fromEntry, toEntry, diff, err := h.DocRangeDiff(get("path"), fromID, toID)
+			res, err := b.DocRangeDiff(ctx, get("path"), fromID, toID)
 			if err != nil {
 				return nil, err
 			}
-			return object{"from": fromEntry, "to": toEntry, "diff": diff}, nil
+			return object{"from": res.From, "to": res.To, "diff": res.Diff}, nil
 		}
-		entry, diff, err := h.DocCommitDiff(get("path"), get("id"))
+		res, err := b.DocCommitDiff(ctx, get("path"), get("id"))
 		if err != nil {
 			return nil, err
 		}
-		return object{"entry": entry, "diff": diff}, nil
+		return object{"entry": res.Entry, "diff": res.Diff}, nil
 	case operation == "doc-verify" && post:
 		var request struct {
 			Path       string `json:"path"`
@@ -564,7 +623,12 @@ func (web *Web) api(method, operation string, q url.Values, body []byte) (any, e
 		if by == "" {
 			by = "human"
 		}
-		doc, err := h.VerifyDoc(request.Path, "", by, request.StaleAfter, request.Reason)
+		doc, err := b.VerifyDoc(ctx, protocol.VerifyDocRequest{
+			Target:     request.Path,
+			By:         by,
+			StaleAfter: request.StaleAfter,
+			Reason:     request.Reason,
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -577,7 +641,7 @@ func (web *Web) api(method, operation string, q url.Values, body []byte) (any, e
 		if err := decode(&request); err != nil {
 			return nil, err
 		}
-		doc, err := h.UnverifyDoc(request.Path, "", request.Reason)
+		doc, err := b.UnverifyDoc(ctx, protocol.TargetReasonRequest{Target: request.Path, Reason: request.Reason})
 		if err != nil {
 			return nil, err
 		}
@@ -591,7 +655,11 @@ func (web *Web) api(method, operation string, q url.Values, body []byte) (any, e
 		if err := decode(&request); err != nil {
 			return nil, err
 		}
-		doc, err := h.DeprecateDoc(request.Path, "", request.SupersededBy, request.Reason)
+		doc, err := b.DeprecateDoc(ctx, protocol.TargetReasonRequest{
+			Target:       request.Path,
+			SupersededBy: request.SupersededBy,
+			Reason:       request.Reason,
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -604,7 +672,7 @@ func (web *Web) api(method, operation string, q url.Values, body []byte) (any, e
 		if err := decode(&request); err != nil {
 			return nil, err
 		}
-		doc, err := h.RestoreDoc(request.Path, "", request.Reason)
+		doc, err := b.RestoreDoc(ctx, protocol.TargetReasonRequest{Target: request.Path, Reason: request.Reason})
 		if err != nil {
 			return nil, err
 		}
@@ -614,20 +682,20 @@ func (web *Web) api(method, operation string, q url.Values, body []byte) (any, e
 		if err := decode(&request); err != nil {
 			return nil, err
 		}
-		rel, err := h.DeleteDoc(request.Path, "", "웹에서 삭제")
+		rel, err := b.DeleteDoc(ctx, protocol.SpacePathRequest{Path: request.Path})
 		return object{"path": rel}, err
 	case operation == "folder-delete" && post:
 		var request struct{ Path string }
 		if err := decode(&request); err != nil {
 			return nil, err
 		}
-		rel, err := h.DeleteFolder(request.Path, "", "웹에서 삭제")
+		rel, err := b.DeleteFolder(ctx, protocol.SpacePathRequest{Path: request.Path})
 		return object{"path": rel}, err
 	case operation == "search" && !post:
-		scope := core.Scope{All: true}
+		scope := protocol.Scope{All: true}
 		if id := get("scope"); id != "" && id != "all" {
 			var err error
-			if scope, err = core.ParseScope(id); err != nil {
+			if scope, err = protocol.ParseScope(id); err != nil {
 				return nil, err
 			}
 		}
@@ -650,7 +718,7 @@ func (web *Web) api(method, operation string, q url.Values, body []byte) (any, e
 			}
 			limit = n
 		}
-		return h.Search(core.SearchOptions{
+		return b.Search(ctx, protocol.SearchOptions{
 			Query:             get("q"),
 			Scope:             scope,
 			Types:             types,
@@ -664,10 +732,10 @@ func (web *Web) api(method, operation string, q url.Values, body []byte) (any, e
 			Limit:             limit,
 		})
 	case operation == "search-suggest" && !post:
-		scope := core.Scope{All: true}
+		scope := protocol.Scope{All: true}
 		if id := get("scope"); id != "" && id != "all" {
 			var err error
-			if scope, err = core.ParseScope(id); err != nil {
+			if scope, err = protocol.ParseScope(id); err != nil {
 				return nil, err
 			}
 		}
@@ -679,7 +747,7 @@ func (web *Web) api(method, operation string, q url.Values, body []byte) (any, e
 			}
 			limit = n
 		}
-		items, err := h.Suggest(core.SuggestOptions{
+		items, err := b.Suggest(ctx, protocol.SuggestOptions{
 			Scope:  scope,
 			Field:  get("field"),
 			Key:    get("key"),
@@ -691,21 +759,21 @@ func (web *Web) api(method, operation string, q url.Values, body []byte) (any, e
 		}
 		return object{"items": items}, nil
 	case operation == "attention-count" && !post:
-		report, err := h.Attention(core.Scope{All: true})
+		report, err := b.Attention(ctx, protocol.Scope{All: true})
 		if err != nil {
 			return nil, err
 		}
 		return object{"count": report.Count()}, nil
 	case operation == "attention" && !post:
-		report, err := h.Attention(core.Scope{All: true})
+		report, err := b.Attention(ctx, protocol.Scope{All: true})
 		if err != nil {
 			return nil, err
 		}
-		report.History, err = h.History("", "", 20)
+		report.History, err = b.History(ctx, protocol.HistoryRequest{Limit: 20})
 		if err != nil {
 			return nil, err
 		}
-		issues, err := h.Validate(core.Scope{All: true}, true)
+		issues, err := b.Validate(ctx, protocol.ValidateRequest{Scope: protocol.Scope{All: true}, CheckDrift: true})
 		if err != nil {
 			return nil, err
 		}
@@ -717,27 +785,37 @@ func (web *Web) api(method, operation string, q url.Values, body []byte) (any, e
 		}, nil
 	case operation == "history-diff" && !post:
 		if source := get("skill"); source != "" {
-			diff, err := h.SkillDiff(source)
+			diff, err := b.SkillDiff(ctx, source)
 			return object{"diff": diff}, err
 		}
-		entry, diff, err := h.CommitDiff(get("id"))
-		return object{"entry": entry, "diff": diff}, err
+		res, err := b.CommitDiff(ctx, get("id"))
+		if err != nil {
+			return nil, err
+		}
+		return object{"entry": res.Entry, "diff": res.Diff}, nil
 	case operation == "history-revert" && post:
 		var request struct{ ID string }
 		if err := decode(&request); err != nil {
 			return nil, err
 		}
-		entry, err := h.RevertCommit(request.ID)
+		entry, err := b.RevertCommit(ctx, request.ID)
 		return object{"entry": entry}, err
 	case operation == "guides" && !post:
 		if name := strings.TrimSpace(get("name")); name != "" {
-			g, ok := h.Plugins.Guide(name)
+			g, ok, err := b.Guide(ctx, name)
+			if err != nil {
+				return nil, err
+			}
 			if !ok {
-				return nil, core.ErrNotFound
+				return nil, protocol.ErrNotFound
 			}
 			return g, nil
 		}
-		return object{"guides": h.Plugins.Guides()}, nil
+		guides, err := b.Guides(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return object{"guides": guides}, nil
 	case operation == "help" && !post:
 		corePages := []HelpPage{}
 		cmdsByPlugin := map[string][]HelpPage{}
@@ -752,33 +830,39 @@ func (web *Web) api(method, operation string, q url.Values, body []byte) (any, e
 			}
 			cmdsByPlugin[page.Plugin] = append(cmdsByPlugin[page.Plugin], page)
 		}
+		pluginsMeta, err := b.PluginsMeta(ctx)
+		if err != nil {
+			return nil, err
+		}
+		guides, err := b.Guides(ctx)
+		if err != nil {
+			return nil, err
+		}
+		bg, err := b.BuiltinGuides(ctx, "")
+		if err != nil {
+			return nil, err
+		}
 		type pluginHelp struct {
-			Name        string         `json:"name"`
-			Title       string         `json:"title,omitempty"`
-			Description string         `json:"description,omitempty"`
-			Guide       *core.GuideDoc `json:"guide,omitempty"`
-			Commands    []HelpPage     `json:"commands,omitempty"`
+			Name        string             `json:"name"`
+			Title       string             `json:"title,omitempty"`
+			Description string             `json:"description,omitempty"`
+			Guide       *protocol.GuideDoc `json:"guide,omitempty"`
+			Commands    []HelpPage         `json:"commands,omitempty"`
 		}
 		pluginHelps := []pluginHelp{}
 		seen := map[string]bool{}
-		for _, p := range h.Plugins.Plugins() {
-			name := p.Name()
-			g := p.Guide()
-			if g.Name == "" {
-				g.Name = name
-			}
+		for _, pm := range pluginsMeta {
 			entry := pluginHelp{
-				Name:     name,
-				Commands: cmdsByPlugin[name],
+				Name:     pm.Name,
+				Commands: cmdsByPlugin[pm.Name],
 			}
-			if g.Content != "" || g.Title != "" {
-				gc := g
-				entry.Guide = &gc
-				entry.Title = g.Title
-				entry.Description = g.Description
+			if pm.Guide != nil {
+				entry.Guide = pm.Guide
+				entry.Title = pm.Guide.Title
+				entry.Description = pm.Guide.Description
 			}
 			pluginHelps = append(pluginHelps, entry)
-			seen[name] = true
+			seen[pm.Name] = true
 		}
 		for _, name := range extraOrder {
 			if !seen[name] {
@@ -790,33 +874,37 @@ func (web *Web) api(method, operation string, q url.Values, body []byte) (any, e
 		}
 		return object{
 			"pages":       corePages,
-			"setup":       core.Setup(),
-			"start_guide": core.Guide("start", ""),
-			"guides":      h.Plugins.Guides(),
+			"setup":       bg.Setup,
+			"start_guide": bg.StartGuide,
+			"guides":      guides,
 			"plugins":     pluginHelps,
 		}, nil
 	case operation == "start-preview" && !post:
 		ws := strings.TrimSpace(get("scope"))
+		bg, err := b.BuiltinGuides(ctx, ws)
+		if err != nil {
+			return nil, err
+		}
 		if ws == "" {
 			return object{
 				"workspace": "",
 				"command":   "ctm start --scope <워크스페이스>",
-				"content":   core.Guide("start", ""),
+				"content":   bg.StartGuide,
 			}, nil
 		}
-		summary, err := h.Start(ws)
+		summary, err := b.Start(ctx, ws)
 		if err != nil {
 			return nil, err
 		}
 		return object{
 			"workspace": ws,
 			"command":   "ctm start --scope " + ws,
-			"content":   core.FormatStart(summary, core.Guide("start", ws)),
+			"content":   protocol.FormatStart(summary, bg.StartGuide),
 		}, nil
 	case operation == "skill-browse" && !post:
-		return h.SkillBrowse(get("path"))
+		return b.SkillBrowse(ctx, get("path"))
 	case operation == "skill-file" && !post:
-		file, err := h.ReadSkillFile(get("path"))
+		file, err := b.ReadSkillFile(ctx, get("path"))
 		if err != nil {
 			return nil, err
 		}
@@ -826,33 +914,33 @@ func (web *Web) api(method, operation string, q url.Values, body []byte) (any, e
 		}
 		return result, nil
 	case operation == "skill-folders" && !post:
-		folders, err := h.SkillFolders()
+		folders, err := b.SkillFolders(ctx)
 		return object{"folders": folders}, err
 	case operation == "skill-mkdir" && post:
 		var request struct{ Path string }
 		if err := decode(&request); err != nil {
 			return nil, err
 		}
-		return object{"path": request.Path}, h.SkillMkdir(request.Path)
+		return object{"path": request.Path}, b.SkillMkdir(ctx, request.Path)
 	case operation == "skill-rmdir" && post:
 		var request struct{ Path string }
 		if err := decode(&request); err != nil {
 			return nil, err
 		}
-		return object{"path": request.Path}, h.SkillRmdir(request.Path)
+		return object{"path": request.Path}, b.SkillRmdir(ctx, request.Path)
 	case operation == "skill-move" && post:
 		var request struct{ From, To string }
 		if err := decode(&request); err != nil {
 			return nil, err
 		}
-		destination, err := h.SkillMove(request.From, request.To)
+		destination, err := b.SkillMove(ctx, request.From, request.To)
 		return object{"path": destination}, err
 	case operation == "skill-fork" && post:
 		var request struct{ ID string }
 		if err := decode(&request); err != nil {
 			return nil, err
 		}
-		forked, err := h.SkillFork(request.ID)
+		forked, err := b.SkillFork(ctx, request.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -866,35 +954,49 @@ func (web *Web) api(method, operation string, q url.Values, body []byte) (any, e
 		if err := decode(&request); err != nil {
 			return nil, err
 		}
-		skills, err := h.SkillSet(request.IDs, request.On, request.Replace)
-		return object{"skills": skills}, err
+		skills, err := b.SkillSet(ctx, request.IDs, request.On, request.Replace)
+		if err != nil {
+			return nil, err
+		}
+		_, _ = web.Manager.SyncSkills(ctx, resolvedHost, request.Replace)
+		return object{"skills": skills}, nil
 	case operation == "skill-add" && post:
 		var request struct{ URL, Name string }
 		if err := decode(&request); err != nil {
 			return nil, err
 		}
-		return h.SkillAdd(request.URL, request.Name)
+		return b.SkillAdd(ctx, request.URL, request.Name)
 	case operation == "skill-remove" && post:
 		var request struct{ Source string }
 		if err := decode(&request); err != nil {
 			return nil, err
 		}
-		return object{"source": request.Source}, h.SkillRemove(request.Source)
+		if err := b.SkillRemove(ctx, request.Source); err != nil {
+			return nil, err
+		}
+		_, _ = web.Manager.SyncSkills(ctx, resolvedHost, false)
+		return object{"source": request.Source}, nil
 	case operation == "skill-fetch" && post:
 		var request struct{ Source string }
 		if err := decode(&request); err != nil {
 			return nil, err
 		}
-		updates, err := h.SkillFetch(request.Source)
+		updates, err := b.SkillFetch(ctx, request.Source)
 		return object{"updates": updates}, err
 	case operation == "skill-resolve" && post:
 		var request struct{ Source, Action string }
 		if err := decode(&request); err != nil {
 			return nil, err
 		}
-		return object{"source": request.Source}, h.SkillResolve(request.Source, request.Action)
+		if err := b.SkillResolve(ctx, request.Source, request.Action); err != nil {
+			return nil, err
+		}
+		if request.Action == "apply" {
+			_, _ = web.Manager.SyncSkills(ctx, resolvedHost, false)
+		}
+		return object{"source": request.Source}, nil
 	}
-	return nil, core.ErrNotFound
+	return nil, protocol.ErrNotFound
 }
 
 func metaFields(meta map[string]any) []object {
@@ -926,33 +1028,32 @@ func metaFields(meta map[string]any) []object {
 	return fields
 }
 
-func Serve(ctx context.Context, h core.Home, host string, port int, basePath string, help []HelpPage, ready func(string)) error {
+func Serve(ctx context.Context, mgr *client.Manager, host string, port int, basePath string, help []HelpPage, ready func(string)) error {
 	base, err := NormalizeBasePath(basePath)
 	if err != nil {
 		return err
 	}
-	if err := h.Open(); err != nil {
+	b, _, err := mgr.Open(ctx, client.LocalHostID)
+	if err != nil {
 		return err
 	}
-	if _, err := h.CheckSkillUpdates(); err != nil {
+	if _, err := b.SkillUpdates(ctx); err != nil {
 		return err
 	}
-	if conflicts, err := h.SkillSync(false); err != nil {
+	if syncRes, err := mgr.SyncSkills(ctx, client.LocalHostID, false); err != nil {
 		return err
-	} else if len(conflicts) > 0 {
-		log.Printf("같은 이름의 항목이 있어 노출하지 못한 스킬: %s", strings.Join(conflicts, ", "))
+	} else if len(syncRes.Conflicts) > 0 {
+		log.Printf("같은 이름의 항목이 있어 동기화하지 못한 스킬: %s", strings.Join(syncRes.Conflicts, ", "))
 	}
 	listener, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(port)))
 	if err != nil {
 		return err
 	}
-	stopEvents := make(chan struct{})
-	server := &http.Server{Handler: &Web{Home: h, Help: help, BasePath: base, stopEvents: stopEvents}, ReadHeaderTimeout: 10 * time.Second}
+	server := &http.Server{Handler: &Web{Manager: mgr, Help: help, BasePath: base}, ReadHeaderTimeout: 10 * time.Second}
 	done := make(chan struct{})
 	go func() {
 		select {
 		case <-ctx.Done():
-			close(stopEvents)
 			shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			if server.Shutdown(shutdown) != nil {

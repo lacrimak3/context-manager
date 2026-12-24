@@ -9,10 +9,13 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
-	"ctm/internal/core"
+	"ctm/internal/client"
+	"ctm/internal/protocol"
 	"ctm/internal/web"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -21,21 +24,129 @@ import (
 type runtimeError struct{ error }
 
 type app struct {
-	out     io.Writer
-	home    string
-	plugins *core.Registry
+	out      io.Writer
+	home     string
+	hostFlag string
+	cfg      Config
+	mu       sync.Mutex
+	conns    []protocol.Backend
 }
 
-func (a *app) open() (core.Home, error) {
-	h, err := core.Discover(a.home)
-	h = h.WithPlugins(a.plugins)
-	if err == nil {
-		err = h.Open()
+func (a *app) track(b protocol.Backend) {
+	a.mu.Lock()
+	a.conns = append(a.conns, b)
+	a.mu.Unlock()
+}
+
+func (a *app) closeAll() {
+	a.mu.Lock()
+	list := a.conns
+	a.conns = nil
+	a.mu.Unlock()
+	for _, b := range list {
+		_ = b.Close()
 	}
+}
+
+func resolveLocalHomeDir(explicit string) (string, error) {
+	dir := strings.TrimSpace(explicit)
+	if dir == "" {
+		dir = strings.TrimSpace(os.Getenv("CTM_HOME"))
+	}
+	if dir == "" {
+		user, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		dir = filepath.Join(user, ".ctm", "home")
+	}
+	if dir == "~" || strings.HasPrefix(dir, "~/") {
+		user, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		dir = filepath.Join(user, strings.TrimPrefix(dir, "~"))
+	}
+	return filepath.Abs(dir)
+}
+
+func (a *app) explicitHost(cmd *cobra.Command) string {
+	if cmd != nil && cmd.Flags().Changed("host") {
+		return strings.TrimSpace(a.hostFlag)
+	}
+	if strings.TrimSpace(a.hostFlag) != "" {
+		return strings.TrimSpace(a.hostFlag)
+	}
+	return strings.TrimSpace(os.Getenv("CTM_HOST"))
+}
+
+func (a *app) resolveHostAndScope(cmd *cobra.Command) (hostID, scope string, bound bool, err error) {
+	expHost := a.explicitHost(cmd)
+	if cmd != nil && cmd.Flags().Changed("scope") {
+		val, _ := cmd.Flags().GetString("scope")
+		if expHost != "" {
+			return expHost, val, false, nil
+		}
+		hID, _, _, err := client.ResolveHostAndBinding("", "")
+		if err != nil {
+			return "", "", false, err
+		}
+		return hID, val, false, nil
+	}
+	if val := strings.TrimSpace(os.Getenv("CTM_SCOPE")); val != "" {
+		if expHost != "" {
+			return expHost, val, false, nil
+		}
+		hID, _, _, err := client.ResolveHostAndBinding("", "")
+		if err != nil {
+			return "", "", false, err
+		}
+		return hID, val, false, nil
+	}
+	hID, b, ok, err := client.ResolveHostAndBinding(expHost, "")
 	if err != nil {
-		return h, runtimeError{err}
+		return "", "", false, err
 	}
-	return h, nil
+	if ok && protocol.ValidateWorkspace(b.Workspace) == nil {
+		return hID, b.Workspace, true, nil
+	}
+	return hID, "", false, nil
+}
+
+func (a *app) openHost(ctx context.Context, hostID string) (protocol.Backend, string, error) {
+	homeDir, err := resolveLocalHomeDir(a.home)
+	if err != nil {
+		return nil, "", runtimeError{err}
+	}
+	if strings.TrimSpace(hostID) == "" {
+		hf, err := client.LoadHosts()
+		if err != nil {
+			return nil, "", runtimeError{err}
+		}
+		hostID = hf.Default
+	}
+	b, err := client.DialServerRPC(ctx, homeDir, hostID, a.cfg.StartServer)
+	if err != nil {
+		return nil, "", runtimeError{err}
+	}
+	a.track(b)
+	return b, hostID, nil
+}
+
+func (a *app) open(ctx context.Context, cmd *cobra.Command) (protocol.Backend, string, error) {
+	hostID, _, _, err := a.resolveHostAndScope(cmd)
+	if err != nil {
+		return nil, "", runtimeError{err}
+	}
+	if a.home != "" && a.explicitHost(cmd) == "" {
+		hostID = client.LocalHostID
+	}
+	return a.openHost(ctx, hostID)
+}
+
+func (a *app) openLocal(ctx context.Context) (protocol.Backend, error) {
+	b, _, err := a.openHost(ctx, client.LocalHostID)
+	return b, err
 }
 
 func (a *app) print(structured bool, value any, text func()) error {
@@ -51,45 +162,46 @@ func (a *app) print(structured bool, value any, text func()) error {
 
 func (a *app) line(format string, args ...any) { fmt.Fprintf(a.out, format+"\n", args...) }
 
-func explicitScopeText(cmd *cobra.Command) string {
+func (a *app) explicitScopeText(cmd *cobra.Command) string {
 	if value, _ := cmd.Flags().GetString("scope"); cmd.Flags().Changed("scope") {
 		return value
 	}
 	return os.Getenv("CTM_SCOPE")
 }
 
-func scopeText(cmd *cobra.Command) string {
-	if value, _ := cmd.Flags().GetString("scope"); cmd.Flags().Changed("scope") {
-		return value
+func (a *app) space(cmd *cobra.Command) (string, error) {
+	_, sc, _, err := a.resolveHostAndScope(cmd)
+	if err != nil {
+		return "", runtimeError{err}
 	}
-	if value := os.Getenv("CTM_SCOPE"); strings.TrimSpace(value) != "" {
-		return value
-	}
-	if binding, found, err := core.BindingLookup(""); err == nil && found && core.ValidateWorkspace(binding.Workspace) == nil {
-		return binding.Workspace
-	}
-	return ""
+	return protocol.ParseSpace(sc)
 }
 
-func space(cmd *cobra.Command) (string, error) { return core.ParseSpace(scopeText(cmd)) }
-
-func workspace(cmd *cobra.Command) (string, error) {
-	if strings.TrimSpace(scopeText(cmd)) == "" {
+func (a *app) workspace(cmd *cobra.Command) (string, error) {
+	_, sc, _, err := a.resolveHostAndScope(cmd)
+	if err != nil {
+		return "", runtimeError{err}
+	}
+	if strings.TrimSpace(sc) == "" {
 		return "", fmt.Errorf("--scope에 워크스페이스를 지정하세요")
 	}
-	id, err := space(cmd)
+	id, err := protocol.ParseSpace(sc)
 	if err == nil && id == "" {
 		err = fmt.Errorf("--scope에 워크스페이스를 지정하세요")
 	}
 	return id, err
 }
 
-func optionalSpace(cmd *cobra.Command) (string, error) {
-	text := strings.TrimSpace(scopeText(cmd))
+func (a *app) optionalSpace(cmd *cobra.Command) (string, error) {
+	_, sc, _, err := a.resolveHostAndScope(cmd)
+	if err != nil {
+		return "", runtimeError{err}
+	}
+	text := strings.TrimSpace(sc)
 	if text == "" {
 		return "", nil
 	}
-	return core.ParseSpace(text)
+	return protocol.ParseSpace(text)
 }
 
 func run(err error) error {
@@ -150,15 +262,38 @@ func parseWriteMetaFlags(items []string) (map[string]any, []string, error) {
 	return set, unset, nil
 }
 
-func NewCommand(out, stderr io.Writer, reg *core.Registry) *cobra.Command {
-	if reg == nil {
-		reg = core.NewRegistry()
+func bridgeStdio(ctx context.Context, homeDir string, starter client.StartServerFunc) error {
+	conn, err := client.DialServerRaw(ctx, homeDir, client.LocalHostID, starter)
+	if err != nil {
+		return err
 	}
-	a := &app{out: out, plugins: reg}
+	defer conn.Close()
+	errCh := make(chan error, 2)
+	go func() {
+		_, cpErr := io.Copy(conn, os.Stdin)
+		if tc, ok := conn.(*net.TCPConn); ok {
+			_ = tc.CloseWrite()
+		}
+		errCh <- cpErr
+	}()
+	go func() {
+		_, cpErr := io.Copy(os.Stdout, conn)
+		errCh <- cpErr
+	}()
+	select {
+	case <-ctx.Done():
+		return nil
+	case err := <-errCh:
+		return err
+	}
+}
+
+func newCommand(out, stderr io.Writer, cfg Config) (*cobra.Command, *app) {
+	a := &app{out: out, cfg: cfg}
 	root := &cobra.Command{
 		Use:           "ctm",
 		Short:         "마크다운 문서, OKF 규약, 플러그인, 스킬을 한 곳에서 관리합니다",
-		Version:       core.Version,
+		Version:       protocol.Version,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE:          func(*cobra.Command, []string) error { return fmt.Errorf("실행할 명령을 지정하세요") },
@@ -168,7 +303,8 @@ func NewCommand(out, stderr io.Writer, reg *core.Registry) *cobra.Command {
 	root.SetVersionTemplate("ctm {{.Version}}\n")
 	root.SetUsageTemplate(strings.Replace(root.UsageTemplate(), "{{if .HasAvailableInheritedFlags}}\n\nGlobal Flags:\n{{.InheritedFlags.FlagUsages | trimTrailingWhitespaces}}{{end}}", "", 1))
 	root.CompletionOptions.DisableDefaultCmd = true
-	root.PersistentFlags().StringVar(&a.home, "home", "", "사용할 홈 폴더 지정")
+	root.PersistentFlags().StringVar(&a.home, "home", "", "사용할 로컬 홈 폴더 지정")
+	root.PersistentFlags().StringVarP(&a.hostFlag, "host", "S", "", "사용할 홈(호스트) 이름 지정 (기본: CTM_HOST 또는 자동 해석)")
 	root.Flags().BoolP("version", "V", false, "버전 출력")
 	withScope := func(cmd *cobra.Command, usage string) *cobra.Command {
 		cmd.Flags().String("scope", "", usage)
@@ -184,7 +320,7 @@ func NewCommand(out, stderr io.Writer, reg *core.Registry) *cobra.Command {
 
 	start := withScope(&cobra.Command{Use: "start", Short: "세션 시작 진입 문서와 필수 지침", Args: cobra.NoArgs,
 		Long: "워크스페이스 진입 문서(knowledge/workspaces/<워크스페이스>/start.md)와 필수 지침을 보여줍니다.\n" +
-			"--scope와 CTM_SCOPE가 없으면 현재 폴더나 상위 폴더에 연결된 워크스페이스를 찾습니다."}, "워크스페이스 이름 (기본: CTM_SCOPE 또는 현재 폴더 바인딩)")
+			"--scope와 CTM_SCOPE가 없으면 현재 폴더나 상위 폴더에 연결된 홈과 워크스페이스를 찾습니다."}, "워크스페이스 이름 (기본: CTM_SCOPE 또는 현재 폴더 바인딩)")
 	startJSON := withJSON(start)
 	startIfBound := start.Flags().Bool("if-bound", false, "연결된 워크스페이스가 있을 때만 출력")
 	start.RunE = func(cmd *cobra.Command, _ []string) error {
@@ -192,14 +328,22 @@ func NewCommand(out, stderr io.Writer, reg *core.Registry) *cobra.Command {
 			return fmt.Errorf("--scope와 --if-bound는 함께 지정할 수 없습니다")
 		}
 		var id string
-		if strings.TrimSpace(explicitScopeText(cmd)) != "" {
+		var hostID string
+		if strings.TrimSpace(a.explicitScopeText(cmd)) != "" {
 			var err error
-			id, err = workspace(cmd)
+			hostID, _, _, err = a.resolveHostAndScope(cmd)
+			if err != nil {
+				return run(err)
+			}
+			id, err = a.workspace(cmd)
 			if err != nil {
 				return err
 			}
 		} else {
-			binding, found, err := core.BindingLookup("")
+			var b client.Binding
+			var found bool
+			var err error
+			hostID, b, found, err = client.ResolveHostAndBinding(a.explicitHost(cmd), "")
 			if err != nil {
 				return run(err)
 			}
@@ -209,25 +353,32 @@ func NewCommand(out, stderr io.Writer, reg *core.Registry) *cobra.Command {
 				}
 				return fmt.Errorf("--scope에 워크스페이스를 지정하거나 ctm bind set으로 현재 폴더를 바인딩하세요")
 			}
-			if err := core.ValidateWorkspace(binding.Workspace); err != nil {
+			if err := protocol.ValidateWorkspace(b.Workspace); err != nil {
 				return run(err)
 			}
-			id = binding.Workspace
+			id = b.Workspace
 		}
-		h, err := a.open()
+		if a.home != "" && a.explicitHost(cmd) == "" {
+			hostID = client.LocalHostID
+		}
+		backend, _, err := a.openHost(cmd.Context(), hostID)
 		if err != nil {
 			return err
 		}
-		summary, err := h.Start(id)
+		summary, err := backend.Start(cmd.Context(), id)
 		if err != nil {
 			return run(err)
 		}
-		guide := core.Guide("start", id)
+		bg, err := backend.BuiltinGuides(cmd.Context(), id)
+		if err != nil {
+			return run(err)
+		}
+		guide := bg.StartGuide
 		return a.print(*startJSON, struct {
-			*core.Summary
+			*protocol.Summary
 			Guide string `json:"guide"`
 		}{summary, guide}, func() {
-			fmt.Fprint(a.out, core.FormatStart(summary, guide))
+			fmt.Fprint(a.out, protocol.FormatStart(summary, guide))
 		})
 	}
 
@@ -242,10 +393,10 @@ func NewCommand(out, stderr io.Writer, reg *core.Registry) *cobra.Command {
 	searchMeta := search.Flags().StringArray("meta", nil, "프론트매터 필터 (key=value, 여러 번 지정)")
 	searchDone := search.Flags().Bool("include-done", false, "완료(done) 문서 포함")
 	searchDeprecated := search.Flags().Bool("include-deprecated", false, "폐기(deprecated) 문서 포함")
-	searchLimit := search.Flags().Int("limit", core.DefaultSearchLimit, "최대 결과 수")
+	searchLimit := search.Flags().Int("limit", protocol.DefaultSearchLimit, "최대 결과 수")
 	searchAllTerms := search.Flags().Bool("all-terms", false, "모든 단어를 포함한 문서만")
 	search.RunE = func(cmd *cobra.Command, args []string) error {
-		scope, err := queryScope(cmd)
+		scope, err := a.queryScope(cmd)
 		if err != nil {
 			return err
 		}
@@ -257,11 +408,11 @@ func NewCommand(out, stderr io.Writer, reg *core.Registry) *cobra.Command {
 		if len(args) == 1 {
 			query = args[0]
 		}
-		h, err := a.open()
+		b, _, err := a.open(cmd.Context(), cmd)
 		if err != nil {
 			return err
 		}
-		res, err := h.Search(core.SearchOptions{
+		res, err := b.Search(cmd.Context(), protocol.SearchOptions{
 			Query:             query,
 			Scope:             scope,
 			Types:             *searchTypes,
@@ -286,7 +437,7 @@ func NewCommand(out, stderr io.Writer, reg *core.Registry) *cobra.Command {
 				if hit.Status != "" {
 					parts = append(parts, hit.Status)
 				}
-				if badge := core.TrustBadge(hit.Trust, hit.Demoted, hit.Stale); badge != "" {
+				if badge := protocol.TrustBadge(hit.Trust, hit.Demoted, hit.Stale); badge != "" {
 					parts = append(parts, badge)
 				}
 				a.line("%s  [%s] %s", hit.Path, strings.Join(parts, " · "), hit.Title)
@@ -311,15 +462,15 @@ func NewCommand(out, stderr io.Writer, reg *core.Registry) *cobra.Command {
 		Long: "지정 경로의 문서를 읽습니다. 매칭되는 플러그인이 있으면 본문 하단에 요약 정보를 함께 표시합니다."}, pathScopeUsage)
 	readJSON := withJSON(read)
 	read.RunE = func(cmd *cobra.Command, args []string) error {
-		id, err := optionalSpace(cmd)
+		id, err := a.optionalSpace(cmd)
 		if err != nil {
 			return err
 		}
-		h, err := a.open()
+		b, _, err := a.open(cmd.Context(), cmd)
 		if err != nil {
 			return err
 		}
-		detail, err := h.ReadDetail(args[0], id)
+		detail, err := b.ReadDetail(cmd.Context(), args[0], id)
 		if err != nil {
 			return run(err)
 		}
@@ -357,7 +508,7 @@ func NewCommand(out, stderr io.Writer, reg *core.Registry) *cobra.Command {
 				if doc.Status != "" {
 					parts = append(parts, doc.Status)
 				}
-				if badge := core.TrustBadge(doc.Trust, doc.Demoted, doc.Stale); badge != "" {
+				if badge := protocol.TrustBadge(doc.Trust, doc.Demoted, doc.Stale); badge != "" {
 					parts = append(parts, badge)
 				}
 				if doc.Base != "" {
@@ -388,7 +539,7 @@ func NewCommand(out, stderr io.Writer, reg *core.Registry) *cobra.Command {
 	lsMeta := ls.Flags().StringArray("meta", nil, "프론트매터 필터 (key=value, 여러 번 지정)")
 	lsRecursive := ls.Flags().BoolP("recursive", "R", false, "하위 폴더의 매칭 문서를 평면 목록으로 출력")
 	ls.RunE = func(cmd *cobra.Command, args []string) error {
-		scope, err := listScope(cmd)
+		scope, err := a.listScope(cmd)
 		if err != nil {
 			return err
 		}
@@ -400,11 +551,11 @@ func NewCommand(out, stderr io.Writer, reg *core.Registry) *cobra.Command {
 		if len(args) == 1 {
 			dir = args[0]
 		}
-		h, err := a.open()
+		b, _, err := a.open(cmd.Context(), cmd)
 		if err != nil {
 			return err
 		}
-		res, err := h.ListWithTrust(core.ListOptions{
+		res, err := b.List(cmd.Context(), protocol.ListOptions{
 			Scope:     scope,
 			Dir:       dir,
 			Types:     *lsTypes,
@@ -412,7 +563,8 @@ func NewCommand(out, stderr io.Writer, reg *core.Registry) *cobra.Command {
 			Tags:      *lsTags,
 			Meta:      metaFilters,
 			Recursive: *lsRecursive,
-		}, *lsTrust)
+			Trust:     *lsTrust,
+		})
 		if err != nil {
 			return run(err)
 		}
@@ -432,7 +584,7 @@ func NewCommand(out, stderr io.Writer, reg *core.Registry) *cobra.Command {
 				if doc.Status != "" && !strings.EqualFold(doc.Status, "active") {
 					parts = append(parts, doc.Status)
 				}
-				if badge := core.TrustBadge(doc.Trust, doc.Demoted, doc.Stale); badge != "" {
+				if badge := protocol.TrustBadge(doc.Trust, doc.Demoted, doc.Stale); badge != "" {
 					parts = append(parts, badge)
 				}
 				line := fmt.Sprintf("%s  [%s] %s", doc.Path, strings.Join(parts, " · "), doc.Title)
@@ -466,38 +618,38 @@ func NewCommand(out, stderr io.Writer, reg *core.Registry) *cobra.Command {
 	wFile := writeCmd.Flags().String("file", "", "본문 또는 --raw 원문을 읽어 올 파일 경로 ('-'이면 표준 입력)")
 	wRaw := writeCmd.Flags().Bool("raw", false, "프론트매터 포함 원문 전체 저장")
 	writeCmd.RunE = func(cmd *cobra.Command, args []string) error {
-		id, err := space(cmd)
+		id, err := a.space(cmd)
 		if err != nil {
 			return err
 		}
-		in := core.DocInput{}
+		in := protocol.DocInput{}
 		bodySet := false
 		fileSet := false
 		metaRaw := []string{}
 		cmd.Flags().Visit(func(f *pflag.Flag) {
 			switch f.Name {
 			case "type":
-				in.Type = core.Some(*wType)
+				in.Type = protocol.Some(*wType)
 			case "title":
-				in.Title = core.Some(*wTitle)
+				in.Title = protocol.Some(*wTitle)
 			case "description":
-				in.Description = core.Some(*wDesc)
+				in.Description = protocol.Some(*wDesc)
 			case "tag":
-				in.Tags = core.Some(*wTags)
+				in.Tags = protocol.Some(*wTags)
 			case "resource":
-				in.Resource = core.Some(*wResource)
+				in.Resource = protocol.Some(*wResource)
 			case "status":
-				in.Status = core.Some(*wStatus)
+				in.Status = protocol.Some(*wStatus)
 			case "stale-after":
-				in.StaleAfter = core.Some(*wStale)
+				in.StaleAfter = protocol.Some(*wStale)
 			case "source":
-				sources := make([]core.SourceRef, 0, len(*wSources))
+				sources := make([]protocol.SourceRef, 0, len(*wSources))
 				for _, src := range *wSources {
 					if trimmed := strings.TrimSpace(src); trimmed != "" {
-						sources = append(sources, core.SourceRef{Resource: trimmed})
+						sources = append(sources, protocol.SourceRef{Resource: trimmed})
 					}
 				}
-				in.Sources = core.Some(sources)
+				in.Sources = protocol.Some(sources)
 			case "meta":
 				metaRaw = append(metaRaw, *wMeta...)
 			case "by":
@@ -508,7 +660,7 @@ func NewCommand(out, stderr io.Writer, reg *core.Registry) *cobra.Command {
 				in.Base = *wBase
 			case "body":
 				bodySet = true
-				in.Body = core.Some(*wBody)
+				in.Body = protocol.Some(*wBody)
 			case "file":
 				fileSet = true
 			}
@@ -526,13 +678,13 @@ func NewCommand(out, stderr io.Writer, reg *core.Registry) *cobra.Command {
 			if err != nil {
 				return run(err)
 			}
-			in.Body = core.Some(string(raw))
+			in.Body = protocol.Some(string(raw))
 		}
-		h, err := a.open()
+		b, _, err := a.open(cmd.Context(), cmd)
 		if err != nil {
 			return err
 		}
-		var doc *core.Doc
+		var doc *protocol.Doc
 		if *wRaw {
 			if in.Type.Set || in.Title.Set || in.Description.Set || in.Tags.Set || in.Resource.Set || in.Status.Set || in.StaleAfter.Set || in.Sources.Set || len(metaRaw) > 0 {
 				return fmt.Errorf("--raw는 --type, --title, --status, --meta 등 속성 플래그와 함께 지정할 수 없습니다")
@@ -540,13 +692,20 @@ func NewCommand(out, stderr io.Writer, reg *core.Registry) *cobra.Command {
 			if !in.Body.Set {
 				return fmt.Errorf("--raw는 --body 또는 --file과 함께 지정하세요")
 			}
-			doc, err = h.WriteRawDoc(id, args[0], in.Body.Value, in.Base, in.By, in.Verify)
+			doc, err = b.SaveRawDoc(cmd.Context(), protocol.SaveRawDocRequest{
+				Space:   id,
+				Path:    args[0],
+				Content: in.Body.Value,
+				Base:    in.Base,
+				By:      in.By,
+				Verify:  in.Verify,
+			})
 		} else {
 			in.Meta, in.UnsetMeta, err = parseWriteMetaFlags(metaRaw)
 			if err != nil {
 				return err
 			}
-			doc, err = h.WriteDoc(id, args[0], in)
+			doc, err = b.WriteDoc(cmd.Context(), protocol.WriteDocRequest{Space: id, Path: args[0], Input: in})
 		}
 		if err != nil {
 			return run(err)
@@ -558,7 +717,7 @@ func NewCommand(out, stderr io.Writer, reg *core.Registry) *cobra.Command {
 		if doc.Status != "" {
 			parts = append(parts, doc.Status)
 		}
-		if badge := core.TrustBadge(doc.Trust, doc.Demoted, doc.Stale); badge != "" {
+		if badge := protocol.TrustBadge(doc.Trust, doc.Demoted, doc.Stale); badge != "" {
 			parts = append(parts, badge)
 		}
 		a.line("%s  [%s]", doc.Path, strings.Join(parts, " · "))
@@ -577,20 +736,26 @@ func NewCommand(out, stderr io.Writer, reg *core.Registry) *cobra.Command {
 		if strings.TrimSpace(*vBy) == "" {
 			return fmt.Errorf("--by에 확인자를 지정하세요 (예: human, agent:이름, process:이름)")
 		}
-		id, err := optionalSpace(cmd)
+		id, err := a.optionalSpace(cmd)
 		if err != nil {
 			return err
 		}
-		h, err := a.open()
+		b, _, err := a.open(cmd.Context(), cmd)
 		if err != nil {
 			return err
 		}
 		for _, target := range args {
-			doc, err := h.VerifyDoc(target, id, *vBy, *vStale, *vReason)
+			doc, err := b.VerifyDoc(cmd.Context(), protocol.VerifyDocRequest{
+				Target:     target,
+				Space:      id,
+				By:         *vBy,
+				StaleAfter: *vStale,
+				Reason:     *vReason,
+			})
 			if err != nil {
 				return run(err)
 			}
-			a.line("%s  [%s]", doc.Path, core.TrustBadge(doc.Trust, doc.Demoted, doc.Stale))
+			a.line("%s  [%s]", doc.Path, protocol.TrustBadge(doc.Trust, doc.Demoted, doc.Stale))
 		}
 		return nil
 	}
@@ -599,15 +764,20 @@ func NewCommand(out, stderr io.Writer, reg *core.Registry) *cobra.Command {
 	dSup := deprecateCmd.Flags().String("superseded-by", "", "대체 문서 경로")
 	dReason := deprecateCmd.Flags().String("reason", "", "폐기 이유")
 	deprecateCmd.RunE = func(cmd *cobra.Command, args []string) error {
-		id, err := optionalSpace(cmd)
+		id, err := a.optionalSpace(cmd)
 		if err != nil {
 			return err
 		}
-		h, err := a.open()
+		b, _, err := a.open(cmd.Context(), cmd)
 		if err != nil {
 			return err
 		}
-		doc, err := h.DeprecateDoc(args[0], id, *dSup, *dReason)
+		doc, err := b.DeprecateDoc(cmd.Context(), protocol.TargetReasonRequest{
+			Target:       args[0],
+			Space:        id,
+			SupersededBy: *dSup,
+			Reason:       *dReason,
+		})
 		if err != nil {
 			return run(err)
 		}
@@ -618,20 +788,21 @@ func NewCommand(out, stderr io.Writer, reg *core.Registry) *cobra.Command {
 	rmCmd := withScope(&cobra.Command{Use: "rm PATH", Short: "문서 또는 폴더 삭제", Args: cobra.ExactArgs(1)}, pathScopeUsage)
 	rmReason := rmCmd.Flags().String("reason", "", "삭제 이유")
 	rmRecursive := rmCmd.Flags().BoolP("recursive", "r", false, "폴더와 하위 문서 함께 삭제")
+	_ = rmReason
 	rmCmd.RunE = func(cmd *cobra.Command, args []string) error {
-		id, err := optionalSpace(cmd)
+		id, err := a.optionalSpace(cmd)
 		if err != nil {
 			return err
 		}
-		h, err := a.open()
+		b, _, err := a.open(cmd.Context(), cmd)
 		if err != nil {
 			return err
 		}
 		var rel string
 		if *rmRecursive {
-			rel, err = h.DeleteFolder(args[0], id, *rmReason)
+			rel, err = b.DeleteFolder(cmd.Context(), protocol.SpacePathRequest{Space: id, Path: args[0]})
 		} else {
-			rel, err = h.DeleteDoc(args[0], id, *rmReason)
+			rel, err = b.DeleteDoc(cmd.Context(), protocol.SpacePathRequest{Space: id, Path: args[0]})
 		}
 		if err != nil {
 			return run(err)
@@ -643,15 +814,15 @@ func NewCommand(out, stderr io.Writer, reg *core.Registry) *cobra.Command {
 	neighborsCmd := withScope(&cobra.Command{Use: "neighbors PATH", Short: "연결된 문서와 역링크 보기", Args: cobra.ExactArgs(1)}, pathScopeUsage)
 	neighborsJSON := withJSON(neighborsCmd)
 	neighborsCmd.RunE = func(cmd *cobra.Command, args []string) error {
-		id, err := optionalSpace(cmd)
+		id, err := a.optionalSpace(cmd)
 		if err != nil {
 			return err
 		}
-		h, err := a.open()
+		b, _, err := a.open(cmd.Context(), cmd)
 		if err != nil {
 			return err
 		}
-		res, err := h.Neighbors(args[0], id)
+		res, err := b.Neighbors(cmd.Context(), args[0], id)
 		if err != nil {
 			return run(err)
 		}
@@ -670,24 +841,24 @@ func NewCommand(out, stderr io.Writer, reg *core.Registry) *cobra.Command {
 
 	validateCmd := withScope(&cobra.Command{Use: "validate", Short: "문서 형식, 깨진 링크, 만료, 플러그인 규칙 검사", Args: cobra.NoArgs}, queryUsage)
 	validateJSON := withJSON(validateCmd)
-	validateDrift := validateCmd.Flags().Bool("drift", true, "만료·재확인·근거 변경·목차 불일치 검사 포함")
+	validateDrift := validateCmd.Flags().Bool("drift", true, "만료·재확인·목차 불일치 검사 포함")
 	validateStrict := validateCmd.Flags().Bool("strict", false, "경고가 있어도 종료 코드 1 반환")
 	validateFix := validateCmd.Flags().Bool("fix-index", false, "목차(index.md)를 자동 동기화한 뒤 검사")
 	validateCmd.RunE = func(cmd *cobra.Command, _ []string) error {
-		scope, err := queryScope(cmd)
+		scope, err := a.queryScope(cmd)
 		if err != nil {
 			return err
 		}
-		h, err := a.open()
+		b, _, err := a.open(cmd.Context(), cmd)
 		if err != nil {
 			return err
 		}
 		if *validateFix {
-			if _, err := h.SyncIndexes(); err != nil {
+			if _, err := b.SyncIndexes(cmd.Context()); err != nil {
 				return run(err)
 			}
 		}
-		issues, err := h.Validate(scope, *validateDrift)
+		issues, err := b.Validate(cmd.Context(), protocol.ValidateRequest{Scope: scope, CheckDrift: *validateDrift})
 		if err != nil {
 			return run(err)
 		}
@@ -716,12 +887,12 @@ func NewCommand(out, stderr io.Writer, reg *core.Registry) *cobra.Command {
 	}
 
 	syncCmd := &cobra.Command{Use: "sync", Short: "폴더별 목차(index.md) 동기화 (복구용)", Args: cobra.NoArgs,
-		RunE: func(*cobra.Command, []string) error {
-			h, err := a.open()
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			b, _, err := a.open(cmd.Context(), cmd)
 			if err != nil {
 				return err
 			}
-			touched, err := h.SyncIndexes()
+			touched, err := b.SyncIndexes(cmd.Context())
 			if err != nil {
 				return run(err)
 			}
@@ -740,27 +911,27 @@ func NewCommand(out, stderr io.Writer, reg *core.Registry) *cobra.Command {
 	historyLimit := historyCmd.Flags().Int("limit", 20, "최대 결과 수")
 	historyShow := historyCmd.Flags().String("show", "", "특정 이력 ID의 diff 보기")
 	historyCmd.RunE = func(cmd *cobra.Command, args []string) error {
-		h, err := a.open()
+		b, _, err := a.open(cmd.Context(), cmd)
 		if err != nil {
 			return err
 		}
 		if *historyShow != "" {
-			_, diff, err := h.CommitDiff(*historyShow)
+			res, err := b.CommitDiff(cmd.Context(), *historyShow)
 			if err != nil {
 				return run(err)
 			}
-			fmt.Fprint(a.out, diff)
+			fmt.Fprint(a.out, res.Diff)
 			return nil
 		}
 		target := ""
 		if len(args) == 1 {
 			target = args[0]
 		}
-		id, err := optionalSpace(cmd)
+		id, err := a.optionalSpace(cmd)
 		if err != nil {
 			return err
 		}
-		entries, err := h.History(id, target, *historyLimit)
+		entries, err := b.History(cmd.Context(), protocol.HistoryRequest{Space: id, Path: target, Limit: *historyLimit})
 		if err != nil {
 			return run(err)
 		}
@@ -778,12 +949,12 @@ func NewCommand(out, stderr io.Writer, reg *core.Registry) *cobra.Command {
 	}
 
 	revertCmd := &cobra.Command{Use: "revert ID", Short: "변경 되돌리기", Args: cobra.ExactArgs(1),
-		RunE: func(_ *cobra.Command, args []string) error {
-			h, err := a.open()
+		RunE: func(cmd *cobra.Command, args []string) error {
+			b, _, err := a.open(cmd.Context(), cmd)
 			if err != nil {
 				return err
 			}
-			entry, err := h.RevertCommit(args[0])
+			entry, err := b.RevertCommit(cmd.Context(), args[0])
 			if err != nil {
 				return run(err)
 			}
@@ -793,12 +964,15 @@ func NewCommand(out, stderr io.Writer, reg *core.Registry) *cobra.Command {
 
 	info := &cobra.Command{Use: "info", Short: "저장소 실제 디스크 경로 확인 (백업·운영용)", Args: cobra.NoArgs, Hidden: true}
 	infoJSON := withJSON(info)
-	info.RunE = func(*cobra.Command, []string) error {
-		h, err := a.open()
+	info.RunE = func(cmd *cobra.Command, _ []string) error {
+		b, _, err := a.open(cmd.Context(), cmd)
 		if err != nil {
 			return err
 		}
-		value := h.Info()
+		value, err := b.Info(cmd.Context())
+		if err != nil {
+			return run(err)
+		}
 		return a.print(*infoJSON, value, func() {
 			a.line("홈: %s\n문서: %s\n공용: %s\n워크스페이스: %s\n스킬: %s",
 				value["home"], value["knowledge"], value["shared"], value["workspaces"], value["skills"])
@@ -811,39 +985,184 @@ func NewCommand(out, stderr io.Writer, reg *core.Registry) *cobra.Command {
 		}}
 	setup.AddCommand(
 		&cobra.Command{Use: "global", Short: "에이전트 전역 연동 안내", Args: cobra.NoArgs,
-			RunE: func(*cobra.Command, []string) error {
-				fmt.Fprint(a.out, core.SetupGlobal())
+			RunE: func(cmd *cobra.Command, _ []string) error {
+				b, err := a.openLocal(cmd.Context())
+				if err != nil {
+					return err
+				}
+				bg, err := b.BuiltinGuides(cmd.Context(), "")
+				if err != nil {
+					return run(err)
+				}
+				fmt.Fprint(a.out, bg.SetupGlobal)
 				return nil
 			}},
 		&cobra.Command{Use: "workspace", Short: "현재 폴더의 워크스페이스 연결 안내", Args: cobra.NoArgs,
-			RunE: func(*cobra.Command, []string) error {
-				fmt.Fprint(a.out, core.SetupWorkspace())
+			RunE: func(cmd *cobra.Command, _ []string) error {
+				b, err := a.openLocal(cmd.Context())
+				if err != nil {
+					return err
+				}
+				bg, err := b.BuiltinGuides(cmd.Context(), "")
+				if err != nil {
+					return run(err)
+				}
+				fmt.Fprint(a.out, bg.SetupWorkspace)
 				return nil
 			}},
 	)
 
-	var host string
-	var port int
-	var basePath string
-	webCmd := &cobra.Command{Use: "web", Short: "문서·스킬 웹 화면 실행", Args: cobra.NoArgs,
+	webCmd := &cobra.Command{Use: "web", Short: "실행 중인 서버의 웹 화면 주소 확인", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if net.ParseIP(host) == nil || port < 0 || port > 65535 {
-				return fmt.Errorf("수신 주소와 포트를 확인하세요")
-			}
-			normalizedBase, err := web.NormalizeBasePath(basePath)
-			if err != nil {
-				return err
-			}
-			h, err := core.Discover(a.home)
+			homeDir, err := resolveLocalHomeDir(a.home)
 			if err != nil {
 				return runtimeError{err}
 			}
-			h = h.WithPlugins(a.plugins)
-			return run(web.Serve(cmd.Context(), h, host, port, normalizedBase, HelpPages(a.plugins), func(address string) { a.line("%s", address) }))
+			st, err := client.EnsureServer(cmd.Context(), homeDir, a.cfg.StartServer)
+			if err != nil {
+				return run(err)
+			}
+			a.line("%s", st.WebURL)
+			return nil
 		}}
-	webCmd.Flags().StringVar(&host, "host", "127.0.0.1", "수신 주소")
-	webCmd.Flags().IntVar(&port, "port", 7420, "포트")
-	webCmd.Flags().StringVar(&basePath, "base-path", "", "웹 경로 접두사")
+
+	var sHost string
+	var sPort int
+	var sBasePath string
+	var sPair bool
+	var sTemp bool
+	var sTTL string
+	var sAutostart bool
+	var sBridge bool
+	serverCmd := &cobra.Command{Use: "server", Short: "로컬·원격·웹 통합 상주 서버 실행 및 관리", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			homeDir, err := resolveLocalHomeDir(a.home)
+			if err != nil {
+				return runtimeError{err}
+			}
+			if sBridge {
+				return run(bridgeStdio(cmd.Context(), homeDir, a.cfg.StartServer))
+			}
+			if a.cfg.RunServer == nil {
+				return fmt.Errorf("서버 실행 기능이 설정되지 않았습니다")
+			}
+			if net.ParseIP(sHost) == nil || sPort < 0 || sPort > 65535 {
+				return fmt.Errorf("수신 주소와 포트를 확인하세요")
+			}
+			normalizedBase, err := web.NormalizeBasePath(sBasePath)
+			if err != nil {
+				return err
+			}
+			return run(a.cfg.RunServer(cmd.Context(), ServerRunOptions{
+				HomeDir:   homeDir,
+				WebHost:   sHost,
+				WebPort:   sPort,
+				BasePath:  normalizedBase,
+				Autostart: sAutostart,
+				Pair:      sPair,
+				Temp:      sTemp,
+				TTL:       sTTL,
+			}))
+		}}
+	serverCmd.Flags().StringVar(&sHost, "host", "127.0.0.1", "웹 수신 주소")
+	serverCmd.Flags().IntVar(&sPort, "port", 7420, "웹 포트")
+	serverCmd.Flags().StringVar(&sBasePath, "base-path", "", "웹 경로 접두사")
+	serverCmd.Flags().BoolVar(&sPair, "pair", false, "시작 시 1회용 페어링 키 발급·출력")
+	serverCmd.Flags().BoolVar(&sTemp, "temp", false, "--pair와 함께 임시 페어링 키 발급")
+	serverCmd.Flags().StringVar(&sTTL, "ttl", "", "임시 피어 유효 기간 (예: 1h, 24h)")
+	serverCmd.Flags().BoolVar(&sAutostart, "autostart", false, "자동 기동 모드")
+	serverCmd.Flags().BoolVar(&sBridge, "bridge", false, "SSH 원격 연결용 표준 입출력 브리지")
+	_ = serverCmd.Flags().MarkHidden("autostart")
+	_ = serverCmd.Flags().MarkHidden("bridge")
+
+	serverStart := &cobra.Command{Use: "start", Short: "서버 백그라운드 실행", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			homeDir, err := resolveLocalHomeDir(a.home)
+			if err != nil {
+				return runtimeError{err}
+			}
+			st, err := client.EnsureServer(cmd.Context(), homeDir, a.cfg.StartServer)
+			if err != nil {
+				return run(err)
+			}
+			a.line("%s", st.WebURL)
+			return nil
+		}}
+	serverStatus := &cobra.Command{Use: "status", Short: "서버 상태 확인", Args: cobra.NoArgs}
+	serverStatusJSON := withJSON(serverStatus)
+	serverStatus.RunE = func(cmd *cobra.Command, _ []string) error {
+		homeDir, err := resolveLocalHomeDir(a.home)
+		if err != nil {
+			return runtimeError{err}
+		}
+		info, err := client.QueryServerStatus(cmd.Context(), homeDir)
+		if err != nil {
+			return run(err)
+		}
+		return a.print(*serverStatusJSON, info, func() {
+			if !info.Running {
+				a.line("중지됨")
+				return
+			}
+			a.line("실행 중 (PID %d)\n웹: %s", info.PID, info.WebURL)
+			if info.Sharing {
+				a.line("공유: 켜짐 (%s)", info.ShareAddr)
+			} else {
+				a.line("공유: 꺼짐")
+			}
+		})
+	}
+	serverStop := &cobra.Command{Use: "stop", Short: "서버 종료", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			homeDir, err := resolveLocalHomeDir(a.home)
+			if err != nil {
+				return runtimeError{err}
+			}
+			if err := client.StopServer(cmd.Context(), homeDir); err != nil {
+				return run(err)
+			}
+			a.line("종료했습니다")
+			return nil
+		}}
+	serverCmd.AddCommand(serverStart, serverStatus, serverStop)
+
+	var pairTemp bool
+	var pairTTL string
+	var pairJSON bool
+	pairCmd := &cobra.Command{Use: "pair", Short: "원격 기기 연결용 1회용 페어링 키 발급", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			b, err := a.openLocal(cmd.Context())
+			if err != nil {
+				return err
+			}
+			st, err := b.ShareStatus(cmd.Context())
+			if err != nil {
+				return run(err)
+			}
+			if !st.Sharing {
+				if _, err := b.StartSharing(cmd.Context()); err != nil {
+					return run(err)
+				}
+			}
+			kind := "permanent"
+			if pairTemp {
+				kind = "temporary"
+			}
+			res, err := b.IssuePairingKey(cmd.Context(), protocol.IssuePairingKeyRequest{Kind: kind, TTL: pairTTL})
+			if err != nil {
+				return run(err)
+			}
+			return a.print(pairJSON, res, func() {
+				kindLabel := "일반 (영구)"
+				if res.Kind == "temporary" {
+					kindLabel = "임시 (1회성)"
+				}
+				a.line("페어링 키 [%s]:\n%s\n만료: %s", kindLabel, res.Key, res.ExpiresAt)
+			})
+		}}
+	pairCmd.Flags().BoolVar(&pairTemp, "temp", false, "임시 피어용 페어링 키 발급")
+	pairCmd.Flags().StringVar(&pairTTL, "ttl", "", "임시 피어 유효 기간 (예: 1h, 24h)")
+	pairCmd.Flags().BoolVar(&pairJSON, "json", false, "JSON 결과 출력")
 
 	root.AddGroup(
 		&cobra.Group{ID: "explore", Title: "탐색 · 조회:"},
@@ -862,23 +1181,26 @@ func NewCommand(out, stderr io.Writer, reg *core.Registry) *cobra.Command {
 	assign("docs", writeCmd, verifyCmd, deprecateCmd, rmCmd)
 	assign("skill", a.skillCommand())
 	assign("audit", validateCmd, syncCmd, historyCmd, revertCmd)
-	assign("system", webCmd, a.bindCommand(), setup, info)
+	assign("system", serverCmd, webCmd, pairCmd, a.bindCommand(), setup, info)
 
 	pluginCtx := PluginContext{
-		Out:       out,
-		Open:      a.open,
-		Workspace: workspace,
+		Out: out,
+		Client: func(ctx context.Context) (protocol.Backend, error) {
+			b, _, err := a.open(ctx, nil)
+			return b, err
+		},
+		Workspace: a.workspace,
 		Print:     a.print,
 		WrapErr:   run,
 	}
 	pluginGroupAdded := false
-	for _, p := range reg.Plugins() {
+	for _, entry := range cfg.Plugins {
 		before := map[*cobra.Command]bool{}
 		for _, c := range root.Commands() {
 			before[c] = true
 		}
-		if cp, ok := p.(CommandPlugin); ok {
-			cp.RegisterCommands(root, pluginCtx)
+		if entry.Command != nil {
+			entry.Command.RegisterCommands(root, pluginCtx)
 		}
 		var added []*cobra.Command
 		var pluginRoot *cobra.Command
@@ -887,40 +1209,31 @@ func NewCommand(out, stderr io.Writer, reg *core.Registry) *cobra.Command {
 				continue
 			}
 			added = append(added, c)
-			if c.Name() == p.Name() {
+			if c.Name() == entry.Name {
 				pluginRoot = c
 			}
 		}
 		if pluginRoot == nil && len(added) > 0 {
 			pluginRoot = added[0]
 		}
-		g := p.Guide()
+		g := entry.Guide
 		if strings.TrimSpace(g.Content) != "" {
-			if pluginRoot == nil && p.Name() != "" {
-				exists := false
-				for _, c := range root.Commands() {
-					if c.Name() == p.Name() {
-						exists = true
-						break
-					}
+			if pluginRoot == nil && entry.Name != "" {
+				pName := entry.Name
+				short := strings.TrimSpace(g.Description)
+				if short == "" {
+					short = strings.TrimSpace(g.Title)
 				}
-				if !exists {
-					short := strings.TrimSpace(g.Description)
-					if short == "" {
-						short = strings.TrimSpace(g.Title)
-					}
-					pName := p.Name()
-					pluginRoot = &cobra.Command{
-						Use:   pName,
-						Short: short,
-						Args:  cobra.NoArgs,
-						RunE: func(*cobra.Command, []string) error {
-							return fmt.Errorf("%s guide를 지정하세요 (자세한 안내: ctm %s -h)", pName, pName)
-						},
-					}
-					root.AddCommand(pluginRoot)
-					added = append(added, pluginRoot)
+				pluginRoot = &cobra.Command{
+					Use:   pName,
+					Short: short,
+					Args:  cobra.NoArgs,
+					RunE: func(*cobra.Command, []string) error {
+						return fmt.Errorf("%s guide를 지정하세요 (자세한 안내: ctm %s -h)", pName, pName)
+					},
 				}
+				root.AddCommand(pluginRoot)
+				added = append(added, pluginRoot)
 			}
 			if pluginRoot != nil {
 				hasGuide := false
@@ -933,17 +1246,17 @@ func NewCommand(out, stderr io.Writer, reg *core.Registry) *cobra.Command {
 				if !hasGuide {
 					guideDoc := g
 					if guideDoc.Name == "" {
-						guideDoc.Name = p.Name()
+						guideDoc.Name = entry.Name
 					}
 					guideTitle := strings.TrimSpace(guideDoc.Title)
 					if guideTitle == "" {
-						guideTitle = p.Name() + " 가이드"
+						guideTitle = entry.Name + " 가이드"
 					}
 					guideSub := &cobra.Command{
 						Use:         "guide",
 						Short:       guideTitle + " 보기",
 						Args:        cobra.NoArgs,
-						Annotations: map[string]string{"ctm-plugin-guide": p.Name()},
+						Annotations: map[string]string{"ctm-plugin-guide": entry.Name},
 					}
 					subJSON := withJSON(guideSub)
 					guideSub.RunE = func(*cobra.Command, []string) error {
@@ -967,37 +1280,49 @@ func NewCommand(out, stderr io.Writer, reg *core.Registry) *cobra.Command {
 			if c.Annotations == nil {
 				c.Annotations = map[string]string{}
 			}
-			c.Annotations["ctm-plugin"] = p.Name()
+			c.Annotations["ctm-plugin"] = entry.Name
 		}
 	}
 
 	root.SetHelpCommand(&cobra.Command{Hidden: true, GroupID: "system"})
+	return root, a
+}
+
+func NewCommand(out, stderr io.Writer, cfg Config) *cobra.Command {
+	root, _ := newCommand(out, stderr, cfg)
 	return root
 }
 
-func queryScope(cmd *cobra.Command) (core.Scope, error) {
-	text := scopeText(cmd)
-	if text == "" {
-		return core.Scope{All: true}, nil
+func (a *app) queryScope(cmd *cobra.Command) (protocol.Scope, error) {
+	_, text, _, err := a.resolveHostAndScope(cmd)
+	if err != nil {
+		return protocol.Scope{}, runtimeError{err}
 	}
-	return core.ParseScope(text)
+	if text == "" {
+		return protocol.Scope{All: true}, nil
+	}
+	return protocol.ParseScope(text)
 }
 
-func listScope(cmd *cobra.Command) (core.Scope, error) {
-	text := strings.TrimSpace(scopeText(cmd))
-	if text == "" || text == "all" {
-		return core.Scope{All: true}, nil
+func (a *app) listScope(cmd *cobra.Command) (protocol.Scope, error) {
+	_, text, _, err := a.resolveHostAndScope(cmd)
+	if err != nil {
+		return protocol.Scope{}, runtimeError{err}
 	}
-	scope := core.Scope{}
+	text = strings.TrimSpace(text)
+	if text == "" || text == "all" {
+		return protocol.Scope{All: true}, nil
+	}
+	scope := protocol.Scope{}
 	for _, part := range strings.Split(text, ",") {
 		part = strings.TrimSpace(part)
 		if part == "all" {
 			scope.All = true
 			continue
 		}
-		sp, err := core.ParseSpace(part)
+		sp, err := protocol.ParseSpace(part)
 		if err != nil {
-			return core.Scope{}, err
+			return protocol.Scope{}, err
 		}
 		dup := false
 		for _, existing := range scope.Spaces {
@@ -1013,8 +1338,8 @@ func listScope(cmd *cobra.Command) (core.Scope, error) {
 	return scope, nil
 }
 
-func HelpPages(reg *core.Registry) []web.HelpPage {
-	root := NewCommand(io.Discard, io.Discard, reg)
+func HelpPages(cfg Config) []web.HelpPage {
+	root := NewCommand(io.Discard, io.Discard, cfg)
 	pages := []web.HelpPage{}
 	render := func(cmd *cobra.Command) string {
 		cmd.InitDefaultHelpFlag()
@@ -1061,8 +1386,9 @@ func HelpPages(reg *core.Registry) []web.HelpPage {
 	return pages
 }
 
-func Run(ctx context.Context, args []string, out, stderr io.Writer, reg *core.Registry) int {
-	root := NewCommand(out, stderr, reg)
+func Run(ctx context.Context, args []string, out, stderr io.Writer, cfg Config) int {
+	root, a := newCommand(out, stderr, cfg)
+	defer a.closeAll()
 	root.SetArgs(args)
 	err := root.ExecuteContext(ctx)
 	if err == nil {

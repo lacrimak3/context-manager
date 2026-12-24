@@ -10,7 +10,8 @@ import {
   RotateCcw,
 } from "lucide-react";
 import { apiGet, apiPost } from "../api";
-import type { AttentionData, GuideDoc, HelpData, HelpPage, OverviewSpace, SkillBrowseData, ToastTone } from "../types";
+import type { AttentionData, GuideDoc, HelpData, HelpPage, OverviewSpace, SkillBrowseData, SkillSyncResult, ToastTone } from "../types";
+import { formatSyncSummary } from "./HostViews";
 import { docHref, skillHref, spaceHref, spaClick } from "../nav";
 import { DiffView } from "./DiffView";
 import { useMermaid } from "../mermaid";
@@ -296,6 +297,8 @@ export const SkillsView: React.FC<{
   const [fileView, setFileView] = useState<{ path: string; name: string; html?: string; content: string } | null>(null);
   const [addUrl, setAddUrl] = useState("");
   const [showAdd, setShowAdd] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [syncConflicts, setSyncConflicts] = useState<string[] | null>(null);
   const skillProseRef = useRef<HTMLDivElement>(null);
 
   const load = async (p: string) => {
@@ -360,12 +363,29 @@ export const SkillsView: React.FC<{
     }
   };
 
+  const handleSync = async (replace: boolean) => {
+    setSyncing(true);
+    try {
+      const res = await apiPost<SkillSyncResult>("skill-sync", { replace });
+      setSyncConflicts(null);
+      if (res.conflicts.length > 0 && !replace) {
+        setSyncConflicts(res.conflicts);
+        return;
+      }
+      onToast(`스킬 동기화: ${formatSyncSummary(res)}`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : "스킬 동기화 실패", "error");
+    } finally {
+      setSyncing(false);
+    }
+  };
+
   const backPath = filePath ? (browsePath || skillParentPath(filePath)) : skillParentPath(browsePath);
   const showBack = Boolean(browsePath || filePath);
 
   return (
     <div className="max-w-3xl mx-auto px-6 py-7">
-      <div className="flex items-center justify-between gap-3 mb-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
         <div className="flex items-center gap-2 min-w-0">
           {showBack && (
             <a
@@ -384,15 +404,52 @@ export const SkillsView: React.FC<{
             )}
           </div>
         </div>
-        <button
-          type="button"
-          onClick={() => setShowAdd((v) => !v)}
-          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[13px] font-semibold bg-[var(--blue)] text-white hover:opacity-90"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          <span>묶음 받기</span>
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={syncing}
+            onClick={() => handleSync(false)}
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[13px] font-medium border border-[var(--border)] hover:bg-[var(--hover)] disabled:opacity-50"
+          >
+            <span>{syncing ? "동기화 중" : "이 기기에 동기화"}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowAdd((v) => !v)}
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[13px] font-semibold bg-[var(--blue)] text-white hover:opacity-90"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>묶음 받기</span>
+          </button>
+        </div>
       </div>
+
+      {syncConflicts && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setSyncConflicts(null)}>
+          <div
+            role="dialog"
+            aria-modal="true"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 shadow-2xl p-5 space-y-3"
+          >
+            <h2 className="text-sm font-semibold">스킬 덮어쓰기</h2>
+            <p className="text-xs text-zinc-600 dark:text-zinc-300">기존 또는 수정된 항목을 백업한 뒤 동기화합니다.</p>
+            <div className="max-h-32 overflow-y-auto text-[11px] font-mono text-zinc-500 space-y-1 break-all">
+              {syncConflicts.map((c) => (
+                <div key={c}>{c}</div>
+              ))}
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button type="button" onClick={() => setSyncConflicts(null)} className="px-3 py-1.5 rounded-lg text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800">
+                취소
+              </button>
+              <button type="button" disabled={syncing} onClick={() => handleSync(true)} className="px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--blue)] text-white disabled:opacity-50">
+                덮어쓰기
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {showAdd && (
         <form onSubmit={handleAddBundle} className="mb-4 flex gap-2">

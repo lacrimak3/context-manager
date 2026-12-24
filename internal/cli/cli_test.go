@@ -10,13 +10,68 @@ import (
 	"testing"
 
 	"ctm/internal/cli"
+	"ctm/internal/client"
 	"ctm/internal/plugins/defaults"
+	"ctm/internal/protocol"
+	"ctm/internal/server"
 )
+
+func testCLIConfig(t *testing.T) cli.Config {
+	t.Helper()
+	reg := defaults.Registry()
+	entries := make([]cli.PluginEntry, 0, len(reg.Plugins()))
+	for _, p := range reg.Plugins() {
+		g := p.Guide()
+		e := cli.PluginEntry{
+			Name:  p.Name(),
+			Guide: protocol.GuideDoc{Name: g.Name, Title: g.Title, Description: g.Description, Content: g.Content},
+		}
+		if cp, ok := p.(cli.CommandPlugin); ok {
+			e.Command = cp
+		}
+		entries = append(entries, e)
+	}
+	return cli.Config{
+		Plugins: entries,
+		StartServer: func(homeDir string) error {
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			t.Cleanup(func() {
+				cancel()
+				<-done
+			})
+			go func() {
+				defer close(done)
+				_ = server.Run(ctx, server.Options{
+					HomeDir:   homeDir,
+					WebHost:   "127.0.0.1",
+					WebPort:   0,
+					Autostart: true,
+					Registry:  reg,
+				})
+			}()
+			return nil
+		},
+		RunServer: func(ctx context.Context, opts cli.ServerRunOptions) error {
+			return server.Run(ctx, server.Options{
+				HomeDir:   opts.HomeDir,
+				WebHost:   opts.WebHost,
+				WebPort:   opts.WebPort,
+				BasePath:  opts.BasePath,
+				Autostart: opts.Autostart,
+				Pair:      opts.Pair,
+				Temp:      opts.Temp,
+				TTL:       opts.TTL,
+				Registry:  reg,
+			})
+		},
+	}
+}
 
 func ctmRun(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
 	var out, stderr bytes.Buffer
-	code := cli.Run(context.Background(), args, &out, &stderr, defaults.Registry())
+	code := cli.Run(context.Background(), args, &out, &stderr, testCLIConfig(t))
 	return code, out.String(), stderr.String()
 }
 
@@ -25,7 +80,9 @@ func setup(t *testing.T) string {
 	root := t.TempDir()
 	t.Setenv("CTM_HOME", filepath.Join(root, "home"))
 	t.Setenv("CTM_SCOPE", "demo")
+	t.Setenv("CTM_HOSTS", filepath.Join(root, "hosts.json"))
 	t.Setenv("CTM_BINDINGS", filepath.Join(root, "bindings.json"))
+	t.Setenv("CTM_SKILLS_STATE", filepath.Join(root, "skills-state.json"))
 	t.Setenv("CTM_SKILL_TARGETS", filepath.Join(root, "agents"))
 	return root
 }
@@ -150,7 +207,8 @@ func TestHelpPagesSeparatesSkillsAndPlugins(t *testing.T) {
 	if !strings.Contains(helpOut, "스킬:") || !strings.Contains(helpOut, "플러그인:") || !strings.Contains(helpOut, "spec") || !strings.Contains(helpOut, "task") || strings.Contains(helpOut, "플러그인 · 스킬:") {
 		t.Fatalf("root help groups mismatch:\n%s", helpOut)
 	}
-	pages := cli.HelpPages(defaults.Registry())
+	_ = client.LocalHostID
+	pages := cli.HelpPages(testCLIConfig(t))
 	var sawSkill, sawSpec, sawTask, sawTaskNext bool
 	for _, p := range pages {
 		switch p.Command {

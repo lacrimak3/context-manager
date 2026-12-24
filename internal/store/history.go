@@ -2,7 +2,6 @@ package store
 
 import (
 	"regexp"
-	"strconv"
 	"strings"
 )
 
@@ -14,50 +13,58 @@ type CommitEntry struct {
 	Paths   []string `json:"paths"`
 }
 
-var commitIDPattern = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
+var commitIDPattern = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
+
+func revToEntry(r *revision) CommitEntry {
+	paths := make([]string, len(r.Paths))
+	copy(paths, r.Paths)
+	return CommitEntry{
+		ID:      r.ID,
+		At:      r.At,
+		Subject: r.Subject,
+		Body:    r.Body,
+		Paths:   paths,
+	}
+}
 
 func (s Store) History(space, rel string, limit int) ([]CommitEntry, error) {
 	if limit <= 0 {
 		limit = 20
 	}
-	args := []string{"log", "-n", strconv.Itoa(limit), "--name-only", "--no-renames", "--format=%x1e%H%x1f%ct%x1f%s%x1f%b%x1f"}
+	filterPath := ""
 	if rel != "" {
 		resolved, err := s.ResolvePath(rel, space)
 		if err != nil {
 			return nil, err
 		}
-		args = append(args, "--", resolved)
-	} else {
-		args = append(args, "--", KnowledgeRoot)
+		filterPath = resolved
 	}
-	out, err := s.Git(nil, args...)
+	revs, err := s.listRevs()
 	if err != nil {
 		return nil, err
 	}
 	entries := []CommitEntry{}
-	for _, record := range strings.Split(out, "\x1e") {
-		fields := strings.SplitN(record, "\x1f", 5)
-		if len(fields) != 5 {
-			continue
-		}
-		id := strings.TrimSpace(fields[0])
-		if id == "" {
-			continue
-		}
-		at, _ := strconv.ParseInt(strings.TrimSpace(fields[1]), 10, 64)
-		paths := []string{}
-		for _, p := range strings.Split(fields[4], "\n") {
-			if p = strings.TrimSpace(p); p != "" {
-				paths = append(paths, p)
+	for _, r := range revs {
+		if filterPath != "" {
+			if !contains(r.Paths, filterPath) {
+				continue
+			}
+		} else {
+			matched := false
+			for _, p := range r.Paths {
+				if strings.HasPrefix(p, KnowledgeRoot+"/") {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
 			}
 		}
-		entries = append(entries, CommitEntry{
-			ID:      id,
-			At:      at,
-			Subject: strings.TrimSpace(fields[2]),
-			Body:    strings.TrimSpace(fields[3]),
-			Paths:   paths,
-		})
+		entries = append(entries, revToEntry(r))
+		if len(entries) >= limit {
+			break
+		}
 	}
 	return entries, nil
 }
@@ -66,17 +73,29 @@ func (s Store) CommitDiff(id string) (*CommitEntry, string, error) {
 	if !commitIDPattern.MatchString(id) {
 		return nil, "", errf("이력 ID를 확인하세요: %s", id)
 	}
-	entries, err := s.History("", "", 200)
+	target, ok, err := s.loadRevByID(id)
 	if err != nil {
 		return nil, "", err
 	}
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.ID, id) {
-			diff, err := s.Git(nil, "show", "--no-color", "--no-ext-diff", "--no-renames", "--format=", entry.ID)
-			return &entry, diff, err
+	if !ok {
+		return nil, "", errf("%w: 이력 %s", ErrNotFound, id)
+	}
+	parentTree := map[string]string{}
+	if target.Parent != "" {
+		parent, found, err := s.loadRevByID(target.Parent)
+		if err != nil {
+			return nil, "", err
+		}
+		if found {
+			parentTree = parent.Tree
 		}
 	}
-	return nil, "", errf("%w: 이력 %s", ErrNotFound, id)
+	diff, err := s.revTreeDiff(parentTree, target.Tree, "")
+	if err != nil {
+		return nil, "", err
+	}
+	entry := revToEntry(target)
+	return &entry, diff, nil
 }
 
 func (s Store) DocCommitDiff(rel, id string) (*CommitEntry, string, error) {
@@ -87,17 +106,29 @@ func (s Store) DocCommitDiff(rel, id string) (*CommitEntry, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	entries, err := s.History("", resolved, 200)
+	target, ok, err := s.loadRevByID(id)
 	if err != nil {
 		return nil, "", err
 	}
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.ID, id) {
-			diff, err := s.Git(nil, "show", "--no-color", "--no-ext-diff", "--no-renames", "--format=", entry.ID, "--", resolved)
-			return &entry, diff, err
+	if !ok {
+		return nil, "", errf("%w: 이력 %s", ErrNotFound, id)
+	}
+	parentTree := map[string]string{}
+	if target.Parent != "" {
+		parent, found, err := s.loadRevByID(target.Parent)
+		if err != nil {
+			return nil, "", err
+		}
+		if found {
+			parentTree = parent.Tree
 		}
 	}
-	return nil, "", errf("%w: 이력 %s", ErrNotFound, id)
+	diff, err := s.revTreeDiff(parentTree, target.Tree, resolved)
+	if err != nil {
+		return nil, "", err
+	}
+	entry := revToEntry(target)
+	return &entry, diff, nil
 }
 
 func (s Store) DocRangeDiff(rel, fromID, toID string) (*CommitEntry, *CommitEntry, string, error) {
@@ -111,32 +142,30 @@ func (s Store) DocRangeDiff(rel, fromID, toID string) (*CommitEntry, *CommitEntr
 	if err != nil {
 		return nil, nil, "", err
 	}
-	entries, err := s.History("", resolved, 200)
+	fromRev, ok, err := s.loadRevByID(fromID)
 	if err != nil {
 		return nil, nil, "", err
 	}
-	var fromEntry, toEntry *CommitEntry
-	for i := range entries {
-		if fromEntry == nil && strings.HasPrefix(entries[i].ID, fromID) {
-			e := entries[i]
-			fromEntry = &e
-		}
-		if toEntry == nil && strings.HasPrefix(entries[i].ID, toID) {
-			e := entries[i]
-			toEntry = &e
-		}
-	}
-	if fromEntry == nil {
+	if !ok {
 		return nil, nil, "", errf("%w: 이력 %s", ErrNotFound, fromID)
 	}
-	if toEntry == nil {
+	toRev, ok, err := s.loadRevByID(toID)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	if !ok {
 		return nil, nil, "", errf("%w: 이력 %s", ErrNotFound, toID)
 	}
-	if fromEntry.ID == toEntry.ID {
-		return fromEntry, toEntry, "", nil
+	fromEntry := revToEntry(fromRev)
+	toEntry := revToEntry(toRev)
+	if fromRev.ID == toRev.ID {
+		return &fromEntry, &toEntry, "", nil
 	}
-	diff, err := s.Git(nil, "diff", "--no-color", "--no-ext-diff", "--no-renames", fromEntry.ID, toEntry.ID, "--", resolved)
-	return fromEntry, toEntry, diff, err
+	diff, err := s.revTreeDiff(fromRev.Tree, toRev.Tree, resolved)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	return &fromEntry, &toEntry, diff, nil
 }
 
 func (s Store) RevertCommit(id string, afterRevert func() ([]string, error)) (*CommitEntry, error) {

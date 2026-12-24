@@ -13,10 +13,63 @@ import (
 	"testing"
 
 	"ctm/internal/cli"
+	"ctm/internal/client"
 	"ctm/internal/core"
+	"ctm/internal/host"
 	"ctm/internal/plugins/defaults"
+	"ctm/internal/protocol"
+	"ctm/internal/server"
 	"ctm/internal/web"
 )
+
+func testCLIConfig(t *testing.T) cli.Config {
+	t.Helper()
+	reg := defaults.Registry()
+	entries := make([]cli.PluginEntry, 0, len(reg.Plugins()))
+	for _, p := range reg.Plugins() {
+		g := p.Guide()
+		e := cli.PluginEntry{
+			Name:  p.Name(),
+			Guide: protocol.GuideDoc{Name: g.Name, Title: g.Title, Description: g.Description, Content: g.Content},
+		}
+		if cp, ok := p.(cli.CommandPlugin); ok {
+			e.Command = cp
+		}
+		entries = append(entries, e)
+	}
+	return cli.Config{
+		Plugins: entries,
+		StartServer: func(homeDir string) error {
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			t.Cleanup(func() {
+				cancel()
+				<-done
+			})
+			go func() {
+				defer close(done)
+				_ = server.Run(ctx, server.Options{
+					HomeDir:   homeDir,
+					WebHost:   "127.0.0.1",
+					WebPort:   0,
+					Autostart: true,
+					Registry:  reg,
+				})
+			}()
+			return nil
+		},
+	}
+}
+
+func testManager(h core.Home) *client.Manager {
+	return client.NewManager(h.Dir, func(homeDir string) (protocol.Backend, error) {
+		hh := core.Home{Dir: homeDir}.WithPlugins(h.Plugins)
+		if err := hh.Open(); err != nil {
+			return nil, err
+		}
+		return host.NewService(hh), nil
+	})
+}
 
 type editFixture struct {
 	home     core.Home
@@ -31,6 +84,9 @@ func seedEditHome(t *testing.T) editFixture {
 	homeDir := filepath.Join(root, "home")
 	t.Setenv("CTM_HOME", homeDir)
 	t.Setenv("CTM_SCOPE", "demo")
+	t.Setenv("CTM_HOSTS", filepath.Join(root, "hosts.json"))
+	t.Setenv("CTM_BINDINGS", filepath.Join(root, "bindings.json"))
+	t.Setenv("CTM_SKILLS_STATE", filepath.Join(root, "skills-state.json"))
 	t.Setenv("CTM_SKILL_TARGETS", filepath.Join(root, "agents"))
 	h := core.Home{Dir: homeDir}.WithPlugins(defaults.Registry())
 	if err := h.Open(); err != nil {
@@ -73,7 +129,7 @@ func seedEditHome(t *testing.T) editFixture {
 func runCLI(t *testing.T, homeDir string, args ...string) (int, string, string) {
 	t.Helper()
 	var out, stderr bytes.Buffer
-	code := cli.Run(context.Background(), append([]string{"--home", homeDir}, args...), &out, &stderr, defaults.Registry())
+	code := cli.Run(context.Background(), append([]string{"--home", homeDir}, args...), &out, &stderr, testCLIConfig(t))
 	return code, out.String(), stderr.String()
 }
 
@@ -92,7 +148,7 @@ func runCLIJSON(t *testing.T, homeDir string, args ...string) map[string]any {
 
 func runWebReq(t *testing.T, h core.Home, method, target string, payload any) (int, map[string]any) {
 	t.Helper()
-	srv := &web.Web{Home: h}
+	srv := &web.Web{Manager: testManager(h)}
 	var raw []byte
 	if payload != nil {
 		raw, _ = json.Marshal(payload)
@@ -139,6 +195,30 @@ func dirSnapshot(t *testing.T, root string) map[string]string {
 
 func TestReadBaseAndReadOnlyAcrossInterfaces(t *testing.T) {
 	f := seedEditHome(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	ready := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- server.Run(ctx, server.Options{
+			HomeDir:   f.home.Dir,
+			WebHost:   "127.0.0.1",
+			WebPort:   0,
+			Autostart: true,
+			Registry:  defaults.Registry(),
+			OnReady: func(client.ServerState, string) {
+				close(ready)
+			},
+		})
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	select {
+	case <-ready:
+	case err := <-done:
+		t.Fatalf("server exited before ready: %v", err)
+	}
 	before := dirSnapshot(t, f.home.Dir)
 
 	doc, err := f.home.Read(f.docPath, "")

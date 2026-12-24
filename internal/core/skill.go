@@ -10,7 +10,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 )
 
 var itoa = strconv.Itoa
@@ -202,110 +201,6 @@ func (h Home) Skills() ([]SkillSource, error) {
 	return sources, nil
 }
 
-func skillTargets() ([]string, error) {
-	if value, ok := os.LookupEnv("CTM_SKILL_TARGETS"); ok {
-		return filepath.SplitList(value), nil
-	}
-	user, err := os.UserHomeDir()
-	if err != nil {
-		return nil, err
-	}
-	return []string{
-		filepath.Join(user, ".agents", "skills"),
-		filepath.Join(user, ".claude", "skills"),
-		filepath.Join(user, ".gemini", "config", "skills"),
-	}, nil
-}
-
-func targetTag(target string) string {
-	parent := filepath.Dir(filepath.Clean(target))
-	name := filepath.Base(parent)
-	if grand := filepath.Base(filepath.Dir(parent)); strings.HasPrefix(grand, ".") {
-		return grand + "-" + name
-	}
-	return name
-}
-
-func (h Home) ownsLink(link string) bool {
-	destination, err := os.Readlink(link)
-	if err != nil {
-		return false
-	}
-	if !filepath.IsAbs(destination) {
-		destination = filepath.Join(filepath.Dir(link), destination)
-	}
-	rel, err := filepath.Rel(h.path("skills"), destination)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
-
-func (h Home) SkillSync(replace bool) ([]string, error) {
-	sources, err := h.Skills()
-	if err != nil {
-		return nil, err
-	}
-	wanted := map[string]string{}
-	for _, source := range sources {
-		for _, skill := range source.Skills {
-			if !skill.Enabled {
-				continue
-			}
-			if other, ok := wanted[skill.Name]; ok {
-				return nil, errf("같은 이름의 스킬이 둘 켜져 있습니다: %s (%s). 하나를 끄세요", skill.Name, other)
-			}
-			wanted[skill.Name] = h.path(skill.Path)
-		}
-	}
-	targets, err := skillTargets()
-	if err != nil {
-		return nil, err
-	}
-	conflicts := []string{}
-	for _, target := range targets {
-		if err := os.MkdirAll(target, 0755); err != nil {
-			return nil, err
-		}
-		entries, err := os.ReadDir(target)
-		if err != nil {
-			return nil, err
-		}
-		for _, entry := range entries {
-			link := filepath.Join(target, entry.Name())
-			if entry.Type()&os.ModeSymlink == 0 || !h.ownsLink(link) {
-				continue
-			}
-			if destination, _ := os.Readlink(link); wanted[entry.Name()] != destination {
-				if err := os.Remove(link); err != nil {
-					return nil, err
-				}
-			}
-		}
-		for name, destination := range wanted {
-			link := filepath.Join(target, name)
-			if _, err := os.Lstat(link); err == nil {
-				if h.ownsLink(link) {
-					continue
-				}
-				if !replace {
-					conflicts = append(conflicts, link)
-					continue
-				}
-				aside := h.state("replaced/" + time.Now().Format("20060102-150405") + "-" + targetTag(target) + "-" + name)
-				if err := os.MkdirAll(filepath.Dir(aside), 0755); err != nil {
-					return nil, err
-				}
-				if err := os.Rename(link, aside); err != nil {
-					return nil, errf("기존 항목을 옮기지 못했습니다: %s: %v", link, err)
-				}
-			}
-			if err := os.Symlink(destination, link); err != nil {
-				return nil, err
-			}
-		}
-	}
-	sort.Strings(conflicts)
-	return conflicts, nil
-}
-
 func matchSkills(sources []SkillSource, patterns []string) ([]Skill, error) {
 	out := []Skill{}
 	for _, pattern := range patterns {
@@ -350,8 +245,6 @@ func (h Home) SkillSet(patterns []string, on, replace bool) ([]Skill, error) {
 	if err != nil {
 		return nil, err
 	}
-	before := *config
-	before.Enabled = append([]string{}, config.Enabled...)
 	for _, skill := range skills {
 		if on && skill.Problem != "" {
 			return nil, errf("%s: %s", skill.ID, skill.Problem)
@@ -368,16 +261,21 @@ func (h Home) SkillSet(patterns []string, on, replace bool) ([]Skill, error) {
 			config.Enabled = kept
 		}
 	}
+	if on {
+		seen := map[string]string{}
+		for _, source := range sources {
+			for _, skill := range source.Skills {
+				if !contains(config.Enabled, skill.ID) {
+					continue
+				}
+				if other, dup := seen[skill.Name]; dup && other != skill.ID {
+					return nil, errf("%w: 같은 이름의 스킬이 둘 켜져 있습니다: %s (%s, %s)", ErrSkillConflict, skill.Name, other, skill.ID)
+				}
+				seen[skill.Name] = skill.ID
+			}
+		}
+	}
 	if err := h.saveSkillConfig(config); err != nil {
-		return nil, err
-	}
-	conflicts, err := h.SkillSync(replace)
-	if err == nil && len(conflicts) > 0 {
-		err = errf("%w. 기존 항목을 옮기고 켜려면 replace 옵션을 지정하세요:\n  %s", ErrSkillConflict, strings.Join(conflicts, "\n  "))
-	}
-	if err != nil {
-		_ = h.saveSkillConfig(&before)
-		_, _ = h.SkillSync(false)
 		return nil, err
 	}
 	return skills, nil
@@ -417,7 +315,7 @@ func (h Home) SkillAdd(url, name string) (*SkillSource, error) {
 	if _, err := os.Stat(destination); err == nil {
 		return nil, errf("같은 이름의 묶음이 이미 있습니다: %s. 다른 묶음 이름을 지정하세요", name)
 	}
-	if _, _, err := runGit(h.path("skills/vendor"), nil, "clone", "-q", "--", url, name); err != nil {
+	if err := vendorClone(url, destination); err != nil {
 		_ = os.RemoveAll(destination)
 		return nil, errf("저장소를 받지 못했습니다: %v", err)
 	}
@@ -480,10 +378,7 @@ func (h Home) SkillRemove(source string) error {
 	if err := h.saveSkillConfig(config); err != nil {
 		return err
 	}
-	if _, err := h.CheckSkillUpdates(); err != nil {
-		return err
-	}
-	_, err = h.SkillSync(false)
+	_, err = h.CheckSkillUpdates()
 	return err
 }
 
@@ -508,8 +403,7 @@ func (h Home) SkillFetch(source string) ([]SkillUpdate, error) {
 	for _, name := range names {
 		dir := h.path("skills/vendor/" + name)
 		if _, err := os.Stat(dir); os.IsNotExist(err) && config.Sources[name].URL != "" {
-			_, _, err = runGit(h.path("skills/vendor"), nil, "clone", "-q", "--", config.Sources[name].URL, name)
-			if err != nil {
+			if err = vendorClone(config.Sources[name].URL, dir); err != nil {
 				unlock()
 				return nil, errf("%s: 저장소를 받지 못했습니다: %v", name, err)
 			}
@@ -519,21 +413,13 @@ func (h Home) SkillFetch(source string) ([]SkillUpdate, error) {
 			unlock()
 			return nil, err
 		}
-		if _, _, err := runGit(dir, nil, "fetch", "-q"); err != nil {
+		if err := vendorFetch(dir); err != nil {
 			unlock()
 			return nil, errf("%s: 새 버전을 확인하지 못했습니다: %v", name, err)
 		}
 	}
 	unlock()
-	if _, err := h.SkillSync(false); err != nil {
-		return nil, err
-	}
 	return h.CheckSkillUpdates()
-}
-
-func gitText(dir string, args ...string) string {
-	out, _, _ := runGit(dir, nil, args...)
-	return strings.TrimSpace(out)
 }
 
 const skillUpdatesFile = "skill-updates.json"
@@ -574,18 +460,18 @@ func (h Home) CheckSkillUpdates() ([]SkillUpdate, error) {
 		if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
 			continue
 		}
-		if gitText(dir, "status", "--porcelain") != "" {
-			updates = append(updates, SkillUpdate{Source: entry.Name(), Kind: "modified", Stat: gitText(dir, "status", "--short")})
+		if dirty, short, err := vendorWorktreeStatus(dir); err == nil && dirty {
+			updates = append(updates, SkillUpdate{Source: entry.Name(), Kind: "modified", Stat: short})
 			continue
 		}
-		upstream := gitText(dir, "rev-parse", "-q", "--verify", "@{u}")
-		behind, _ := strconv.Atoi(gitText(dir, "rev-list", "--count", "HEAD..@{u}"))
-		if upstream == "" || behind == 0 || config.Sources[entry.Name()].Dismissed == upstream {
+		upstream := vendorUpstreamRef(dir)
+		behind, logText, statText, hasUpdate := vendorUpdateInfo(dir)
+		if !hasUpdate || upstream == "" || behind == 0 || config.Sources[entry.Name()].Dismissed == upstream {
 			continue
 		}
 		updates = append(updates, SkillUpdate{Source: entry.Name(), Kind: "update", Behind: behind,
-			Log:  gitText(dir, "log", "--format=%s", "-n", "20", "HEAD..@{u}"),
-			Stat: gitText(dir, "diff", "--stat", "HEAD", "@{u}")})
+			Log:  logText,
+			Stat: statText})
 	}
 	raw, err := json.Marshal(updates)
 	if err != nil {
@@ -606,12 +492,7 @@ func (h Home) SkillDiff(source string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if gitText(dir, "status", "--porcelain") != "" {
-		out, _, err := runGit(dir, nil, "diff", "--no-color", "HEAD")
-		return out, err
-	}
-	out, _, err := runGit(dir, nil, "diff", "--no-color", "HEAD", "@{u}")
-	return out, err
+	return vendorDiffText(dir)
 }
 
 func (h Home) SkillResolve(source, action string) error {
@@ -626,25 +507,16 @@ func (h Home) SkillResolve(source, action string) error {
 	}
 	switch action {
 	case "restore":
-		if _, _, err := runGit(dir, nil, "checkout", "-q", "--", "."); err != nil {
-			return err
-		}
-		_, _, err = runGit(dir, nil, "clean", "-qfd")
+		err = vendorRestore(dir)
 	case "apply":
-		if gitText(dir, "status", "--porcelain") != "" {
-			return errf("받아 온 스킬이 직접 수정돼 있습니다. 먼저 되돌리거나 내 스킬로 복사(fork)해 수정하세요")
-		}
-		_, _, err = runGit(dir, nil, "merge", "-q", "--ff-only", "@{u}")
-		if err != nil {
-			_, _, err = runGit(dir, nil, "reset", "-q", "--hard", "@{u}")
-		}
+		err = vendorApply(dir)
 	case "dismiss":
 		config, err := h.skillConfig()
 		if err != nil {
 			return err
 		}
 		entry := config.Sources[source]
-		entry.Dismissed = gitText(dir, "rev-parse", "-q", "--verify", "@{u}")
+		entry.Dismissed = vendorUpstreamRef(dir)
 		config.Sources[source] = entry
 		if err := h.saveSkillConfig(config); err != nil {
 			return err
@@ -657,10 +529,7 @@ func (h Home) SkillResolve(source, action string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := h.CheckSkillUpdates(); err != nil {
-		return err
-	}
-	_, err = h.SkillSync(false)
+	_, err = h.CheckSkillUpdates()
 	return err
 }
 

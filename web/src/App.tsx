@@ -1,15 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Menu, PanelLeftOpen, X } from "lucide-react";
-import { apiGet, apiPost } from "./api";
+import { apiGet, apiPost, eventsUrl, setActiveHost } from "./api";
 import { appPath } from "./base";
 import { DocView } from "./components/DocView";
+import { ConnectHostModal, HostsView } from "./components/HostViews";
 import { CommandPalette, CreateModal } from "./components/Modals";
 import { AttentionView, HelpView, OverviewView, SkillsView } from "./components/OtherViews";
 import { Sidebar } from "./components/Sidebar";
 import { inferSpaceFromPath } from "./nav";
 import { findPluginView } from "./plugins/registry";
 import type { PluginHostActions } from "./plugins/types";
-import type { DocTab, OverviewData, ThemeChoice, ToastTone, TreeNode, WorkspaceTree } from "./types";
+import type { DocTab, HostStatus, HostsResponse, OverviewData, ThemeChoice, ToastTone, TreeNode, WorkspaceTree } from "./types";
 
 function applyTheme(choice: ThemeChoice) {
   try {
@@ -42,6 +43,7 @@ function pickDefaultDoc(nodes: TreeNode[]): string {
 }
 
 interface RouteState {
+  host: string;
   view: string;
   ws: string;
   doc: string;
@@ -52,6 +54,8 @@ interface RouteState {
 
 function readUrlState(): RouteState {
   const p = new URLSearchParams(window.location.search);
+  const host = (p.get("host") || "local").trim() || "local";
+  setActiveHost(host);
   const viewParam = p.get("view") || "";
   const doc = p.get("doc") || (viewParam === "skills" ? "" : p.get("path") || "");
   const ws = p.get("ws") || p.get("id") || (doc ? inferSpaceFromPath(doc) || "" : "");
@@ -61,25 +65,27 @@ function readUrlState(): RouteState {
     const rawSkill = p.get("skill") || p.get("path") || "";
     const skillPath = rawSkill === "skills" ? "" : rawSkill;
     const skillFile = p.get("file") || "";
-    return { view: "skills", ws, doc: "", docTab: "read", skillPath, skillFile };
+    return { host, view: "skills", ws, doc: "", docTab: "read", skillPath, skillFile };
   }
-  if (doc) return { view: "doc", ws, doc, docTab, skillPath: "", skillFile: "" };
+  if (doc) return { host, view: "doc", ws, doc, docTab, skillPath: "", skillFile: "" };
   if (
     viewParam === "attention" ||
     viewParam === "help" ||
     viewParam === "overview" ||
+    viewParam === "hosts" ||
     (viewParam && findPluginView(viewParam))
   ) {
-    return { view: viewParam, ws, doc: "", docTab: "read", skillPath: "", skillFile: "" };
+    return { host, view: viewParam, ws, doc: "", docTab: "read", skillPath: "", skillFile: "" };
   }
-  if (ws) return { view: "doc", ws, doc: "", docTab: "read", skillPath: "", skillFile: "" };
-  return { view: "overview", ws: "", doc: "", docTab: "read", skillPath: "", skillFile: "" };
+  if (ws) return { host, view: "doc", ws, doc: "", docTab: "read", skillPath: "", skillFile: "" };
+  return { host, view: "overview", ws: "", doc: "", docTab: "read", skillPath: "", skillFile: "" };
 }
 
 function buildUrl(state: RouteState): string {
   const url = new URL(window.location.href);
   url.pathname = appPath();
   url.search = "";
+  if (state.host && state.host !== "local") url.searchParams.set("host", state.host);
   if (state.ws) url.searchParams.set("ws", state.ws);
   if (state.view === "doc" && state.doc) {
     url.searchParams.set("doc", state.doc);
@@ -102,6 +108,9 @@ function buildUrl(state: RouteState): string {
 
 export const App: React.FC = () => {
   const [route, setRoute] = useState<RouteState>(readUrlState);
+  setActiveHost(route.host);
+  const [hosts, setHosts] = useState<HostStatus[]>([{ id: "local", name: "로컬", kind: "local", default: true, online: true }]);
+  const [connectHostOpen, setConnectHostOpen] = useState(false);
   const [overview, setOverview] = useState<OverviewData>({ spaces: [], attention: 0 });
   const [tree, setTree] = useState<WorkspaceTree | null>(null);
   const [loadingTree, setLoadingTree] = useState(false);
@@ -173,6 +182,7 @@ export const App: React.FC = () => {
   }, [deleteTarget, deleteBusy]);
 
   const navigate = useCallback((next: RouteState, replace = false) => {
+    setActiveHost(next.host);
     setRoute(next);
     const targetUrl = buildUrl(next);
     if (replace) {
@@ -217,11 +227,22 @@ export const App: React.FC = () => {
     };
   }, []);
 
+  const loadHosts = useCallback(async () => {
+    try {
+      const data = await apiGet<HostsResponse>("hosts");
+      if (data.hosts && data.hosts.length > 0) {
+        setHosts(data.hosts);
+      }
+    } catch {}
+  }, []);
+
   const loadOverview = useCallback(async () => {
     try {
       const data = await apiGet<OverviewData>("overview");
       setOverview(data);
-    } catch {}
+    } catch {
+      setOverview({ spaces: [], attention: 0 });
+    }
   }, []);
 
   const loadTree = useCallback(async (space: string) => {
@@ -241,18 +262,20 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    setActiveHost(route.host);
+    void loadHosts();
     void loadOverview();
-  }, [loadOverview]);
+  }, [route.host, loadHosts, loadOverview]);
 
   useEffect(() => {
     void loadTree(route.ws);
-  }, [route.ws, loadTree]);
+  }, [route.host, route.ws, loadTree]);
 
   useEffect(() => {
     if (route.view === "doc" && !route.doc && route.ws && tree && tree.id === route.ws) {
       const first = pickDefaultDoc(tree.nodes || []);
       if (first) {
-        navigate({ view: "doc", ws: route.ws, doc: first, docTab: "read", skillPath: "", skillFile: "" }, true);
+        navigate({ host: route.host, view: "doc", ws: route.ws, doc: first, docTab: "read", skillPath: "", skillFile: "" }, true);
       }
     }
   }, [route, tree, navigate]);
@@ -301,27 +324,41 @@ export const App: React.FC = () => {
     };
   }, []);
 
+  const handleSelectHost = useCallback((hostId: string) => {
+    lastRevRef.current = "";
+    setActiveHost(hostId);
+    navigate({
+      host: hostId,
+      view: route.view === "hosts" ? "hosts" : "overview",
+      ws: "",
+      doc: "",
+      docTab: "read",
+      skillPath: "",
+      skillFile: "",
+    });
+  }, [navigate, route.view]);
+
   const handleSelectSpace = useCallback((space: string) => {
-    navigate({ view: "doc", ws: space, doc: "", docTab: "read", skillPath: "", skillFile: "" });
-  }, [navigate]);
+    navigate({ host: route.host, view: "doc", ws: space, doc: "", docTab: "read", skillPath: "", skillFile: "" });
+  }, [navigate, route.host]);
 
   const handleSelectDoc = useCallback((path: string) => {
     const inferred = inferSpaceFromPath(path);
-    navigate({ view: "doc", ws: inferred ?? route.ws, doc: path, docTab: "read", skillPath: "", skillFile: "" });
-  }, [navigate, route.ws]);
+    navigate({ host: route.host, view: "doc", ws: inferred ?? route.ws, doc: path, docTab: "read", skillPath: "", skillFile: "" });
+  }, [navigate, route.host, route.ws]);
 
   const handleSelectView = useCallback((view: string) => {
     if (view === "overview") {
-      navigate({ view: "overview", ws: "", doc: "", docTab: "read", skillPath: "", skillFile: "" });
+      navigate({ host: route.host, view: "overview", ws: "", doc: "", docTab: "read", skillPath: "", skillFile: "" });
     } else {
-      navigate({ view, ws: route.ws, doc: "", docTab: "read", skillPath: "", skillFile: "" });
+      navigate({ host: route.host, view, ws: route.ws, doc: "", docTab: "read", skillPath: "", skillFile: "" });
     }
-  }, [navigate, route.ws]);
+  }, [navigate, route.host, route.ws]);
 
   const handleNavigateSkill = useCallback((skillPath: string, skillFile = "") => {
     const cleanPath = skillPath === "skills" ? "" : skillPath;
-    navigate({ view: "skills", ws: route.ws, doc: "", docTab: "read", skillPath: cleanPath, skillFile });
-  }, [navigate, route.ws]);
+    navigate({ host: route.host, view: "skills", ws: route.ws, doc: "", docTab: "read", skillPath: cleanPath, skillFile });
+  }, [navigate, route.host, route.ws]);
 
   const handleCycleTheme = () => {
     const order: ThemeChoice[] = ["system", "light", "dark"];
@@ -340,7 +377,8 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     if (typeof EventSource === "undefined") return;
-    const es = new EventSource(appPath("api/events"));
+    lastRevRef.current = "";
+    const es = new EventSource(eventsUrl(route.host));
     const onRevision = (e: MessageEvent) => {
       const rev = typeof e.data === "string" ? e.data.trim() : "";
       if (!rev) return;
@@ -359,7 +397,7 @@ export const App: React.FC = () => {
       es.removeEventListener("revision", onRevision as EventListener);
       es.close();
     };
-  }, []);
+  }, [route.host]);
 
   const openCreate = useCallback((kind: string, opts?: { folder?: string; meta?: Record<string, string> }) => {
     setCreateState({ open: true, kind, folder: opts?.folder, meta: opts?.meta });
@@ -377,6 +415,8 @@ export const App: React.FC = () => {
   const activePluginView = findPluginView(route.view);
 
   const sidebarProps = {
+    hosts,
+    activeHost: route.host,
     spaces: overview.spaces,
     activeSpace: route.ws,
     tree,
@@ -387,6 +427,8 @@ export const App: React.FC = () => {
     refreshTick: revTick,
     theme,
     host: hostActions,
+    onSelectHost: handleSelectHost,
+    onOpenConnectHost: () => setConnectHostOpen(true),
     onSelectSpace: handleSelectSpace,
     onSelectDoc: handleSelectDoc,
     onSelectView: handleSelectView,
@@ -473,7 +515,7 @@ export const App: React.FC = () => {
               onSelectDoc={handleSelectDoc}
               onRefreshTree={refreshAll}
               onDeleted={() => {
-                navigate({ view: route.ws ? "doc" : "overview", ws: route.ws, doc: "", docTab: "read", skillPath: "", skillFile: "" }, true);
+                navigate({ host: route.host, view: route.ws ? "doc" : "overview", ws: route.ws, doc: "", docTab: "read", skillPath: "", skillFile: "" }, true);
               }}
               onToast={showToast}
             />
@@ -483,6 +525,14 @@ export const App: React.FC = () => {
               refreshTick: revTick,
               host: hostActions,
             })
+          ) : route.view === "hosts" ? (
+            <HostsView
+              activeHost={route.host}
+              onSelectHost={handleSelectHost}
+              onOpenConnect={() => setConnectHostOpen(true)}
+              onHostsChanged={() => void loadHosts()}
+              onToast={showToast}
+            />
           ) : route.view === "attention" ? (
             <AttentionView refreshTick={revTick} onSelectDoc={handleSelectDoc} onRefresh={refreshAll} onToast={showToast} />
           ) : route.view === "skills" ? (
@@ -509,6 +559,16 @@ export const App: React.FC = () => {
           )}
         </main>
       </div>
+
+      <ConnectHostModal
+        open={connectHostOpen}
+        onClose={() => setConnectHostOpen(false)}
+        onConnected={(hostId) => {
+          void loadHosts();
+          handleSelectHost(hostId);
+        }}
+        onToast={showToast}
+      />
 
       <CommandPalette
         open={searchOpen}
@@ -559,8 +619,8 @@ export const App: React.FC = () => {
             </p>
             <p className="text-xs text-zinc-500 dark:text-zinc-400">
               {deleteTarget.kind === "folder" && deleteTarget.docCount && deleteTarget.docCount > 0
-                ? `하위 문서 ${deleteTarget.docCount}개도 함께 삭제되며, 삭제 전 내용은 Git 이력에 남습니다.`
-                : "삭제 전 내용은 Git 이력에 남습니다."}
+                ? `하위 문서 ${deleteTarget.docCount}개도 함께 삭제되며, 삭제 전 내용은 변경 이력에 남습니다.`
+                : "삭제 전 내용은 변경 이력에 남습니다."}
             </p>
             <div className="flex justify-end gap-2 pt-1">
               <button
@@ -587,7 +647,7 @@ export const App: React.FC = () => {
                       (route.doc === target.path ||
                         (target.kind === "folder" && route.doc.startsWith(target.path + "/")))
                     ) {
-                      navigate({ view: route.ws ? "doc" : "overview", ws: route.ws, doc: "", docTab: "read", skillPath: "", skillFile: "" }, true);
+                      navigate({ host: route.host, view: route.ws ? "doc" : "overview", ws: route.ws, doc: "", docTab: "read", skillPath: "", skillFile: "" }, true);
                     }
                     refreshAll();
                     showToast(target.kind === "folder" ? "폴더를 삭제했습니다" : "문서를 삭제했습니다");

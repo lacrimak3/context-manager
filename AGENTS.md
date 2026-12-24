@@ -1,6 +1,6 @@
 # Development instructions
 
-This workspace develops the Go `ctm` CLI. Use `workspace` for the unit of working context and follow [GLOSSARY.md](GLOSSARY.md).
+This workspace develops the Go `ctm` CLI. Use `workspace` for the unit of working context, follow [GLOSSARY.md](GLOSSARY.md), and see [docs/development.md](docs/development.md) for architecture and build details.
 
 ## User-facing documentation
 
@@ -24,22 +24,13 @@ Before creating or changing web layouts, navigation, controls, or UI copy, follo
 ## Implementation
 
 - Keep README-linked usage and development documents in the repository. Investigation, design, and decision records belong in CTM memory.
-- Implement the CLI in pure Go. Use Git for history and approval; do not add a database, index, or model unless plain files stop being enough.
-- Ship one ctm executable with embedded instructions, plugin guides, and web assets. ctm installs no skills of its own.
-- Keep Markdown files and explicit settings as the source of truth. Anything derived must be rebuildable, and losing ctm's bookkeeping under `.ctm/` must lose no memory.
-- Structure the backend in three tiers:
-  - `internal/store`: pure Markdown file I/O, lossless YAML frontmatter parsing/serialization (`Doc.Meta`), markdown links, generic `List`/`Search` with arbitrary frontmatter filtering (`Meta`), Git history, and 3-way `base` merge.
-  - `internal/okf`: OKF v0.3 standard fields, trust tier (`unverified`, `machine-confirmed`, `human-reviewed`, `demoted`, `stale`), `index.md` rendering, and base validation.
-  - `internal/core`: `Home` facade, `Doc`, skill library, bindings, and plugin interfaces/registry (`Plugin`, `WriteChecker`, `WebPlugin`). `internal/core` must never import `internal/plugins`, `internal/cli`, or `internal/web`.
-  - `internal/plugins/*`: domain plugins (default `spec`, `task`, wired via `internal/plugins/defaults`).
-  - `internal/cli`, `internal/web`: thin adapters with no concrete plugin imports (boundaries enforced by `internal/lint/imports_test.go`).
-- Every command works directly on the home folder. `ctm web` is a thin HTTP/UI adapter over `internal/core`; no command depends on it running. Missing a subcommand is a usage error, and there is no stdin command loop.
-- All documents live under a single `knowledge/` layer (`knowledge/shared/` and `knowledge/workspaces/<ws>/`). Domain semantics (`spec`, `task`) are implemented solely by plugins via `Match`, `Guide`, `Inspect`, `Validate`, optional `CheckWrite` (blocking on `error` issues, warning on `warning` issues), optional `cli.CommandPlugin`, and optional `WebPlugin`.
-- All changes commit immediately to Git. Concurrent edit protection uses optional `base` commit 3-way merge. `TransformRawDoc` provides atomic locked read-modify-write for plugin web actions.
-- Do not distinguish people from agents by how a command is run. A person's control is seeing what was decided, verifying, and undoing it via Git history.
-- The skill library keeps received sources unmodified and exposes only enabled skills. Only touch links that ctm created in an agent's skill folder.
-- Record workspace selection in machine-local bindings (`ctm bind`), agent instructions, or command arguments. Do not add per-workspace configuration files inside project directories.
-- Do not write comments in code (Go, JS, CSS, HTML, TS, TSX). Only Go directives such as `//go:embed` are allowed. `go test ./...` fails on any other comment.
-- `ctm web` supports runtime `--base-path` (e.g. `/ctm`). In `web/src/`, never hardcode root-relative `/...` URLs or concatenate a raw base string; always go through `api.ts`, `nav.ts`, or `appPath()` in `web/src/base.ts`.
-- Keep core frontend components (`App.tsx`, `Sidebar.tsx`, `DocView.tsx`, `Modals.tsx`, `OtherViews.tsx`) free of concrete domain plugin logic; register domain views, sidebar sections, tree decorators, document extensions, and creation templates in `web/src/plugins/`.
+- Keep Markdown files and explicit settings as the source of truth. Anything derived must be rebuildable, and losing `.ctm/` must lose no memory.
+- Ship a single pure-Go executable (`CGO_ENABLED=0`) with embedded instructions, plugin guides, and web assets. Do not add a database, index, or model unless plain files stop being enough.
+- Do not distinguish people from agents by how a command is run.
+- Keep received skill sources unmodified and place no metadata files inside agent skill directories.
+- Do not add per-workspace configuration files inside project directories.
+- Follow the package import boundaries enforced by `internal/lint/imports_test.go` (see [docs/development.md](docs/development.md)).
+- Do not write comments in code (Go, JS, CSS, HTML, TS, TSX). Only Go directives such as `//go:embed` are allowed.
+- In `web/src/`, never hardcode root-relative `/...` URLs or concatenate a raw base string; always go through `api.ts`, `nav.ts`, or `appPath()` in `web/src/base.ts`.
+- Keep core frontend components free of concrete domain plugin logic; register domain extensions in `web/src/plugins/`.
 - Run formatting, linting, frontend build, and meaningful behavior tests for implementation changes.

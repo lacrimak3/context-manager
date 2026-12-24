@@ -1,10 +1,7 @@
 package okf
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
-	"time"
 )
 
 type Issue struct {
@@ -66,15 +63,8 @@ func ValidateDoc(rel string, f Fields, metaErr string, checkDrift bool) []Issue 
 			if src.Resource == "" || src.LastModified == "" {
 				continue
 			}
-			srcTime, ok := ParseTimestamp(src.LastModified)
-			if !ok {
+			if _, ok := ParseTimestamp(src.LastModified); !ok {
 				add("invalid_timestamp", "error", "sources.last_modified가 ISO 8601 형식이 아닙니다: "+src.LastModified)
-				continue
-			}
-			if filepath.IsAbs(src.Resource) {
-				if info, err := os.Stat(src.Resource); err == nil && info.ModTime().After(srcTime.Add(time.Second)) {
-					add("source_drift", "warning", "원본 근거 파일이 갱신되었습니다: "+src.Resource)
-				}
 			}
 		}
 	}
