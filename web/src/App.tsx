@@ -344,8 +344,9 @@ export const App: React.FC = () => {
   }, [navigate, route.view]);
 
   const handleSelectSpace = useCallback((space: string) => {
-    navigate({ host: route.host, view: "doc", ws: space, doc: "", docTab: "read", skillPath: "", skillFile: "" });
-  }, [navigate, route.host]);
+    const defaultDoc = tree && tree.id === space ? pickDefaultDoc(tree.nodes || []) : "";
+    navigate({ host: route.host, view: "doc", ws: space, doc: defaultDoc, docTab: "read", skillPath: "", skillFile: "" });
+  }, [navigate, route.host, tree]);
 
   const handleSelectDoc = useCallback((path: string) => {
     const inferred = inferSpaceFromPath(path);
