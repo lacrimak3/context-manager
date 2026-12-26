@@ -7,7 +7,7 @@ import { ConnectHostModal, HostsView } from "./components/HostViews";
 import { CommandPalette, CreateModal } from "./components/Modals";
 import { AttentionView, HelpView, OverviewView, SkillsView } from "./components/OtherViews";
 import { Sidebar } from "./components/Sidebar";
-import { inferSpaceFromPath } from "./nav";
+import { inferSpaceFromPath, spaceHref, spaClick, viewHref } from "./nav";
 import { findPluginView } from "./plugins/registry";
 import type { PluginHostActions } from "./plugins/types";
 import type { DocTab, HostStatus, HostsResponse, OverviewData, ThemeChoice, ToastTone, TreeNode, WorkspaceTree } from "./types";
@@ -509,7 +509,19 @@ export const App: React.FC = () => {
           >
             <Menu className="w-4 h-4" />
           </button>
-          <span className="text-sm font-semibold truncate">{route.ws || "CTM"}</span>
+          <a
+            href={route.ws ? spaceHref(route.ws, route.host) : viewHref("overview", undefined, route.host)}
+            onClick={spaClick(() => {
+              if (route.ws) {
+                handleSelectSpace(route.ws);
+              } else {
+                handleSelectView("overview");
+              }
+            })}
+            className="text-sm font-semibold truncate rounded-md px-1.5 py-1 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors min-w-0"
+          >
+            {route.ws || "CTM"}
+          </a>
         </div>
 
         <main className="flex-1 min-h-0 overflow-y-auto thin-scroll relative">

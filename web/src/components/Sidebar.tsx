@@ -145,7 +145,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
     }
   });
   const switcherRef = useRef<HTMLDivElement>(null);
-  const filterInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!contextMenu) return;
@@ -179,7 +178,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   useEffect(() => {
     if (!switcherOpen) return;
     setSpaceFilter("");
-    setTimeout(() => filterInputRef.current?.focus(), 10);
     const onDocClick = (e: MouseEvent) => {
       if (switcherRef.current && !switcherRef.current.contains(e.target as Node)) {
         setSwitcherOpen(false);
@@ -503,7 +501,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <div className="absolute left-0 right-0 mt-1 z-30 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 shadow-xl overflow-hidden">
                 <div className="p-2 border-b border-zinc-100 dark:border-zinc-800">
                   <input
-                    ref={filterInputRef}
                     type="text"
                     value={spaceFilter}
                     onChange={(e) => setSpaceFilter(e.target.value)}
@@ -617,15 +614,32 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <>
             <div>
               <div className="flex items-center justify-between px-1.5 mb-1">
-                <button
-                  type="button"
-                  onClick={() => setShowDocs((v) => !v)}
-                  className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200"
-                >
-                  {showDocs ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
-                  <BookOpen className="w-3 h-3" />
-                  <span>문서</span>
-                </button>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowDocs((v) => !v)}
+                    className="text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+                    aria-label="문서 접기/펼치기"
+                    aria-expanded={showDocs}
+                  >
+                    {showDocs ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                  </button>
+                  <a
+                    href={spaceHref(activeSpace)}
+                    onClick={spaClick(() => {
+                      onSelectSpace(activeSpace);
+                      onCloseMobile?.();
+                    })}
+                    className={`flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider transition-colors ${
+                      activeView === "doc"
+                        ? "text-indigo-600 dark:text-indigo-400"
+                        : "text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200"
+                    }`}
+                  >
+                    <BookOpen className="w-3 h-3" />
+                    <span>문서</span>
+                  </a>
+                </div>
                 <div className="flex items-center gap-0.5">
                   <button
                     type="button"
