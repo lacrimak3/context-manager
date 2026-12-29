@@ -294,7 +294,7 @@ export const DocView: React.FC<DocViewProps> = ({
   const previewHtml = useMemo(() => {
     if (!splitPreview) return "";
     const stripped = draft.replace(/^---\n[\s\S]*?\n---\n?/, "");
-    return marked.parse(stripped, { async: false }) as string;
+    return marked.parse(stripped, { async: false, breaks: true }) as string;
   }, [draft, splitPreview]);
 
   const renderedHtml = useMemo(() => {

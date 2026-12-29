@@ -438,3 +438,23 @@ func TestWebHostAndSkillSyncAPIs(t *testing.T) {
 	status, _ = call("POST", "/api/hosts/default", `{"id":"local"}`, true)
 	equal(t, status, http.StatusOK)
 }
+
+func TestWebDocRendersSingleNewlineAsBreak(t *testing.T) {
+	h := testHome(t)
+	doc, err := h.WriteDoc("demo", "notes/lines.md", core.DocInput{
+		Title: core.Some("Lines"),
+		Body:  core.Some("첫째 줄\n둘째 줄\n"),
+	})
+	check(t, err)
+
+	srv := httptest.NewServer(&web.Web{Manager: testManager(h)})
+	defer srv.Close()
+	call := apiCaller(t, srv)
+
+	status, docRes := call("GET", "/api/doc?path="+doc.Path, "", false)
+	equal(t, status, http.StatusOK)
+	rendered := docRes["html"].(string)
+	if !strings.Contains(rendered, "첫째 줄<br>\n둘째 줄") {
+		t.Fatalf("expected hard line break in rendered html, got %q", rendered)
+	}
+}

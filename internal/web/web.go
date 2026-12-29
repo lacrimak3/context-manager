@@ -22,12 +22,16 @@ import (
 	"ctm/internal/protocol"
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/extension"
+	gmhtml "github.com/yuin/goldmark/renderer/html"
 )
 
 //go:embed web
 var webAssets embed.FS
 
-var markdown = goldmark.New(goldmark.WithExtensions(extension.GFM))
+var markdown = goldmark.New(
+	goldmark.WithExtensions(extension.GFM),
+	goldmark.WithRendererOptions(gmhtml.WithHardWraps()),
+)
 
 func renderHTML(body string) string {
 	var out bytes.Buffer
