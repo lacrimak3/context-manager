@@ -81,17 +81,11 @@ func (s Store) CommitDiff(id string) (*CommitEntry, string, error) {
 	if !ok {
 		return nil, "", errf("%w: 이력 %s", ErrNotFound, id)
 	}
-	parentTree := map[string]string{}
-	if target.Parent != "" {
-		parent, found, err := s.loadRevByID(target.Parent)
-		if err != nil {
-			return nil, "", err
-		}
-		if found {
-			parentTree = parent.Tree
-		}
+	changes, err := s.revChanges(target)
+	if err != nil {
+		return nil, "", err
 	}
-	diff, err := s.revTreeDiff(parentTree, target.Tree, "")
+	diff, err := s.revChangesDiff(changes, "")
 	if err != nil {
 		return nil, "", err
 	}
@@ -114,17 +108,11 @@ func (s Store) DocCommitDiff(rel, id string) (*CommitEntry, string, error) {
 	if !ok {
 		return nil, "", errf("%w: 이력 %s", ErrNotFound, id)
 	}
-	parentTree := map[string]string{}
-	if target.Parent != "" {
-		parent, found, err := s.loadRevByID(target.Parent)
-		if err != nil {
-			return nil, "", err
-		}
-		if found {
-			parentTree = parent.Tree
-		}
+	changes, err := s.revChanges(target)
+	if err != nil {
+		return nil, "", err
 	}
-	diff, err := s.revTreeDiff(parentTree, target.Tree, resolved)
+	diff, err := s.revChangesDiff(changes, resolved)
 	if err != nil {
 		return nil, "", err
 	}
@@ -143,18 +131,23 @@ func (s Store) DocRangeDiff(rel, fromID, toID string) (*CommitEntry, *CommitEntr
 	if err != nil {
 		return nil, nil, "", err
 	}
-	fromRev, ok, err := s.loadRevByID(fromID)
+	revs, err := s.listRevs()
 	if err != nil {
 		return nil, nil, "", err
 	}
-	if !ok {
+	var fromRev, toRev *revision
+	for _, r := range revs {
+		if fromRev == nil && (r.ID == fromID || strings.HasPrefix(r.ID, fromID)) {
+			fromRev = r
+		}
+		if toRev == nil && (r.ID == toID || strings.HasPrefix(r.ID, toID)) {
+			toRev = r
+		}
+	}
+	if fromRev == nil {
 		return nil, nil, "", errf("%w: 이력 %s", ErrNotFound, fromID)
 	}
-	toRev, ok, err := s.loadRevByID(toID)
-	if err != nil {
-		return nil, nil, "", err
-	}
-	if !ok {
+	if toRev == nil {
 		return nil, nil, "", errf("%w: 이력 %s", ErrNotFound, toID)
 	}
 	fromEntry := revToEntry(fromRev)
@@ -162,10 +155,23 @@ func (s Store) DocRangeDiff(rel, fromID, toID string) (*CommitEntry, *CommitEntr
 	if fromRev.ID == toRev.ID {
 		return &fromEntry, &toEntry, "", nil
 	}
-	diff, err := s.revTreeDiff(fromRev.Tree, toRev.Tree, resolved)
+	headTree, err := s.loadHeadTree()
 	if err != nil {
 		return nil, nil, "", err
 	}
+	fh, fOk := s.fileHashAt(revs, fromRev, resolved, headTree)
+	th, tOk := s.fileHashAt(revs, toRev, resolved, headTree)
+	if fOk == tOk && fh == th {
+		return &fromEntry, &toEntry, "", nil
+	}
+	var fromContent, toContent string
+	if fOk {
+		fromContent, _, _ = s.getObject(fh)
+	}
+	if tOk {
+		toContent, _, _ = s.getObject(th)
+	}
+	diff := UnifiedDiff(resolved, fromContent, toContent, fOk, tOk)
 	return &fromEntry, &toEntry, diff, nil
 }
 

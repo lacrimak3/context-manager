@@ -261,3 +261,113 @@ func TestCTMIgnoreRulesAndInternalExclusions(t *testing.T) {
 		t.Fatal("single-file Commit should remove newly ignored tracked file from HEAD")
 	}
 }
+
+func TestDeltaRevisionsAndLegacyCompatibility(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "home")
+	s := Store{Dir: dir}
+	if err := os.MkdirAll(s.State(objectsDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(s.State(revsDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	docA := "knowledge/workspaces/demo/a.md"
+	docB := "knowledge/workspaces/demo/b.md"
+	if err := WriteFile(s.Path(docA), "a-v1\n"); err != nil {
+		t.Fatal(err)
+	}
+	hA1, err := s.putObject([]byte("a-v1\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyID := "1111111111111111111111111111111111111111"
+	legacyJSON := `{"seq":1,"id":"` + legacyID + `","at":1700000000,"subject":"legacy init","paths":["` + docA + `"],"tree":{"` + docA + `":"` + hA1 + `"}}`
+	if err := writeBytes(s.State(revsDir+"/000001-"+legacyID+".json"), []byte(legacyJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeBytes(s.State(headFile), []byte(legacyID+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, ok, err := s.Approved(docA); err != nil || !ok || got != "a-v1\n" {
+		t.Fatalf("legacy Approved: ok=%v got=%q err=%v", ok, got, err)
+	}
+
+	if err := WriteFile(s.Path(docA), "a-v2\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Commit("update a", docA); err != nil {
+		t.Fatal(err)
+	}
+	rev2, err := s.HeadCommit()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rev2Raw, err := os.ReadFile(s.State(revsDir + "/000002-" + rev2 + ".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rev2Raw), `"tree"`) {
+		t.Fatalf("delta revision must not store full tree: %s", string(rev2Raw))
+	}
+	if _, err := os.Stat(s.State(headTreeFile)); err != nil {
+		t.Fatalf("expected head-tree.json: %v", err)
+	}
+
+	if err := WriteFile(s.Path(docB), "b-v1\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Commit("add b", docB); err != nil {
+		t.Fatal(err)
+	}
+	rev3, err := s.HeadCommit()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Remove(s.Path(docA)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Commit("delete a", docA); err != nil {
+		t.Fatal(err)
+	}
+	rev4, err := s.HeadCommit()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if v, ok, err := s.FileAt(legacyID, docA); err != nil || !ok || v != "a-v1\n" {
+		t.Fatalf("FileAt legacy: ok=%v v=%q err=%v", ok, v, err)
+	}
+	if v, ok, err := s.FileAt(rev2, docA); err != nil || !ok || v != "a-v2\n" {
+		t.Fatalf("FileAt rev2 docA: ok=%v v=%q err=%v", ok, v, err)
+	}
+	if v, ok, err := s.FileAt(rev2, docB); err != nil || ok || v != "" {
+		t.Fatalf("FileAt rev2 docB: ok=%v v=%q err=%v", ok, v, err)
+	}
+	if v, ok, err := s.FileAt(rev3, docA); err != nil || !ok || v != "a-v2\n" {
+		t.Fatalf("FileAt rev3 docA: ok=%v v=%q err=%v", ok, v, err)
+	}
+	if v, ok, err := s.FileAt(rev4, docA); err != nil || ok || v != "" {
+		t.Fatalf("FileAt rev4 docA: ok=%v v=%q err=%v", ok, v, err)
+	}
+
+	_, _, rdiff, err := s.DocRangeDiff(docA, legacyID, rev2)
+	if err != nil || !strings.Contains(rdiff, "-a-v1") || !strings.Contains(rdiff, "+a-v2") {
+		t.Fatalf("DocRangeDiff legacy->delta: %q err=%v", rdiff, err)
+	}
+
+	if _, err := s.RevertCommit(rev4, false, nil); err != nil {
+		t.Fatalf("revert delete a: %v", err)
+	}
+	if raw, err := os.ReadFile(s.Path(docA)); err != nil || string(raw) != "a-v2\n" {
+		t.Fatalf("after revert delete a: %q err=%v", string(raw), err)
+	}
+	if _, err := s.RevertCommit(rev2, false, nil); err != nil {
+		t.Fatalf("revert delta rev2: %v", err)
+	}
+	if raw, err := os.ReadFile(s.Path(docA)); err != nil || string(raw) != "a-v1\n" {
+		t.Fatalf("after revert rev2: %q err=%v", string(raw), err)
+	}
+}

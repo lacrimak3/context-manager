@@ -15,9 +15,10 @@ import (
 )
 
 const (
-	headFile   = "HEAD"
-	objectsDir = "objects"
-	revsDir    = "revs"
+	headFile     = "HEAD"
+	headTreeFile = "head-tree.json"
+	objectsDir   = "objects"
+	revsDir      = "revs"
 )
 
 type Change struct {
@@ -25,15 +26,25 @@ type Change struct {
 	Kind string `json:"kind"`
 }
 
+type fileChange struct {
+	Before string `json:"before,omitempty"`
+	After  string `json:"after,omitempty"`
+}
+
 type revision struct {
-	Seq     int               `json:"seq"`
-	ID      string            `json:"id"`
-	Parent  string            `json:"parent,omitempty"`
-	At      int64             `json:"at"`
-	Subject string            `json:"subject"`
-	Body    string            `json:"body,omitempty"`
-	Paths   []string          `json:"paths"`
-	Tree    map[string]string `json:"tree"`
+	Seq     int                   `json:"seq"`
+	ID      string                `json:"id"`
+	Parent  string                `json:"parent,omitempty"`
+	At      int64                 `json:"at"`
+	Subject string                `json:"subject"`
+	Body    string                `json:"body,omitempty"`
+	Paths   []string              `json:"paths"`
+	Tree    map[string]string     `json:"tree,omitempty"`
+	Changes map[string]fileChange `json:"changes,omitempty"`
+}
+
+func (r *revision) isDelta() bool {
+	return r.Tree == nil
 }
 
 func ExpandHome(p string) (string, error) {
@@ -110,24 +121,67 @@ func (s Store) getObject(hash string) (string, bool, error) {
 func (s Store) computeRevID(r revision) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "seq:%d\nparent:%s\nat:%d\nsubject:%s\nbody:%s\n", r.Seq, r.Parent, r.At, r.Subject, r.Body)
-	keys := make([]string, 0, len(r.Tree))
-	for k := range r.Tree {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		b.WriteString(k + ":" + r.Tree[k] + "\n")
+	if r.Tree != nil {
+		keys := make([]string, 0, len(r.Tree))
+		for k := range r.Tree {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			b.WriteString(k + ":" + r.Tree[k] + "\n")
+		}
+	} else {
+		keys := make([]string, 0, len(r.Changes))
+		for k := range r.Changes {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			ch := r.Changes[k]
+			b.WriteString(k + ":" + ch.Before + "->" + ch.After + "\n")
+		}
 	}
 	return sha256Hex([]byte(b.String()))[:40]
 }
 
-func (s Store) writeRev(r *revision) error {
+func (s Store) writeHeadTree(tree map[string]string) error {
+	if tree == nil {
+		tree = map[string]string{}
+	}
+	raw, err := json.Marshal(tree)
+	if err != nil {
+		return err
+	}
+	return writeBytes(s.State(headTreeFile), raw, 0644)
+}
+
+func (s Store) loadHeadTree() (map[string]string, error) {
+	raw, err := os.ReadFile(s.State(headTreeFile))
+	if err == nil {
+		tree := map[string]string{}
+		if err := json.Unmarshal(raw, &tree); err != nil {
+			return nil, err
+		}
+		return tree, nil
+	}
+	if !os.IsNotExist(err) {
+		return nil, err
+	}
+	head, err := s.loadHead()
+	if err != nil || head == nil {
+		return map[string]string{}, err
+	}
+	if head.Tree != nil {
+		return head.Tree, nil
+	}
+	return map[string]string{}, nil
+}
+
+func (s Store) writeRev(r *revision, headTree map[string]string) error {
 	if r.Paths == nil {
 		r.Paths = []string{}
 	}
-	if r.Tree == nil {
-		r.Tree = map[string]string{}
-	}
+	r.Tree = nil
 	r.ID = s.computeRevID(*r)
 	raw, err := json.Marshal(r)
 	if err != nil {
@@ -135,6 +189,9 @@ func (s Store) writeRev(r *revision) error {
 	}
 	revFile := s.State(fmt.Sprintf("%s/%06d-%s.json", revsDir, r.Seq, r.ID))
 	if err := writeBytes(revFile, raw, 0644); err != nil {
+		return err
+	}
+	if err := s.writeHeadTree(headTree); err != nil {
 		return err
 	}
 	return writeBytes(s.State(headFile), []byte(r.ID+"\n"), 0644)
@@ -161,9 +218,6 @@ func (s Store) listRevs() ([]*revision, error) {
 		var r revision
 		if err := json.Unmarshal(raw, &r); err != nil || r.ID == "" {
 			continue
-		}
-		if r.Tree == nil {
-			r.Tree = map[string]string{}
 		}
 		if r.Paths == nil {
 			r.Paths = []string{}
@@ -278,8 +332,10 @@ func (s Store) initVCSUnlocked() error {
 		return err
 	}
 	paths := make([]string, 0, len(tree))
+	changes := make(map[string]fileChange, len(tree))
 	for k := range tree {
 		paths = append(paths, k)
+		changes[k] = fileChange{After: tree[k]}
 	}
 	sort.Strings(paths)
 	return s.writeRev(&revision{
@@ -287,8 +343,8 @@ func (s Store) initVCSUnlocked() error {
 		At:      time.Now().Unix(),
 		Subject: "ctm 시작",
 		Paths:   paths,
-		Tree:    tree,
-	})
+		Changes: changes,
+	}, tree)
 }
 
 func splitMessage(message string) (subject, body string) {
@@ -317,13 +373,9 @@ func matchFilterPaths(rel string, paths []string) bool {
 }
 
 func (s Store) Status(paths ...string) ([]Change, error) {
-	head, err := s.loadHead()
+	baseTree, err := s.loadHeadTree()
 	if err != nil {
 		return nil, err
-	}
-	baseTree := map[string]string{}
-	if head != nil {
-		baseTree = head.Tree
 	}
 	matcher := s.loadIgnore()
 	workTree := map[string]string{}
@@ -378,11 +430,11 @@ func (s Store) Status(paths ...string) ([]Change, error) {
 
 func (s Store) IsTracked(rel string) bool {
 	rel = strings.TrimSuffix(strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(rel)), "./"), "/")
-	head, err := s.loadHead()
-	if err != nil || head == nil {
+	tree, err := s.loadHeadTree()
+	if err != nil {
 		return false
 	}
-	for p := range head.Tree {
+	for p := range tree {
 		if p == rel || strings.HasPrefix(p, rel+"/") {
 			return true
 		}
@@ -395,12 +447,12 @@ func (s Store) ApprovedAll(paths []string) (map[string]string, error) {
 	if len(paths) == 0 {
 		return out, nil
 	}
-	head, err := s.loadHead()
-	if err != nil || head == nil {
+	tree, err := s.loadHeadTree()
+	if err != nil {
 		return out, err
 	}
 	for _, rel := range paths {
-		hash, ok := head.Tree[rel]
+		hash, ok := tree[rel]
 		if !ok {
 			continue
 		}
@@ -416,11 +468,11 @@ func (s Store) ApprovedAll(paths []string) (map[string]string, error) {
 }
 
 func (s Store) Approved(rel string) (string, bool, error) {
-	head, err := s.loadHead()
-	if err != nil || head == nil {
+	tree, err := s.loadHeadTree()
+	if err != nil {
 		return "", false, err
 	}
-	hash, ok := head.Tree[rel]
+	hash, ok := tree[rel]
 	if !ok {
 		return "", false, nil
 	}
@@ -450,16 +502,83 @@ func (s Store) Revision() string {
 	return rev
 }
 
+func (s Store) fileHashAt(revs []*revision, target *revision, rel string, headTree map[string]string) (string, bool) {
+	if !target.isDelta() {
+		hash, ok := target.Tree[rel]
+		return hash, ok && hash != ""
+	}
+	for i := len(revs) - 1; i >= 0; i-- {
+		r := revs[i]
+		if r.Seq <= target.Seq {
+			continue
+		}
+		if r.isDelta() {
+			if ch, ok := r.Changes[rel]; ok {
+				return ch.Before, ch.Before != ""
+			}
+		} else {
+			break
+		}
+	}
+	hash, ok := headTree[rel]
+	return hash, ok && hash != ""
+}
+
+func (s Store) revChanges(target *revision) (map[string]fileChange, error) {
+	if target.isDelta() {
+		if target.Changes == nil {
+			return map[string]fileChange{}, nil
+		}
+		return target.Changes, nil
+	}
+	parentTree := map[string]string{}
+	if target.Parent != "" {
+		parent, found, err := s.loadRevByID(target.Parent)
+		if err != nil {
+			return nil, err
+		}
+		if found && parent.Tree != nil {
+			parentTree = parent.Tree
+		}
+	}
+	changes := map[string]fileChange{}
+	for k, v := range target.Tree {
+		if parentTree[k] != v {
+			changes[k] = fileChange{Before: parentTree[k], After: v}
+		}
+	}
+	for k, v := range parentTree {
+		if _, ok := target.Tree[k]; !ok {
+			changes[k] = fileChange{Before: v}
+		}
+	}
+	return changes, nil
+}
+
 func (s Store) FileAt(rev, rel string) (string, bool, error) {
 	rev = strings.TrimSpace(rev)
 	if rev == "" || strings.HasPrefix(rev, "-") || strings.ContainsAny(rev, " \t\r\n:") {
 		return "", false, nil
 	}
-	r, ok, err := s.loadRevByID(rev)
-	if err != nil || !ok {
+	revs, err := s.listRevs()
+	if err != nil {
 		return "", false, err
 	}
-	hash, exists := r.Tree[rel]
+	var target *revision
+	for _, r := range revs {
+		if r.ID == rev || strings.HasPrefix(r.ID, rev) {
+			target = r
+			break
+		}
+	}
+	if target == nil {
+		return "", false, nil
+	}
+	headTree, err := s.loadHeadTree()
+	if err != nil {
+		return "", false, err
+	}
+	hash, exists := s.fileHashAt(revs, target, rel, headTree)
 	if !exists {
 		return "", false, nil
 	}
@@ -490,11 +609,13 @@ func (s Store) Commit(message string, paths ...string) error {
 	if err != nil {
 		return err
 	}
-	baseTree := map[string]string{}
+	baseTree, err := s.loadHeadTree()
+	if err != nil {
+		return err
+	}
 	parentID := ""
 	seq := 1
 	if head != nil {
-		baseTree = head.Tree
 		parentID = head.ID
 		seq = head.Seq + 1
 	}
@@ -585,14 +706,17 @@ func (s Store) Commit(message string, paths ...string) error {
 	}
 
 	changed := []string{}
+	changes := map[string]fileChange{}
 	for k, v := range nextTree {
 		if baseTree[k] != v {
 			changed = append(changed, k)
+			changes[k] = fileChange{Before: baseTree[k], After: v}
 		}
 	}
-	for k := range baseTree {
+	for k, v := range baseTree {
 		if _, ok := nextTree[k]; !ok {
 			changed = append(changed, k)
+			changes[k] = fileChange{Before: v}
 		}
 	}
 	if len(changed) == 0 {
@@ -607,8 +731,8 @@ func (s Store) Commit(message string, paths ...string) error {
 		Subject: subject,
 		Body:    body,
 		Paths:   changed,
-		Tree:    nextTree,
-	})
+		Changes: changes,
+	}, nextTree)
 }
 
 func (s Store) Restore(rel string) error {
@@ -633,6 +757,10 @@ func (s Store) Revert(hash, message string, force bool) error {
 	if !ok {
 		return errf("%w: 이력 %s", ErrNotFound, hash)
 	}
+	headTree, err := s.loadHeadTree()
+	if err != nil {
+		return err
+	}
 	head, err := s.loadHead()
 	if err != nil {
 		return err
@@ -640,15 +768,9 @@ func (s Store) Revert(hash, message string, force bool) error {
 	if head == nil {
 		return errf("%w: 저장소 HEAD가 없습니다", ErrNotFound)
 	}
-	parentTree := map[string]string{}
-	if target.Parent != "" {
-		parent, found, err := s.loadRevByID(target.Parent)
-		if err != nil {
-			return err
-		}
-		if found {
-			parentTree = parent.Tree
-		}
+	changes, err := s.revChanges(target)
+	if err != nil {
+		return err
 	}
 
 	type pendingOp struct {
@@ -663,9 +785,10 @@ func (s Store) Revert(hash, message string, force bool) error {
 		if isInternalExcluded(rel) {
 			continue
 		}
-		baseHash := target.Tree[rel]
-		incHash := parentTree[rel]
-		curHash := head.Tree[rel]
+		ch := changes[rel]
+		baseHash := ch.After
+		incHash := ch.Before
+		curHash := headTree[rel]
 		if baseHash == incHash || curHash == incHash {
 			continue
 		}
@@ -741,27 +864,19 @@ func (s Store) Diff(rel string) (string, error) {
 	return UnifiedDiff(rel, oldContent, string(raw), oldExists, newExists), nil
 }
 
-func (s Store) revTreeDiff(fromTree, toTree map[string]string, filterRel string) (string, error) {
-	pathSet := map[string]bool{}
-	for k := range fromTree {
+func (s Store) revChangesDiff(changes map[string]fileChange, filterRel string) (string, error) {
+	paths := make([]string, 0, len(changes))
+	for k := range changes {
 		if filterRel == "" || k == filterRel {
-			pathSet[k] = true
+			paths = append(paths, k)
 		}
-	}
-	for k := range toTree {
-		if filterRel == "" || k == filterRel {
-			pathSet[k] = true
-		}
-	}
-	paths := make([]string, 0, len(pathSet))
-	for k := range pathSet {
-		paths = append(paths, k)
 	}
 	sort.Strings(paths)
 	var b strings.Builder
 	for _, p := range paths {
-		fh, fOk := fromTree[p]
-		th, tOk := toTree[p]
+		ch := changes[p]
+		fh, fOk := ch.Before, ch.Before != ""
+		th, tOk := ch.After, ch.After != ""
 		if fOk == tOk && fh == th {
 			continue
 		}
