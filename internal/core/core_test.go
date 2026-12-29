@@ -193,7 +193,7 @@ func TestValidateHistoryRevertAndSkills(t *testing.T) {
 	if len(hist) < 2 {
 		t.Fatalf("expected >=2 commits, got %d", len(hist))
 	}
-	_, err = h.RevertCommit(hist[0].ID)
+	_, err = h.RevertCommit(hist[0].ID, false)
 	check(t, err)
 	reverted, err := h.Read(doc.Path, "")
 	check(t, err)

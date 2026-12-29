@@ -274,12 +274,13 @@ func dispatchRPC(ctx context.Context, b Backend, method string, params json.RawM
 		return b.DocRangeDiff(ctx, p.Path, p.FromID, p.ToID)
 	case "history.revert":
 		p, err := decodeParams[struct {
-			ID string `json:"id"`
+			ID    string `json:"id"`
+			Force bool   `json:"force,omitempty"`
 		}](params)
 		if err != nil {
 			return nil, err
 		}
-		return b.RevertCommit(ctx, p.ID)
+		return b.RevertCommit(ctx, p.ID, p.Force)
 	case "plugins.meta":
 		return b.PluginsMeta(ctx)
 	case "plugins.guides":

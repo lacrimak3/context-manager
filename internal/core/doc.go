@@ -340,11 +340,7 @@ func (h Home) SyncIndexes() ([]string, error) {
 		return nil, err
 	}
 	defer unlock()
-	touched, err := h.syncIndexesUnlocked()
-	if err != nil || len(touched) == 0 {
-		return touched, err
-	}
-	return touched, h.commit("목차 동기화", touched...)
+	return h.syncIndexesUnlocked()
 }
 
 func (h Home) checkWritePlugins(rel string, prev, next *Doc) ([]ValidationIssue, error) {

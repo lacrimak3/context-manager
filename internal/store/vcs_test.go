@@ -20,8 +20,8 @@ func TestPureGoVCSLifecycle(t *testing.T) {
 	if err != nil || len(head1) != 40 {
 		t.Fatalf("head1=%q err=%v", head1, err)
 	}
-	if !s.IsTracked("knowledge/index.md") {
-		t.Fatal("expected knowledge/index.md to be tracked")
+	if s.IsTracked("knowledge/index.md") {
+		t.Fatal("expected knowledge/index.md to be excluded from tracking")
 	}
 
 	docRel := "knowledge/workspaces/demo/note.md"
@@ -78,7 +78,7 @@ func TestPureGoVCSLifecycle(t *testing.T) {
 		t.Fatalf("range diff: %q err=%v", rdiff, err)
 	}
 
-	if _, err := s.RevertCommit(head3, nil); err != nil {
+	if _, err := s.RevertCommit(head3, false, nil); err != nil {
 		t.Fatalf("revert head3: %v", err)
 	}
 	raw, _ = os.ReadFile(s.Path(docRel))
@@ -92,8 +92,21 @@ func TestPureGoVCSLifecycle(t *testing.T) {
 	if err := s.Commit("conflict edit", docRel); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.RevertCommit(head3, nil); !errors.Is(err, ErrConflict) {
+	if _, err := s.RevertCommit(head3, false, nil); !errors.Is(err, ErrConflict) {
 		t.Fatalf("expected ErrConflict, got %v", err)
+	}
+	if _, err := s.RevertCommit(head3, true, nil); err != nil {
+		t.Fatalf("force revert head3: %v", err)
+	}
+	raw, _ = os.ReadFile(s.Path(docRel))
+	if string(raw) != "line1\nline2\nline3\n" {
+		t.Fatalf("after force revert: %q", string(raw))
+	}
+	if err := WriteFile(s.Path(docRel), "line1\nline2-conflict\nline3\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Commit("conflict edit 2", docRel); err != nil {
+		t.Fatal(err)
 	}
 
 	if err := os.RemoveAll(s.State("")); err != nil {

@@ -109,8 +109,8 @@ func (h Home) DocRangeDiff(rel, fromID, toID string) (*CommitEntry, *CommitEntry
 	return h.Store().DocRangeDiff(rel, fromID, toID)
 }
 
-func (h Home) RevertCommit(id string) (*CommitEntry, error) {
-	return h.Store().RevertCommit(id, h.syncIndexesUnlocked)
+func (h Home) RevertCommit(id string, force bool) (*CommitEntry, error) {
+	return h.Store().RevertCommit(id, force, h.syncIndexesUnlocked)
 }
 
 func (h Home) Validate(scope Scope, checkDrift bool) ([]ValidationIssue, error) {

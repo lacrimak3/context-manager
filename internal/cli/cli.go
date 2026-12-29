@@ -948,19 +948,20 @@ func newCommand(out, stderr io.Writer, cfg Config) (*cobra.Command, *app) {
 		})
 	}
 
-	revertCmd := &cobra.Command{Use: "revert ID", Short: "변경 되돌리기", Args: cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			b, _, err := a.open(cmd.Context(), cmd)
-			if err != nil {
-				return err
-			}
-			entry, err := b.RevertCommit(cmd.Context(), args[0])
-			if err != nil {
-				return run(err)
-			}
-			a.line("되돌렸습니다: %s (%s)", entry.ID[:10], entry.Subject)
-			return nil
-		}}
+	revertCmd := &cobra.Command{Use: "revert ID", Short: "변경 되돌리기", Args: cobra.ExactArgs(1)}
+	revertForce := revertCmd.Flags().BoolP("force", "f", false, "충돌 시 이 커밋 직전 상태로 강제 복원")
+	revertCmd.RunE = func(cmd *cobra.Command, args []string) error {
+		b, _, err := a.open(cmd.Context(), cmd)
+		if err != nil {
+			return err
+		}
+		entry, err := b.RevertCommit(cmd.Context(), args[0], *revertForce)
+		if err != nil {
+			return run(err)
+		}
+		a.line("되돌렸습니다: %s (%s)", entry.ID[:10], entry.Subject)
+		return nil
+	}
 
 	info := &cobra.Command{Use: "info", Short: "저장소 실제 디스크 경로 확인 (백업·운영용)", Args: cobra.NoArgs, Hidden: true}
 	infoJSON := withJSON(info)

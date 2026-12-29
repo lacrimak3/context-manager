@@ -13,7 +13,7 @@ import {
   ShieldCheck,
   Trash2,
 } from "lucide-react";
-import { apiGet, apiPost } from "../api";
+import { ApiError, apiGet, apiPost } from "../api";
 import type { CommitEntry, DocDetail, DocTab, ToastTone } from "../types";
 import { DiffView } from "./DiffView";
 import { docHref, isPlainLeftClick, spaClick } from "../nav";
@@ -463,6 +463,19 @@ export const DocView: React.FC<DocViewProps> = ({
       await loadDoc();
       onRefreshTree();
     } catch (err) {
+      if (err instanceof ApiError && err.code === "conflict") {
+        if (window.confirm("이 변경 뒤에 같은 문서가 다시 수정되어 충돌했습니다.\n이 커밋 직전 상태로 강제 되돌릴까요?")) {
+          try {
+            await apiPost("history-revert", { id: commitId, force: true });
+            onToast("변경 이력을 강제로 되돌렸습니다");
+            await loadDoc();
+            onRefreshTree();
+          } catch (forceErr) {
+            onToast(forceErr instanceof Error ? forceErr.message : "되돌리기에 실패했습니다", "error");
+          }
+        }
+        return;
+      }
       onToast(err instanceof Error ? err.message : "되돌리기에 실패했습니다", "error");
     }
   };

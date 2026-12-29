@@ -458,3 +458,37 @@ func TestWebDocRendersSingleNewlineAsBreak(t *testing.T) {
 		t.Fatalf("expected hard line break in rendered html, got %q", rendered)
 	}
 }
+
+func TestWebHistoryRevertForce(t *testing.T) {
+	h := testHome(t)
+	doc, err := h.WriteDoc("demo", "notes/rev.md", core.DocInput{
+		Title: core.Some("Rev"),
+		Body:  core.Some("v1\n"),
+	})
+	check(t, err)
+	_, err = h.UpdateDoc(doc.Path, core.DocInput{Body: core.Some("v2\n")})
+	check(t, err)
+	hist, err := h.History("", doc.Path, 10)
+	check(t, err)
+	v2ID := hist[0].ID
+
+	_, err = h.UpdateDoc(doc.Path, core.DocInput{Body: core.Some("v3\n")})
+	check(t, err)
+
+	srv := httptest.NewServer(&web.Web{Manager: testManager(h)})
+	defer srv.Close()
+	call := apiCaller(t, srv)
+
+	status, conflictRes := call("POST", "/api/history-revert", `{"id":"`+v2ID+`"}`, true)
+	equal(t, status, http.StatusConflict)
+	equal(t, conflictRes["code"].(string), "conflict")
+
+	status, _ = call("POST", "/api/history-revert", `{"id":"`+v2ID+`","force":true}`, true)
+	equal(t, status, http.StatusOK)
+
+	after, err := h.Read(doc.Path, "")
+	check(t, err)
+	if strings.TrimSpace(after.Body) != "v1" {
+		t.Fatalf("expected force revert to restore v1, got %q", after.Body)
+	}
+}

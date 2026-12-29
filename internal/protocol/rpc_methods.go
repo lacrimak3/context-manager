@@ -162,9 +162,12 @@ func (c *RPCClient) DocRangeDiff(ctx context.Context, path, fromID, toID string)
 	return &out, c.call(ctx, "history.doc_range_diff", DiffRequest{Path: path, FromID: fromID, ToID: toID}, &out)
 }
 
-func (c *RPCClient) RevertCommit(ctx context.Context, id string) (*CommitEntry, error) {
+func (c *RPCClient) RevertCommit(ctx context.Context, id string, force bool) (*CommitEntry, error) {
 	var out CommitEntry
-	return &out, c.call(ctx, "history.revert", map[string]string{"id": id}, &out)
+	return &out, c.call(ctx, "history.revert", struct {
+		ID    string `json:"id"`
+		Force bool   `json:"force,omitempty"`
+	}{ID: id, Force: force}, &out)
 }
 
 func (c *RPCClient) PluginsMeta(ctx context.Context) ([]PluginMeta, error) {

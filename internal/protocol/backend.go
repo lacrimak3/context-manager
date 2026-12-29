@@ -40,7 +40,7 @@ type Backend interface {
 	CommitDiff(ctx context.Context, id string) (*DiffResult, error)
 	DocCommitDiff(ctx context.Context, path, id string) (*DiffResult, error)
 	DocRangeDiff(ctx context.Context, path, fromID, toID string) (*DiffResult, error)
-	RevertCommit(ctx context.Context, id string) (*CommitEntry, error)
+	RevertCommit(ctx context.Context, id string, force bool) (*CommitEntry, error)
 
 	PluginsMeta(ctx context.Context) ([]PluginMeta, error)
 	Guides(ctx context.Context) ([]GuideDoc, error)

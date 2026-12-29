@@ -798,11 +798,14 @@ func (web *Web) api(ctx context.Context, hostID, method, operation string, q url
 		}
 		return object{"entry": res.Entry, "diff": res.Diff}, nil
 	case operation == "history-revert" && post:
-		var request struct{ ID string }
+		var request struct {
+			ID    string
+			Force bool
+		}
 		if err := decode(&request); err != nil {
 			return nil, err
 		}
-		entry, err := b.RevertCommit(ctx, request.ID)
+		entry, err := b.RevertCommit(ctx, request.ID, request.Force)
 		return object{"entry": entry}, err
 	case operation == "guides" && !post:
 		if name := strings.TrimSpace(get("name")); name != "" {

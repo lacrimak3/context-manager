@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"regexp"
 	"strings"
 )
@@ -168,7 +169,7 @@ func (s Store) DocRangeDiff(rel, fromID, toID string) (*CommitEntry, *CommitEntr
 	return &fromEntry, &toEntry, diff, nil
 }
 
-func (s Store) RevertCommit(id string, afterRevert func() ([]string, error)) (*CommitEntry, error) {
+func (s Store) RevertCommit(id string, force bool, afterRevert func() ([]string, error)) (*CommitEntry, error) {
 	if !commitIDPattern.MatchString(id) {
 		return nil, errf("이력 ID를 확인하세요: %s", id)
 	}
@@ -181,18 +182,15 @@ func (s Store) RevertCommit(id string, afterRevert func() ([]string, error)) (*C
 	if err != nil {
 		return nil, err
 	}
-	if err := s.Revert(entry.ID, "이력 되돌림: "+entry.Subject); err != nil {
-		return nil, errf("%w. 이 변경 뒤에 같은 문서가 다시 바뀌어 되돌릴 수 없습니다. 문서를 직접 수정하세요", ErrConflict)
+	if err := s.Revert(entry.ID, "이력 되돌림: "+entry.Subject, force); err != nil {
+		if errors.Is(err, ErrConflict) {
+			return nil, errf("%w. 이 변경 뒤에 같은 문서가 다시 바뀌어 되돌릴 수 없습니다. --force로 강제 되돌리거나 문서를 직접 수정하세요", err)
+		}
+		return nil, err
 	}
 	if afterRevert != nil {
-		synced, err := afterRevert()
-		if err != nil {
+		if _, err := afterRevert(); err != nil {
 			return nil, err
-		}
-		if len(synced) > 0 {
-			if err := s.Commit("목차 갱신", synced...); err != nil {
-				return nil, err
-			}
 		}
 	}
 	return entry, nil

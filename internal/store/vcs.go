@@ -625,7 +625,7 @@ func (s Store) Restore(rel string) error {
 	return WriteFile(s.Path(rel), content)
 }
 
-func (s Store) Revert(hash, message string) error {
+func (s Store) Revert(hash, message string, force bool) error {
 	target, ok, err := s.loadRevByID(hash)
 	if err != nil {
 		return err
@@ -660,13 +660,16 @@ func (s Store) Revert(hash, message string) error {
 	commitPaths := []string{}
 
 	for _, rel := range target.Paths {
+		if isInternalExcluded(rel) {
+			continue
+		}
 		baseHash := target.Tree[rel]
 		incHash := parentTree[rel]
 		curHash := head.Tree[rel]
 		if baseHash == incHash || curHash == incHash {
 			continue
 		}
-		if curHash == baseHash {
+		if curHash == baseHash || force {
 			if incHash == "" {
 				ops = append(ops, pendingOp{path: rel, remove: true})
 			} else {

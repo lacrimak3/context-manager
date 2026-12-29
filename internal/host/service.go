@@ -461,8 +461,8 @@ func (s *Service) DocRangeDiff(_ context.Context, path, fromID, toID string) (*p
 	return &protocol.DiffResult{From: toProtocolCommit(fromEntry), To: toProtocolCommit(toEntry), Diff: diff}, nil
 }
 
-func (s *Service) RevertCommit(_ context.Context, id string) (*protocol.CommitEntry, error) {
-	entry, err := s.Home.RevertCommit(id)
+func (s *Service) RevertCommit(_ context.Context, id string, force bool) (*protocol.CommitEntry, error) {
+	entry, err := s.Home.RevertCommit(id, force)
 	if err != nil {
 		return nil, toProtocolError(err)
 	}

@@ -24,6 +24,9 @@ func isInternalExcluded(rel string) bool {
 	if rel == "" || strings.Contains(rel, "\\") || strings.HasPrefix(rel, "/") {
 		return true
 	}
+	if IsReservedIndex(rel) {
+		return true
+	}
 	if rel == "skills/vendor" || strings.HasPrefix(rel, "skills/vendor/") {
 		return true
 	}
