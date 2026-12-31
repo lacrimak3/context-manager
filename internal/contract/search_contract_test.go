@@ -57,6 +57,7 @@ func seedContractHome(t *testing.T) core.Home {
 		Status:      core.Some("deprecated"),
 		Body:        core.Some("옛날 초기화 가이드"),
 		Force:       true,
+		By:          "agent:test",
 	})
 	must(err)
 	_, err = h.WriteDoc("", "rules.md", core.DocInput{
@@ -66,6 +67,7 @@ func seedContractHome(t *testing.T) core.Home {
 		Tags:        core.Some([]string{"ops"}),
 		Status:      core.Some("active"),
 		Body:        core.Some("모든 저장소는 main에서 배포한다."),
+		By:          "agent:test",
 	})
 	must(err)
 	_, err = h.WriteDoc("other", "arch.md", core.DocInput{
@@ -75,6 +77,7 @@ func seedContractHome(t *testing.T) core.Home {
 		Tags:        core.Some([]string{"arch"}),
 		Status:      core.Some("active"),
 		Body:        core.Some("초기화 정책은 다름"),
+		By:          "agent:test",
 	})
 	must(err)
 	_, err = h.WriteDoc("demo", "specs/init-spec/spec.md", core.DocInput{
@@ -84,6 +87,7 @@ func seedContractHome(t *testing.T) core.Home {
 		Status:      core.Some("draft"),
 		Meta:        map[string]any{"x-id": "init-spec"},
 		Force:       true,
+		By:          "agent:test",
 	})
 	must(err)
 	_, err = h.WriteDoc("demo", "tasks/t1.md", core.DocInput{
@@ -92,6 +96,7 @@ func seedContractHome(t *testing.T) core.Home {
 		Status: core.Some("todo"),
 		Meta:   map[string]any{"x-id": "t1", "x-spec": "init-spec", "x-priority": "high"},
 		Force:  true,
+		By:     "agent:test",
 	})
 	must(err)
 	_, err = h.WriteDoc("demo", "tasks/t2.md", core.DocInput{
@@ -100,6 +105,7 @@ func seedContractHome(t *testing.T) core.Home {
 		Status: core.Some("todo"),
 		Meta:   map[string]any{"x-id": "t2", "x-spec": "init-spec", "x-depends-on": []string{"t1"}},
 		Force:  true,
+		By:     "agent:test",
 	})
 	must(err)
 	_, err = h.WriteDoc("demo", "tasks/t-done.md", core.DocInput{
@@ -109,6 +115,7 @@ func seedContractHome(t *testing.T) core.Home {
 		Meta:   map[string]any{"x-id": "t-done", "x-spec": "init-spec"},
 		Body:   core.Some("# 초기화 완료 작업\n\n## 완료 조건\n- [x] 완료됨\n"),
 		Force:  true,
+		By:     "agent:test",
 	})
 	must(err)
 	for i := 0; i < 23; i++ {
@@ -118,6 +125,7 @@ func seedContractHome(t *testing.T) core.Home {
 			Status: core.Some("active"),
 			Body:   core.Some("bulktoken 본문"),
 			Force:  true,
+			By:     "agent:test",
 		})
 		must(err)
 	}

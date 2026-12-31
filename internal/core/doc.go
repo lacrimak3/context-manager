@@ -488,7 +488,10 @@ func (h Home) checkDuplicateOnCreate(target, targetSpace, title string) error {
 func (h Home) writeDocUnlocked(target, baseSource string, existed bool, in DocInput) (*Doc, error) {
 	by := strings.TrimSpace(in.By)
 	if by == "" {
-		by = "agent:ctm"
+		return nil, errf("작성자(by)를 지정하세요 (예: agent:<이름>, process:<이름>)")
+	}
+	if !okf.ValidActor(by) {
+		return nil, errf("작성자(by) 형식을 확인하세요: %s", by)
 	}
 	now := time.Now().UTC()
 	var prevDoc *Doc

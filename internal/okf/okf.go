@@ -498,9 +498,6 @@ func sourcesNode(sources []SourceRef) *yaml.Node {
 
 func ApplyWriteFields(mapping *yaml.Node, w WriteFields) {
 	by := strings.TrimSpace(w.By)
-	if by == "" {
-		by = "agent:ctm"
-	}
 	now := w.Now
 	if now.IsZero() {
 		now = time.Now().UTC()
@@ -573,7 +570,7 @@ func ApplyWriteFields(mapping *yaml.Node, w WriteFields) {
 	for _, k := range w.UnsetExtra {
 		removeKey(mapping, k)
 	}
-	if !w.Existed || w.HasContent() {
+	if by != "" && (!w.Existed || w.HasContent()) {
 		setKey(mapping, "generated", ActorTimeNode(ActorTime{By: by, At: now.UTC().Format(time.RFC3339)}))
 	}
 	if w.Verify {

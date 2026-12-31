@@ -15,6 +15,7 @@ func TestStartEntryLifecycle(t *testing.T) {
 		Description: Some("목록에 덤프되면 안 되는 문서"),
 		Status:      Some("active"),
 		Body:        Some("일반 본문"),
+		By:          "agent:test",
 	})
 	check(t, err)
 
@@ -46,6 +47,7 @@ func TestStartEntryLifecycle(t *testing.T) {
 		Description: Some("매 세션 읽는 핵심 맥락"),
 		Status:      Some("active"),
 		Body:        Some("# 핵심 맥락\n\n반드시 먼저 읽을 규칙이다."),
+		By:          "agent:test",
 	})
 	check(t, err)
 	summary, err = h.Start("demo")
@@ -65,6 +67,7 @@ func TestStartEntryLifecycle(t *testing.T) {
 	time.Sleep(1100 * time.Millisecond)
 	updated, err := h.WriteDoc("demo", "start.md", DocInput{
 		Body: Some("# 핵심 맥락\n\n수정된 규칙이다."),
+		By:   "agent:test",
 	})
 	check(t, err)
 	equal(t, updated.Demoted, true)
@@ -101,6 +104,7 @@ func TestListFoldersAndFilters(t *testing.T) {
 	h := testHome(t)
 	_, err := h.WriteDoc("demo", "start.md", DocInput{
 		Type: Some("concept"), Title: Some("진입"), Status: Some("active"), Body: Some("진입 본문"),
+		By: "agent:test",
 	})
 	check(t, err)
 	_, err = h.WriteDoc("demo", "arch/auth.md", DocInput{
@@ -110,18 +114,22 @@ func TestListFoldersAndFilters(t *testing.T) {
 	check(t, err)
 	_, err = h.WriteDoc("demo", "drafts/wip.md", DocInput{
 		Type: Some("concept"), Title: Some("초안"), Status: Some("draft"), Body: Some("초안 본문"),
+		By: "agent:test",
 	})
 	check(t, err)
 	_, err = h.WriteDoc("demo", "old/legacy.md", DocInput{
 		Type: Some("concept"), Title: Some("구버전"), Status: Some("deprecated"), Body: Some("구버전 본문"),
+		By: "agent:test",
 	})
 	check(t, err)
 	_, err = h.WriteDoc("", "rules.md", DocInput{
 		Type: Some("policy"), Title: Some("공용 규칙"), Status: Some("active"), Body: Some("공용 본문"),
+		By: "agent:test",
 	})
 	check(t, err)
 	_, err = h.WriteDoc("other", "note.md", DocInput{
 		Type: Some("concept"), Title: Some("다른 워크스페이스"), Status: Some("active"), Body: Some("다른 본문"),
+		By: "agent:test",
 	})
 	check(t, err)
 
@@ -207,6 +215,7 @@ func TestIndexFolderSummaryAndHeadings(t *testing.T) {
 	} {
 		_, err := h.WriteDoc("demo", item.path, DocInput{
 			Type: Some("concept"), Title: Some(item.title), Status: Some("active"), Body: Some("본문"),
+			By: "agent:test",
 		})
 		check(t, err)
 	}

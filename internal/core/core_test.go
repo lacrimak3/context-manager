@@ -147,7 +147,7 @@ func TestOKFLifecycleTrustDemotionAndLinks(t *testing.T) {
 	equal(t, verified.Demoted, false)
 
 	time.Sleep(1100 * time.Millisecond)
-	edited, err := h.UpdateDoc(docA.Path, DocInput{Body: Some("수정된 본문")})
+	edited, err := h.UpdateDoc(docA.Path, DocInput{Body: Some("수정된 본문"), By: "agent:test"})
 	check(t, err)
 	equal(t, edited.Demoted, true)
 	equal(t, edited.Trust, TrustUnverified)
@@ -174,6 +174,7 @@ func TestValidateHistoryRevertAndSkills(t *testing.T) {
 		Title:  Some("메모"),
 		Status: Some("active"),
 		Body:   Some("깨진 링크 [없음](/workspaces/demo/missing.md)"),
+		By:     "agent:test",
 	})
 	check(t, err)
 	issues, err := h.Validate(Scope{All: true}, true)
@@ -186,7 +187,7 @@ func TestValidateHistoryRevertAndSkills(t *testing.T) {
 	}
 	equal(t, foundBroken, true)
 
-	_, err = h.UpdateDoc(doc.Path, DocInput{Body: Some("고친 본문")})
+	_, err = h.UpdateDoc(doc.Path, DocInput{Body: Some("고친 본문"), By: "agent:test"})
 	check(t, err)
 	hist, err := h.History("", doc.Path, 10)
 	check(t, err)
@@ -248,6 +249,7 @@ func TestDeleteFolderAndPluginRegistry(t *testing.T) {
 	h := testHome(t)
 	_, err := h.WriteDoc("demo", "arch/auth.md", DocInput{
 		Type: Some("concept"), Title: Some("인증"), Description: Some("인증 설명"), Body: Some("본문"),
+		By: "agent:test",
 	})
 	check(t, err)
 	for _, protected := range []string{"knowledge", "knowledge/shared", "knowledge/workspaces", "knowledge/workspaces/demo"} {

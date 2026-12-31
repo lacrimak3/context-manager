@@ -43,6 +43,7 @@ func TestReadReturnsHeadBaseWithoutWritingFiles(t *testing.T) {
 		Type:  Some("concept"),
 		Title: Some("기준값 문서"),
 		Body:  Some("초기 본문"),
+		By:    "agent:test",
 	})
 	check(t, err)
 	head, err := h.Store().HeadCommit()
@@ -76,6 +77,7 @@ func TestBaseMergeDocAndMetaValidation(t *testing.T) {
 	_, err := h.WriteDoc("demo", "bad.md", DocInput{
 		Type: Some("concept"),
 		Meta: map[string]any{"verified": []any{map[string]any{"by": "human", "at": "2026-01-01"}}},
+		By:   "agent:test",
 	})
 	if err == nil || !strings.Contains(err.Error(), "예약된 OKF") {
 		t.Fatalf("expected reserved key rejection, got %v", err)
@@ -91,6 +93,7 @@ func TestBaseMergeDocAndMetaValidation(t *testing.T) {
 		Sources:     Some([]SourceRef{{ID: "s1", Resource: "src/a.go"}}),
 		Meta:        map[string]any{"x-owner": "alice", "x-keep": "yes"},
 		Body:        Some("첫 문단\n\n둘째 문단\n\n셋째 문단"),
+		By:          "agent:test",
 	})
 	check(t, err)
 	base1 := doc.Base
@@ -99,6 +102,7 @@ func TestBaseMergeDocAndMetaValidation(t *testing.T) {
 		Description: Some("세션B 설명"),
 		Meta:        map[string]any{"x-extra": "from-b"},
 		Body:        Some("첫 문단(세션B)\n\n둘째 문단\n\n셋째 문단"),
+		By:          "agent:test",
 	})
 	check(t, err)
 
@@ -108,6 +112,7 @@ func TestBaseMergeDocAndMetaValidation(t *testing.T) {
 		Meta:  map[string]any{"x-owner": "bob"},
 		Body:  Some("첫 문단\n\n둘째 문단\n\n셋째 문단(세션A)"),
 		Base:  base1,
+		By:    "agent:test",
 	})
 	check(t, err)
 	equal(t, merged.Title, "세션A 제목")
@@ -124,16 +129,16 @@ func TestBaseMergeDocAndMetaValidation(t *testing.T) {
 
 	read2, err := h.Read(doc.Path, "")
 	check(t, err)
-	_, err = h.UpdateDoc(doc.Path, DocInput{Title: Some("충돌 제목 B")})
+	_, err = h.UpdateDoc(doc.Path, DocInput{Title: Some("충돌 제목 B"), By: "agent:test"})
 	check(t, err)
-	_, err = h.UpdateDoc(doc.Path, DocInput{Title: Some("충돌 제목 A"), Base: read2.Base})
+	_, err = h.UpdateDoc(doc.Path, DocInput{Title: Some("충돌 제목 A"), Base: read2.Base, By: "agent:test"})
 	if !errors.Is(err, ErrConflict) {
 		t.Fatalf("expected ErrConflict, got %v", err)
 	}
 
 	read3, err := h.Read(doc.Path, "")
 	check(t, err)
-	_, err = h.UpdateDoc(doc.Path, DocInput{Description: Some("보지 못한 변경")})
+	_, err = h.UpdateDoc(doc.Path, DocInput{Description: Some("보지 못한 변경"), By: "agent:test"})
 	check(t, err)
 	_, err = h.UpdateDoc(doc.Path, DocInput{Title: Some("확인 시도"), By: "human", Verify: true, Base: read3.Base})
 	if !errors.Is(err, ErrConflict) {
@@ -158,7 +163,7 @@ func TestBaseMergeDocAndMetaValidation(t *testing.T) {
 	check(t, h.commit("제목 없는 문서", "knowledge/workspaces/demo/notitle.md"))
 	noTitle, err := h.Read("knowledge/workspaces/demo/notitle.md", "")
 	check(t, err)
-	pinned, err := h.UpdateDoc("knowledge/workspaces/demo/notitle.md", DocInput{Title: Some("본문 제목"), Base: noTitle.Base})
+	pinned, err := h.UpdateDoc("knowledge/workspaces/demo/notitle.md", DocInput{Title: Some("본문 제목"), Base: noTitle.Base, By: "agent:test"})
 	check(t, err)
 	equal(t, metaText(pinned.Meta, "title"), "본문 제목")
 }

@@ -369,6 +369,7 @@ func TestWebSearchSuggest(t *testing.T) {
 		Type:  core.Some("spec"),
 		Title: core.Some("Auth"),
 		Meta:  map[string]any{"x-id": "auth"},
+		By:    "agent:test",
 	})
 	check(t, err)
 	_, err = h.WriteDoc("demo", "tasks/t1.md", core.DocInput{
@@ -377,6 +378,7 @@ func TestWebSearchSuggest(t *testing.T) {
 		Status: core.Some("todo"),
 		Tags:   core.Some([]string{"ui", "auth"}),
 		Meta:   map[string]any{"x-spec": "auth", "x-covers": []string{"R1"}},
+		By:     "agent:test",
 	})
 	check(t, err)
 	srv := httptest.NewServer(&web.Web{Manager: testManager(h)})
@@ -444,6 +446,7 @@ func TestWebDocRendersSingleNewlineAsBreak(t *testing.T) {
 	doc, err := h.WriteDoc("demo", "notes/lines.md", core.DocInput{
 		Title: core.Some("Lines"),
 		Body:  core.Some("첫째 줄\n둘째 줄\n"),
+		By:    "agent:test",
 	})
 	check(t, err)
 
@@ -464,15 +467,16 @@ func TestWebHistoryRevertForce(t *testing.T) {
 	doc, err := h.WriteDoc("demo", "notes/rev.md", core.DocInput{
 		Title: core.Some("Rev"),
 		Body:  core.Some("v1\n"),
+		By:    "agent:test",
 	})
 	check(t, err)
-	_, err = h.UpdateDoc(doc.Path, core.DocInput{Body: core.Some("v2\n")})
+	_, err = h.UpdateDoc(doc.Path, core.DocInput{Body: core.Some("v2\n"), By: "agent:test"})
 	check(t, err)
 	hist, err := h.History("", doc.Path, 10)
 	check(t, err)
 	v2ID := hist[0].ID
 
-	_, err = h.UpdateDoc(doc.Path, core.DocInput{Body: core.Some("v3\n")})
+	_, err = h.UpdateDoc(doc.Path, core.DocInput{Body: core.Some("v3\n"), By: "agent:test"})
 	check(t, err)
 
 	srv := httptest.NewServer(&web.Web{Manager: testManager(h)})

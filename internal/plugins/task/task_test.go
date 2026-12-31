@@ -31,6 +31,7 @@ func TestTaskInspectCheckWriteNextAndWeb(t *testing.T) {
 		Type:  core.Some("spec"),
 		Title: core.Some("Auth"),
 		Body:  core.Some("# Auth\n- **R1**: login\n"),
+		By:    "agent:test",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -42,6 +43,7 @@ func TestTaskInspectCheckWriteNextAndWeb(t *testing.T) {
 		Status: core.Some("todo"),
 		Meta:   map[string]any{"x-id": "t1", "x-spec": "auth", "x-covers": []string{"R1"}, "x-priority": "high"},
 		Body:   core.Some("# Task 1\n\n## 목표\nBuild t1\n\n## 완료 조건\n- [ ] unit tests pass\n- [ ] lint passes\n\n## 다음 행동\nStart\n"),
+		By:     "agent:test",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -56,6 +58,7 @@ func TestTaskInspectCheckWriteNextAndWeb(t *testing.T) {
 		Status: core.Some("todo"),
 		Meta:   map[string]any{"x-id": "t2", "x-spec": "auth", "x-depends-on": []string{"t1"}},
 		Body:   core.Some("# Task 2\n\n## 완료 조건\n- [ ] done\n"),
+		By:     "agent:test",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -74,7 +77,7 @@ func TestTaskInspectCheckWriteNextAndWeb(t *testing.T) {
 		t.Fatalf("t2 inspect: %+v", t2Inspect)
 	}
 
-	_, err = h.UpdateDoc(t1.Path, core.DocInput{Status: core.Some("done")})
+	_, err = h.UpdateDoc(t1.Path, core.DocInput{Status: core.Some("done"), By: "agent:test"})
 	if err == nil || !strings.Contains(err.Error(), "unit tests pass") {
 		t.Fatalf("expected unchecked item block, got %v", err)
 	}
@@ -87,7 +90,7 @@ func TestTaskInspectCheckWriteNextAndWeb(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.UpdateDoc(t1.Path, core.DocInput{Status: core.Some("done")}); err != nil {
+	if _, err := h.UpdateDoc(t1.Path, core.DocInput{Status: core.Some("done"), By: "agent:test"}); err != nil {
 		t.Fatalf("expected t1 done after checking all items, got %v", err)
 	}
 
@@ -122,6 +125,7 @@ func TestTaskInspectCheckWriteNextAndWeb(t *testing.T) {
 		Type: core.Some("task"),
 		Meta: map[string]any{"x-spec": "missing-spec"},
 		Body: core.Some("# Draft\n"),
+		By:   "agent:test",
 	})
 	if err == nil || !strings.Contains(err.Error(), "존재하지 않는 스펙") {
 		t.Fatalf("expected missing spec block, got %v", err)
@@ -152,6 +156,7 @@ func TestTaskInspectCheckWriteNextAndWeb(t *testing.T) {
 	_, err = h.WriteDoc("demo", "tasks/t4.md", core.DocInput{
 		Type: core.Some("task"),
 		Meta: map[string]any{"x-id": "t4", "x-spec": "auth", "x-depends-on": []string{"t4"}},
+		By:   "agent:test",
 	})
 	if err == nil || !strings.Contains(err.Error(), "자기 자신") {
 		t.Fatalf("expected self dependency block, got %v", err)
@@ -161,12 +166,13 @@ func TestTaskInspectCheckWriteNextAndWeb(t *testing.T) {
 		Type: core.Some("task"),
 		Meta: map[string]any{"x-id": "no-spec"},
 		Body: core.Some("# No Spec\n"),
+		By:   "agent:test",
 	})
 	if err == nil || !strings.Contains(err.Error(), "스펙에 속해야") {
 		t.Fatalf("expected missing spec creation block, got %v", err)
 	}
 
-	_, err = h.UpdateDoc(t2.Path, core.DocInput{UnsetMeta: []string{"x-spec"}})
+	_, err = h.UpdateDoc(t2.Path, core.DocInput{UnsetMeta: []string{"x-spec"}, By: "agent:test"})
 	if err == nil || !strings.Contains(err.Error(), "스펙 연결을 해제할 수 없습니다") {
 		t.Fatalf("expected detach spec block, got %v", err)
 	}
@@ -175,7 +181,7 @@ func TestTaskInspectCheckWriteNextAndWeb(t *testing.T) {
 	if err := os.WriteFile(legacyPath, []byte("---\ntype: task\nstatus: todo\nx-id: legacy\n---\n\n# Legacy\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.WriteDoc("demo", "tasks/legacy.md", core.DocInput{Body: core.Some("# Legacy updated\n")}); err != nil {
+	if _, err := h.WriteDoc("demo", "tasks/legacy.md", core.DocInput{Body: core.Some("# Legacy updated\n"), By: "agent:test"}); err != nil {
 		t.Fatalf("expected legacy standalone task to remain editable, got %v", err)
 	}
 
@@ -185,6 +191,7 @@ func TestTaskInspectCheckWriteNextAndWeb(t *testing.T) {
 		Status: core.Some("todo"),
 		Meta:   map[string]any{"x-id": "t-alice", "x-spec": "auth", "x-owner": "alice", "x-priority": "high"},
 		Body:   core.Some("# Alice Task\n"),
+		By:     "agent:test",
 	}); err != nil {
 		t.Fatal(err)
 	}

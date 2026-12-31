@@ -102,7 +102,15 @@ func TestValidateDriftOrphanAndMentions(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := h.WriteDoc("demo", "summary.md", DocInput{
-		Title: Some("Billing Overview"),
+		Title:   Some("Billing Overview"),
+		Body:    Some("Summarizes ledger rules."),
+		Sources: Some([]SourceRef{{Resource: "base.md"}}),
+		By:      "agent:test",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.WriteDoc("demo", "linker.md", DocInput{
+		Title: Some("Related Linker"),
 		Body:  Some("See [Ledger](base.md) for details."),
 		By:    "agent:test",
 	}); err != nil {
@@ -128,12 +136,35 @@ func TestValidateDriftOrphanAndMentions(t *testing.T) {
 		t.Fatal(err)
 	}
 	codes := map[string]bool{}
+	stalePaths := map[string]bool{}
 	for _, iss := range issues {
 		codes[iss.Code] = true
+		if iss.Code == "stale_synthesis" {
+			stalePaths[iss.Path] = true
+		}
 	}
 	for _, want := range []string{"orphan_doc", "stale_synthesis", "unlinked_mention"} {
 		if !codes[want] {
 			t.Fatalf("expected validation issue %q, got %+v", want, issues)
+		}
+	}
+	if !stalePaths["knowledge/workspaces/demo/summary.md"] {
+		t.Fatalf("expected stale_synthesis on summary.md, got %+v", stalePaths)
+	}
+	if stalePaths["knowledge/workspaces/demo/linker.md"] {
+		t.Fatalf("plain markdown link should not trigger stale_synthesis, got %+v", stalePaths)
+	}
+
+	if _, err := h.VerifyDoc("summary.md", "demo", "agent:test", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	afterVerify, err := h.ValidateWithOptions(Scope{All: true}, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, iss := range afterVerify {
+		if iss.Code == "stale_synthesis" && iss.Path == "knowledge/workspaces/demo/summary.md" {
+			t.Fatalf("verify should clear stale_synthesis, got %+v", iss)
 		}
 	}
 }

@@ -98,6 +98,7 @@ func seedEditHome(t *testing.T) editFixture {
 		Description: core.Some("초기 설명"),
 		Status:      core.Some("active"),
 		Body:        core.Some("첫 문단\n\n둘째 문단\n\n셋째 문단"),
+		By:          "agent:test",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -109,6 +110,7 @@ func seedEditHome(t *testing.T) editFixture {
 		Status:      core.Some("draft"),
 		Meta:        map[string]any{"x-id": "sync-spec"},
 		Body:        core.Some("# 동기화 스펙\n"),
+		By:          "agent:test",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -120,6 +122,7 @@ func seedEditHome(t *testing.T) editFixture {
 		Meta:   map[string]any{"x-id": "sync-task", "x-spec": "sync-spec"},
 		Body:   core.Some("# 동기화 작업\n\n## 완료 조건\n- [ ] 조건 하나\n- [ ] 조건 둘\n"),
 		Force:  true,
+		By:     "agent:test",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -281,7 +284,7 @@ func TestBaseMergeContractEquivalence(t *testing.T) {
 			}
 			updateDoc := func(p, base, title, body string, verify bool) (bool, string) {
 				if iface == "cli" {
-					args := []string{"write", "--scope", "demo", p, "--base", base}
+					args := []string{"write", "--scope", "demo", "--by", "agent:test", p, "--base", base}
 					if title != "" {
 						args = append(args, "--title", title)
 					}
@@ -319,6 +322,7 @@ func TestBaseMergeContractEquivalence(t *testing.T) {
 			if _, err := f.home.UpdateDoc(f.docPath, core.DocInput{
 				Description: core.Some("세션B 설명"),
 				Body:        core.Some("첫 문단(세션B)\n\n둘째 문단\n\n셋째 문단"),
+				By:          "agent:test",
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -334,7 +338,7 @@ func TestBaseMergeContractEquivalence(t *testing.T) {
 			}
 
 			base2 := readBase(f.docPath)
-			if _, err := f.home.UpdateDoc(f.docPath, core.DocInput{Title: core.Some("충돌 제목 B")}); err != nil {
+			if _, err := f.home.UpdateDoc(f.docPath, core.DocInput{Title: core.Some("충돌 제목 B"), By: "agent:test"}); err != nil {
 				t.Fatal(err)
 			}
 			if ok, msg := updateDoc(f.docPath, base2, "충돌 제목 A", "", false); ok || !strings.Contains(msg, "제목") {
@@ -345,7 +349,7 @@ func TestBaseMergeContractEquivalence(t *testing.T) {
 			}
 
 			base3 := readBase(f.docPath)
-			if _, err := f.home.UpdateDoc(f.docPath, core.DocInput{Description: core.Some("미확인 변경")}); err != nil {
+			if _, err := f.home.UpdateDoc(f.docPath, core.DocInput{Description: core.Some("미확인 변경"), By: "agent:test"}); err != nil {
 				t.Fatal(err)
 			}
 			if ok, msg := updateDoc(f.docPath, base3, "확인 시도", "", true); ok || !strings.Contains(msg, "확인") {

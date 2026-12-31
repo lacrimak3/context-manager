@@ -11,10 +11,10 @@
 - 다른 워크스페이스에도 같은 주제의 문서가 있으면 현재 워크스페이스에 중복 작성하지 말고 공용(`--scope shared`)으로 옮기거나 통합합니다.
 
 ## 3. 문서 작성 및 연결
-- `ctm write --scope <WS> <경로> --type <유형> --description "<한 줄 요약>" --body "..."`로 저장합니다.
+- `ctm write --scope <WS> <경로> --by agent:<이름> --type <유형> --description "<한 줄 요약>" --body "..."`로 저장합니다.
 - 새 문서 생성 시 유사 문서가 감지되어 차단되면 기존 문서를 `ctm read`로 확인한 뒤 기존 문서를 수정하거나, 별도 문서가 확실할 때만 `--force`로 생성합니다.
 - 관련 문서는 본문에서 `/workspaces/<이름>/...` 또는 `/shared/...` 마크다운 링크로 연결하고, 기존 문서를 대체하는 경우 `ctm deprecate <기존 경로> --superseded-by <새 경로>`로 대체 관계를 남깁니다.
 
 ## 4. 기존 사실 정정 및 검증
-- 이번 작업으로 기존에 기록된 사실이 바뀌었으면 `ctm correct --stale "<옛 내용>" --replacement "<새 내용>" --target <정본 경로>`로 변경 계획을 먼저 확인한 뒤 `--apply`로 반영합니다.
+- 이번 작업으로 기존에 기록된 사실이 바뀌었으면 `ctm correct --stale "<옛 내용>" --replacement "<새 내용>" --target <정본 경로>`로 변경 계획을 먼저 확인한 뒤 `--apply --by agent:<이름>`으로 반영합니다.
 - 정리가 끝나면 `ctm validate --drift`로 깨진 링크, 참조 드리프트, 고아 문서를 점검합니다.

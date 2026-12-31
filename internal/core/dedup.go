@@ -99,10 +99,14 @@ func mergeUniqueSources(a, b []SourceRef) []SourceRef {
 
 func (h Home) Dedup(keepTarget, removeTarget, space string, apply bool, by string) (*DedupPlan, error) {
 	by = strings.TrimSpace(by)
-	if by == "" {
-		by = "agent:ctm"
-	}
-	if !okf.ValidActor(by) {
+	if apply {
+		if by == "" {
+			return nil, errf("--apply 시 작성자(by)를 지정하세요 (예: agent:<이름>, process:<이름>)")
+		}
+		if !okf.ValidActor(by) {
+			return nil, errf("작성자(by) 형식을 확인하세요: %s", by)
+		}
+	} else if by != "" && !okf.ValidActor(by) {
 		return nil, errf("작성자(by) 형식을 확인하세요: %s", by)
 	}
 	keepPath, err := h.Store().ResolvePath(keepTarget, space)

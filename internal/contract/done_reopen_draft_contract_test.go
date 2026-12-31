@@ -37,6 +37,7 @@ func seedDoneReopenHome(t *testing.T) doneReopenFixture {
 		Description: core.Some("드래프트 노출 검증"),
 		Status:      core.Some("draft"),
 		Body:        core.Some("초안 정책 본문 내용"),
+		By:          "agent:test",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -59,6 +60,7 @@ func seedDoneReopenHome(t *testing.T) doneReopenFixture {
 		Status: core.Some("todo"),
 		Meta:   map[string]any{"x-id": "ship-task", "x-spec": "ship", "x-covers": []string{"R1"}},
 		Body:   core.Some("# 배포 작업\n\n## 완료 조건\n- [ ] 체크 하나\n- [ ] 체크 둘\n"),
+		By:     "agent:test",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -74,7 +76,7 @@ func seedDoneReopenHome(t *testing.T) doneReopenFixture {
 func TestWriteBlockedAndPluginActionsAcrossInterfaces(t *testing.T) {
 	f := seedDoneReopenHome(t)
 
-	if code, _, stderr := runCLI(t, f.home.Dir, "write", "--scope", "demo", "tasks/ship-task.md", "--status", "done"); code == 0 || !strings.Contains(stderr, "체크 하나") || !strings.Contains(stderr, "체크 둘") {
+	if code, _, stderr := runCLI(t, f.home.Dir, "write", "--scope", "demo", "--by", "agent:test", "tasks/ship-task.md", "--status", "done"); code == 0 || !strings.Contains(stderr, "체크 하나") || !strings.Contains(stderr, "체크 둘") {
 		t.Fatalf("cli task done blocked mismatch: code=%d stderr=%q", code, stderr)
 	}
 	st, res := runWebReq(t, f.home, http.MethodPost, "/api/doc-update", map[string]any{"path": f.taskPath, "status": "done"})
@@ -82,7 +84,7 @@ func TestWriteBlockedAndPluginActionsAcrossInterfaces(t *testing.T) {
 		t.Fatalf("web task done blocked mismatch: st=%d res=%+v", st, res)
 	}
 
-	if code, _, stderr := runCLI(t, f.home.Dir, "write", "--scope", "demo", "specs/ship/spec.md", "--status", "done"); code == 0 || !strings.Contains(stderr, "Q1") || !strings.Contains(stderr, "ship-task") {
+	if code, _, stderr := runCLI(t, f.home.Dir, "write", "--scope", "demo", "--by", "agent:test", "specs/ship/spec.md", "--status", "done"); code == 0 || !strings.Contains(stderr, "Q1") || !strings.Contains(stderr, "ship-task") {
 		t.Fatalf("cli spec done blocked mismatch: code=%d stderr=%q", code, stderr)
 	}
 	st, res = runWebReq(t, f.home, http.MethodPost, "/api/doc-update", map[string]any{"path": f.specPath, "status": "done"})
@@ -125,6 +127,7 @@ func TestDraftVisibilityAcrossInterfaces(t *testing.T) {
 		Description: core.Some("초안 진입 문서"),
 		Status:      core.Some("draft"),
 		Body:        core.Some("진입 초안 본문"),
+		By:          "agent:test",
 	})
 	if err != nil {
 		t.Fatal(err)

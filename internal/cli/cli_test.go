@@ -128,8 +128,11 @@ func TestUnifiedAgentAndPluginFlow(t *testing.T) {
 	}
 
 	specBody := "# Auth Spec\n\n## 요구사항\n- **R1**: Login\n- **R2**: Logout\n\n## 미정 사항\n- [ ] **Q1**: TTL?\n"
-	ok(t, "write", "specs/auth/spec.md", "--type", "spec", "--status", "active", "--title", "Auth Spec", "--meta", "x-id=auth", "--body", specBody)
-	ok(t, "write", "tasks/login.md", "--type", "task", "--status", "todo", "--title", "Login Task", "--meta", "x-id=login", "--meta", "x-spec=auth", "--meta", "x-covers=R1", "--meta", "x-priority=high", "--body", "# Login Task\n\n## 완료 조건\n- [ ] unit tests\n")
+	if code, _, stderr := ctmRun(t, "write", "specs/auth/spec.md", "--type", "spec", "--body", specBody); code == 0 || !strings.Contains(stderr, "--by") {
+		t.Fatalf("write without --by should fail: code=%d stderr=%s", code, stderr)
+	}
+	ok(t, "write", "specs/auth/spec.md", "--by", "agent:test", "--type", "spec", "--status", "active", "--title", "Auth Spec", "--meta", "x-id=auth", "--body", specBody)
+	ok(t, "write", "tasks/login.md", "--by", "agent:test", "--type", "task", "--status", "todo", "--title", "Login Task", "--meta", "x-id=login", "--meta", "x-spec=auth", "--meta", "x-covers=R1", "--meta", "x-priority=high", "--body", "# Login Task\n\n## 완료 조건\n- [ ] unit tests\n")
 
 	if out := ok(t, "ls", "-R", "--type", "task", "--meta", "x-spec=auth"); !strings.Contains(out, "login.md") || strings.Contains(out, "spec.md") {
 		t.Fatalf("ls meta filter:\n%s", out)
@@ -157,25 +160,28 @@ func TestUnifiedAgentAndPluginFlow(t *testing.T) {
 		t.Fatalf("task next:\n%s", out)
 	}
 
-	if code, _, stderr := ctmRun(t, "write", "tasks/login.md", "--status", "done"); code == 0 || !strings.Contains(stderr, "unit tests") {
+	if code, _, stderr := ctmRun(t, "write", "tasks/login.md", "--by", "agent:test", "--status", "done"); code == 0 || !strings.Contains(stderr, "unit tests") {
 		t.Fatalf("CheckWrite should block unchecked task done: code=%d stderr=%s", code, stderr)
 	}
-	ok(t, "write", "tasks/login.md", "--status", "done", "--body", "# Login Task\n\n## 완료 조건\n- [x] unit tests\n")
+	ok(t, "write", "tasks/login.md", "--by", "agent:test", "--status", "done", "--body", "# Login Task\n\n## 완료 조건\n- [x] unit tests\n")
 
-	if code, _, stderr := ctmRun(t, "write", "specs/auth/spec.md", "--status", "done"); code == 0 || !strings.Contains(stderr, "Q1") {
+	if code, _, stderr := ctmRun(t, "write", "specs/auth/spec.md", "--by", "agent:test", "--status", "done"); code == 0 || !strings.Contains(stderr, "Q1") {
 		t.Fatalf("CheckWrite should block spec done with open Q: code=%d stderr=%s", code, stderr)
 	}
-	ok(t, "write", "specs/auth/spec.md", "--status", "done", "--body", strings.Replace(specBody, "- [ ] **Q1**", "- [x] **Q1**", 1))
+	ok(t, "write", "specs/auth/spec.md", "--by", "agent:test", "--status", "done", "--body", strings.Replace(specBody, "- [ ] **Q1**", "- [x] **Q1**", 1))
 
 	rawFile := filepath.Join(t.TempDir(), "raw.md")
 	if err := os.WriteFile(rawFile, []byte("---\ntype: concept\nstatus: active\ntitle: Raw\ncustom: preserved\n---\n\nBody\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	ok(t, "write", "raw.md", "--raw", "--file", rawFile)
+	if code, _, stderr := ctmRun(t, "write", "raw.md", "--raw", "--file", rawFile); code == 0 || !strings.Contains(stderr, "--by") {
+		t.Fatalf("write --raw without --by should fail: code=%d stderr=%s", code, stderr)
+	}
+	ok(t, "write", "raw.md", "--by", "agent:test", "--raw", "--file", rawFile)
 	if out := ok(t, "read", "raw.md"); !strings.Contains(out, "custom: preserved") {
 		t.Fatalf("raw write did not preserve custom field:\n%s", out)
 	}
-	ok(t, "write", "start.md", "--title", "Demo Start", "--body", "See [Raw](raw.md).")
+	ok(t, "write", "start.md", "--by", "agent:test", "--title", "Demo Start", "--body", "See [Raw](raw.md).")
 	if out := ok(t, "validate"); !strings.Contains(out, "문제 없음") {
 		t.Fatalf("validate:\n%s", out)
 	}
@@ -193,23 +199,32 @@ func TestDistillCorrectDedupAndForceFlow(t *testing.T) {
 		t.Fatalf("correct guide:\n%s", out)
 	}
 
-	ok(t, "write", "primary.md", "--title", "Deploy Strategy", "--body", "Use old-cluster.local for staging.")
-	if code, _, stderr := ctmRun(t, "write", "dup.md", "--title", "Deploy Strategy", "--body", "Use old-cluster.local for staging."); code == 0 || !strings.Contains(stderr, "유사") {
+	ok(t, "write", "primary.md", "--by", "agent:test", "--title", "Deploy Strategy", "--body", "Use old-cluster.local for staging.")
+	if code, _, stderr := ctmRun(t, "write", "dup.md", "--by", "agent:test", "--title", "Deploy Strategy", "--body", "Use old-cluster.local for staging."); code == 0 || !strings.Contains(stderr, "유사") {
 		t.Fatalf("duplicate write should fail: code=%d stderr=%s", code, stderr)
 	}
-	ok(t, "write", "dup.md", "--title", "Deploy Strategy", "--body", "Extra note.", "--force")
+	ok(t, "write", "dup.md", "--by", "agent:test", "--title", "Deploy Strategy", "--body", "Extra note.", "--force")
 
 	if out := ok(t, "correct", "--stale", "old-cluster.local", "--replacement", "new-cluster.local", "--target", "primary.md"); !strings.Contains(out, "미리보기") {
 		t.Fatalf("correct preview:\n%s", out)
 	}
-	if out := ok(t, "correct", "--stale", "old-cluster.local", "--replacement", "new-cluster.local", "--target", "primary.md", "--apply"); !strings.Contains(out, "적용 완료") {
+	if code, _, stderr := ctmRun(t, "correct", "--stale", "old-cluster.local", "--replacement", "new-cluster.local", "--target", "primary.md", "--apply"); code == 0 || !strings.Contains(stderr, "--by") {
+		t.Fatalf("correct --apply without --by should fail: code=%d stderr=%s", code, stderr)
+	}
+	if out := ok(t, "correct", "--stale", "old-cluster.local", "--replacement", "new-cluster.local", "--target", "primary.md", "--apply", "--by", "agent:test"); !strings.Contains(out, "적용 완료") {
 		t.Fatalf("correct apply:\n%s", out)
 	}
 	if out := ok(t, "read", "primary.md"); !strings.Contains(out, "new-cluster.local") {
 		t.Fatalf("primary not updated:\n%s", out)
 	}
 
-	if out := ok(t, "dedup", "primary.md", "dup.md", "--apply"); !strings.Contains(out, "병합 완료") {
+	if out := ok(t, "dedup", "primary.md", "dup.md"); !strings.Contains(out, "미리보기") {
+		t.Fatalf("dedup preview:\n%s", out)
+	}
+	if code, _, stderr := ctmRun(t, "dedup", "primary.md", "dup.md", "--apply"); code == 0 || !strings.Contains(stderr, "--by") {
+		t.Fatalf("dedup --apply without --by should fail: code=%d stderr=%s", code, stderr)
+	}
+	if out := ok(t, "dedup", "primary.md", "dup.md", "--apply", "--by", "agent:test"); !strings.Contains(out, "병합 완료") {
 		t.Fatalf("dedup apply:\n%s", out)
 	}
 }

@@ -633,7 +633,7 @@ func newCommand(out, stderr io.Writer, cfg Config) (*cobra.Command, *app) {
 	wStale := writeCmd.Flags().String("stale-after", "", "만료 일시 (ISO 8601)")
 	wSources := writeCmd.Flags().StringArray("source", nil, "근거 (여러 번 지정)")
 	wMeta := writeCmd.Flags().StringArray("meta", nil, "추가 프론트매터 필드 (key=value, 빈 값이면 삭제, 같은 키 반복 시 배열)")
-	wBy := writeCmd.Flags().String("by", "", "작성자 식별자 (기본: agent:ctm)")
+	wBy := writeCmd.Flags().String("by", "", "작성자 식별자 (필수: agent:<이름>, process:<이름>)")
 	wVerify := writeCmd.Flags().Bool("verify", false, "작성과 동시에 확인 기록 남기기")
 	wBase := writeCmd.Flags().String("base", "", "동시 수정 보호용 기준 커밋 (read 출력의 base)")
 	wBody := writeCmd.Flags().String("body", "", "마크다운 본문")
@@ -641,6 +641,9 @@ func newCommand(out, stderr io.Writer, cfg Config) (*cobra.Command, *app) {
 	wRaw := writeCmd.Flags().Bool("raw", false, "프론트매터 포함 원문 전체 저장")
 	wForce := writeCmd.Flags().Bool("force", false, "유사 문서 중복 검사를 건너뛰고 새 문서 강제 생성")
 	writeCmd.RunE = func(cmd *cobra.Command, args []string) error {
+		if strings.TrimSpace(*wBy) == "" {
+			return fmt.Errorf("--by에 작성자를 지정하세요 (예: agent:<이름>, process:<이름>)")
+		}
 		id, err := a.space(cmd)
 		if err != nil {
 			return err
@@ -1204,16 +1207,19 @@ func newCommand(out, stderr io.Writer, cfg Config) (*cobra.Command, *app) {
 			"정정 판단 기준과 주의사항은 ctm correct guide로 확인합니다.",
 		Example: "  ctm correct guide\n" +
 			`  ctm correct --stale "구 API v1" --replacement "신 API v2" --target api-guide.md` + "\n" +
-			`  ctm correct --stale "구 API v1" --replacement "신 API v2" --target api-guide.md --apply`}, queryUsage)
+			`  ctm correct --stale "구 API v1" --replacement "신 API v2" --target api-guide.md --apply --by agent:codex`}, queryUsage)
 	correctJSON := withJSON(correctCmd)
 	correctStale := correctCmd.Flags().String("stale", "", "정정할 기존(오래된) 문자열 (필수)")
 	correctReplacement := correctCmd.Flags().String("replacement", "", "대체할 최신 문자열 (필수)")
 	correctTarget := correctCmd.Flags().String("target", "", "정본 문서 경로 (지정 시 다른 활성 문서는 정본 링크로 교체)")
 	correctApply := correctCmd.Flags().Bool("apply", false, "미리보기 없이 실제 파일에 일괄 반영")
-	correctBy := correctCmd.Flags().String("by", "", "수정자 식별자 (기본: agent:ctm)")
+	correctBy := correctCmd.Flags().String("by", "", "수정자 식별자 (--apply 시 필수: agent:<이름>, process:<이름>)")
 	correctCmd.RunE = func(cmd *cobra.Command, _ []string) error {
 		if strings.TrimSpace(*correctStale) == "" || strings.TrimSpace(*correctReplacement) == "" {
 			return fmt.Errorf("--stale과 --replacement를 모두 지정하세요 (가이드: ctm correct guide)")
+		}
+		if *correctApply && strings.TrimSpace(*correctBy) == "" {
+			return fmt.Errorf("--apply 시 --by에 수정자를 지정하세요 (예: agent:<이름>, process:<이름>)")
 		}
 		scope, err := a.queryScope(cmd)
 		if err != nil {
@@ -1292,11 +1298,14 @@ func newCommand(out, stderr io.Writer, cfg Config) (*cobra.Command, *app) {
 
 	dedupCmd := withScope(&cobra.Command{Use: "dedup KEEP REMOVE", Short: "중복 문서를 하나로 병합하고 역링크 재작성", Args: cobra.ExactArgs(2),
 		Long:    "REMOVE 문서의 태그·출처·본문을 KEEP 문서에 병합하고, 모든 스코프의 역링크와 superseded_by 참조를 KEEP으로 재작성한 뒤 REMOVE 문서를 삭제합니다. 기본은 미리보기이며 --apply로 반영합니다.",
-		Example: "  ctm dedup shared/auth.md workspaces/app/auth.md\n  ctm dedup shared/auth.md workspaces/app/auth.md --apply"}, pathScopeUsage)
+		Example: "  ctm dedup shared/auth.md workspaces/app/auth.md\n  ctm dedup shared/auth.md workspaces/app/auth.md --apply --by agent:codex"}, pathScopeUsage)
 	dedupJSON := withJSON(dedupCmd)
 	dedupApply := dedupCmd.Flags().Bool("apply", false, "미리보기 없이 병합·역링크 재작성·삭제 반영")
-	dedupBy := dedupCmd.Flags().String("by", "", "수정자 식별자 (기본: agent:ctm)")
+	dedupBy := dedupCmd.Flags().String("by", "", "수정자 식별자 (--apply 시 필수: agent:<이름>, process:<이름>)")
 	dedupCmd.RunE = func(cmd *cobra.Command, args []string) error {
+		if *dedupApply && strings.TrimSpace(*dedupBy) == "" {
+			return fmt.Errorf("--apply 시 --by에 수정자를 지정하세요 (예: agent:<이름>, process:<이름>)")
+		}
 		space, err := a.optionalSpace(cmd)
 		if err != nil {
 			return err

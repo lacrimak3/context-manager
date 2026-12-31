@@ -244,36 +244,44 @@ func (h Home) ValidateWithOptions(scope Scope, checkDrift, checkMentions bool) (
 					Message:  "다른 문서에서 링크되지 않은 고아 문서입니다",
 				})
 			}
+			var docFreshTime time.Time
+			hasDocFresh := false
 			if doc.Generated != nil {
-				docGenTime, hasDocGen := okf.ParseTimestamp(doc.Generated.At)
-				if hasDocGen {
-					refPaths := map[string]bool{}
-					for _, l := range doc.Links {
-						refPaths[l] = true
-					}
-					for _, src := range doc.Sources {
-						if src.Resource != "" {
-							if resolved, ok := store.ResolveMarkdownTarget(path.Dir(doc.Path), src.Resource); ok {
-								refPaths[resolved] = true
-							}
+				if t, ok := okf.ParseTimestamp(doc.Generated.At); ok {
+					docFreshTime = t
+					hasDocFresh = true
+				}
+			}
+			for _, v := range doc.Verified {
+				if t, ok := okf.ParseTimestamp(v.At); ok && (!hasDocFresh || t.After(docFreshTime)) {
+					docFreshTime = t
+					hasDocFresh = true
+				}
+			}
+			if hasDocFresh {
+				refPaths := map[string]bool{}
+				for _, src := range doc.Sources {
+					if src.Resource != "" {
+						if resolved, ok := store.ResolveMarkdownTarget(path.Dir(doc.Path), src.Resource); ok {
+							refPaths[resolved] = true
 						}
 					}
-					for refPath := range refPaths {
-						if refPath == doc.Path {
-							continue
-						}
-						refDoc, ok := homeByPath[refPath]
-						if !ok || refDoc.Generated == nil {
-							continue
-						}
-						if refGenTime, hasRef := okf.ParseTimestamp(refDoc.Generated.At); hasRef && refGenTime.After(docGenTime) {
-							issues = append(issues, ValidationIssue{
-								Path:     doc.Path,
-								Code:     "stale_synthesis",
-								Severity: "warning",
-								Message:  "참조 문서(" + refPath + ")가 이 문서보다 최근에 수정되었습니다",
-							})
-						}
+				}
+				for refPath := range refPaths {
+					if refPath == doc.Path {
+						continue
+					}
+					refDoc, ok := homeByPath[refPath]
+					if !ok || refDoc.Generated == nil {
+						continue
+					}
+					if refGenTime, hasRef := okf.ParseTimestamp(refDoc.Generated.At); hasRef && refGenTime.After(docFreshTime) {
+						issues = append(issues, ValidationIssue{
+							Path:     doc.Path,
+							Code:     "stale_synthesis",
+							Severity: "warning",
+							Message:  "출처 문서(" + refPath + ")가 이 문서보다 최근에 수정되었습니다",
+						})
 					}
 				}
 			}

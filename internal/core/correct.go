@@ -135,10 +135,14 @@ func (h Home) Correct(req CorrectRequest) (*CorrectPlan, error) {
 		return nil, errf("--replacement 값을 입력하세요")
 	}
 	by := strings.TrimSpace(req.By)
-	if by == "" {
-		by = "agent:ctm"
-	}
-	if !okf.ValidActor(by) {
+	if req.Apply {
+		if by == "" {
+			return nil, errf("--apply 시 작성자(by)를 지정하세요 (예: agent:<이름>, process:<이름>)")
+		}
+		if !okf.ValidActor(by) {
+			return nil, errf("작성자(by) 형식을 확인하세요: %s", by)
+		}
+	} else if by != "" && !okf.ValidActor(by) {
 		return nil, errf("작성자(by) 형식을 확인하세요: %s", by)
 	}
 
