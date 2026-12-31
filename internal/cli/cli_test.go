@@ -192,6 +192,9 @@ func TestDistillCorrectDedupAndForceFlow(t *testing.T) {
 	if out := ok(t, "distill"); !strings.Contains(out, "세션 지식 정리 가이드") {
 		t.Fatalf("distill:\n%s", out)
 	}
+	if out := ok(t, "curate"); !strings.Contains(out, "지식 성찰 및 정비 가이드") {
+		t.Fatalf("curate:\n%s", out)
+	}
 	if out := ok(t, "correct", "-h"); !strings.Contains(out, "AUTHORITATIVE") || !strings.Contains(out, "ctm correct guide") {
 		t.Fatalf("correct help:\n%s", out)
 	}

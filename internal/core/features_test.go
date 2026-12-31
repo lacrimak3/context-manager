@@ -306,11 +306,12 @@ func TestDedupMergeAndLinkRewrite(t *testing.T) {
 
 func TestBuiltinGuides(t *testing.T) {
 	distill := DistillGuide("demo")
+	curate := CurateGuide("demo")
 	correct := CorrectGuide("demo")
-	if distill == "" || correct == "" {
+	if distill == "" || curate == "" || correct == "" {
 		t.Fatal("guides must not be empty")
 	}
-	for _, g := range []string{distill, correct} {
+	for _, g := range []string{distill, curate, correct} {
 		if !strings.Contains(g, "ctm") {
 			t.Fatalf("guide missing ctm command reference: %s", g)
 		}

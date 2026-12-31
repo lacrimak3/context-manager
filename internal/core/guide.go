@@ -19,6 +19,7 @@ func Guide(name, workspace string) string {
 func SetupGlobal() string                  { return Guide("setup-global", "") }
 func SetupWorkspace() string               { return Guide("setup-workspace", "") }
 func DistillGuide(workspace string) string { return Guide("distill", workspace) }
+func CurateGuide(workspace string) string  { return Guide("curate", workspace) }
 func CorrectGuide(workspace string) string { return Guide("correct", workspace) }
 
 func Setup() string {

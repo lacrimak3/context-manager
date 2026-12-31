@@ -439,6 +439,7 @@ type BuiltinGuide struct {
 	SetupWorkspace string `json:"setup_workspace"`
 	StartGuide     string `json:"start_guide"`
 	DistillGuide   string `json:"distill_guide"`
+	CurateGuide    string `json:"curate_guide"`
 	CorrectGuide   string `json:"correct_guide"`
 }
 

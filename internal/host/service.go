@@ -186,6 +186,7 @@ func (s *Service) BuiltinGuides(_ context.Context, workspace string) (*protocol.
 		SetupWorkspace: core.SetupWorkspace(),
 		StartGuide:     core.Guide("start", workspace),
 		DistillGuide:   core.DistillGuide(workspace),
+		CurateGuide:    core.CurateGuide(workspace),
 		CorrectGuide:   core.CorrectGuide(workspace),
 	}, nil
 }

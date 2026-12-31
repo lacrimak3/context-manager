@@ -1372,6 +1372,31 @@ func newCommand(out, stderr io.Writer, cfg Config) (*cobra.Command, *app) {
 		})
 	}
 
+	curateCmd := withScope(&cobra.Command{
+		Use:         "curate",
+		Short:       "주기적 지식 성찰·정비 가이드 보기",
+		Args:        cobra.NoArgs,
+		Annotations: map[string]string{"ctm-guide": "curate"},
+	}, pathScopeUsage)
+	curateJSON := withJSON(curateCmd)
+	curateCmd.RunE = func(cmd *cobra.Command, _ []string) error {
+		ws, _ := a.optionalSpace(cmd)
+		b, _, err := a.open(cmd.Context(), cmd)
+		if err != nil {
+			return err
+		}
+		bg, err := b.BuiltinGuides(cmd.Context(), ws)
+		if err != nil {
+			return run(err)
+		}
+		return a.print(*curateJSON, map[string]string{"guide": bg.CurateGuide}, func() {
+			fmt.Fprint(a.out, bg.CurateGuide)
+			if !strings.HasSuffix(bg.CurateGuide, "\n") {
+				a.line("")
+			}
+		})
+	}
+
 	root.AddGroup(
 		&cobra.Group{ID: "explore", Title: "탐색 · 조회:"},
 		&cobra.Group{ID: "docs", Title: "문서 관리:"},
@@ -1386,7 +1411,7 @@ func newCommand(out, stderr io.Writer, cfg Config) (*cobra.Command, *app) {
 		}
 	}
 	assign("explore", start, ls, search, read, neighborsCmd)
-	assign("docs", writeCmd, verifyCmd, deprecateCmd, rmCmd, correctCmd, dedupCmd, distillCmd)
+	assign("docs", writeCmd, verifyCmd, deprecateCmd, rmCmd, correctCmd, dedupCmd, distillCmd, curateCmd)
 	assign("skill", a.skillCommand())
 	assign("audit", validateCmd, syncCmd, historyCmd, revertCmd)
 	assign("system", serverCmd, webCmd, pairCmd, a.bindCommand(), setup, info)

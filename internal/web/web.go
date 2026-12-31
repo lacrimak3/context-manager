@@ -862,6 +862,7 @@ func (web *Web) api(ctx context.Context, hostID, method, operation string, q url
 		builtinGuideContent := map[string]string{
 			"correct": bg.CorrectGuide,
 			"distill": bg.DistillGuide,
+			"curate":  bg.CurateGuide,
 		}
 		for i := range corePages {
 			if corePages[i].Guide != "" {

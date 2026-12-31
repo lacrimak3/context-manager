@@ -48,6 +48,7 @@ ctm validate --drift --mentions                                         # OKF + 
 ctm correct --stale "구 API v1" --replacement "신 API v2" --target api.md # 사실 일괄 정정 미리보기 (--apply --by 반영)
 ctm dedup shared/auth.md workspaces/my-workspace/auth.md                # 중복 문서 병합·역링크 재작성 (--apply --by 반영)
 ctm distill                                                             # 세션 작업 내용 정리 절차 가이드
+ctm curate                                                              # 주기적 지식 성찰·정비 절차 가이드
 ctm skill sync                                                          # 활성 스킬을 이 기기에 복사 동기화
 ctm server                                                              # 상주 서버 실행 (CLI 실행 시 자동 기동)
 ctm server status                                                       # 서버·웹·공유 상태 확인
