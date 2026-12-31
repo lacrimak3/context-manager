@@ -119,6 +119,7 @@ func seedEditHome(t *testing.T) editFixture {
 		Status: core.Some("todo"),
 		Meta:   map[string]any{"x-id": "sync-task", "x-spec": "sync-spec"},
 		Body:   core.Some("# 동기화 작업\n\n## 완료 조건\n- [ ] 조건 하나\n- [ ] 조건 둘\n"),
+		Force:  true,
 	})
 	if err != nil {
 		t.Fatal(err)

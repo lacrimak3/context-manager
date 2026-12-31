@@ -47,6 +47,7 @@ type HelpPage struct {
 	Group   string `json:"group,omitempty"`
 	Parent  string `json:"parent,omitempty"`
 	Plugin  string `json:"plugin,omitempty"`
+	Guide   string `json:"-"`
 	Content string `json:"content"`
 }
 
@@ -722,6 +723,14 @@ func (web *Web) api(ctx context.Context, hostID, method, operation string, q url
 			}
 			limit = n
 		}
+		expandHops := 0
+		if raw := strings.TrimSpace(get("expand_hops")); raw != "" {
+			n, err := strconv.Atoi(raw)
+			if err != nil {
+				return nil, errors.New("확장 홉 수는 숫자로 지정하세요")
+			}
+			expandHops = n
+		}
 		return b.Search(ctx, protocol.SearchOptions{
 			Query:             get("q"),
 			Scope:             scope,
@@ -734,6 +743,7 @@ func (web *Web) api(ctx context.Context, hostID, method, operation string, q url
 			IncludeDeprecated: get("deprecated") == "1",
 			AllTerms:          get("all_terms") == "1",
 			Limit:             limit,
+			ExpandHops:        expandHops,
 		})
 	case operation == "search-suggest" && !post:
 		scope := protocol.Scope{All: true}
@@ -848,6 +858,17 @@ func (web *Web) api(ctx context.Context, hostID, method, operation string, q url
 		bg, err := b.BuiltinGuides(ctx, "")
 		if err != nil {
 			return nil, err
+		}
+		builtinGuideContent := map[string]string{
+			"correct": bg.CorrectGuide,
+			"distill": bg.DistillGuide,
+		}
+		for i := range corePages {
+			if corePages[i].Guide != "" {
+				if text, ok := builtinGuideContent[corePages[i].Guide]; ok {
+					corePages[i].Content = text
+				}
+			}
 		}
 		type pluginHelp struct {
 			Name        string             `json:"name"`

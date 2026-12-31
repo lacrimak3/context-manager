@@ -246,6 +246,18 @@ func dispatchRPC(ctx context.Context, b Backend, method string, params json.RawM
 			return nil, err
 		}
 		return b.Attention(ctx, p)
+	case "doc.correct":
+		p, err := decodeParams[CorrectRequest](params)
+		if err != nil {
+			return nil, err
+		}
+		return b.Correct(ctx, p)
+	case "doc.dedup":
+		p, err := decodeParams[DedupRequest](params)
+		if err != nil {
+			return nil, err
+		}
+		return b.Dedup(ctx, p)
 	case "history":
 		p, err := decodeParams[HistoryRequest](params)
 		if err != nil {

@@ -30,6 +30,7 @@ type SearchOptions struct {
 	IncludeDeprecated bool
 	Limit             int
 	AllTerms          bool
+	ExpandHops        int
 	ExtraFilter       func(Doc) bool
 	ScoreMultiplier   func(Doc) float64
 }
@@ -49,9 +50,11 @@ type ParsedSearch struct {
 }
 
 type SearchResult struct {
-	Items  []Hit        `json:"items"`
-	Total  int          `json:"total"`
-	Parsed ParsedSearch `json:"parsed"`
+	Items           []Hit            `json:"items"`
+	Total           int              `json:"total"`
+	Parsed          ParsedSearch     `json:"parsed"`
+	ExpandHops      int              `json:"expand_hops,omitempty"`
+	EpistemicAlerts []EpistemicAlert `json:"epistemic_alerts,omitempty"`
 }
 
 type SuggestItem struct {
@@ -206,16 +209,20 @@ func (s Store) Suggest(opts SuggestOptions) ([]SuggestItem, error) {
 }
 
 type Hit struct {
-	Path        string   `json:"path"`
-	Space       string   `json:"space"`
-	Type        string   `json:"type,omitempty"`
-	Title       string   `json:"title"`
-	Description string   `json:"description,omitempty"`
-	Status      string   `json:"status,omitempty"`
-	Tags        []string `json:"tags,omitempty"`
-	Line        int      `json:"line"`
-	Snippet     string   `json:"snippet"`
-	Score       float64  `json:"score"`
+	Path            string           `json:"path"`
+	Space           string           `json:"space"`
+	Type            string           `json:"type,omitempty"`
+	Title           string           `json:"title"`
+	Description     string           `json:"description,omitempty"`
+	Status          string           `json:"status,omitempty"`
+	Tags            []string         `json:"tags,omitempty"`
+	Line            int              `json:"line"`
+	Snippet         string           `json:"snippet"`
+	Score           float64          `json:"score"`
+	GraphBoost      float64          `json:"graph_boost,omitempty"`
+	GraphExpanded   bool             `json:"graph_expanded,omitempty"`
+	ViaEdges        []ViaEdge        `json:"via_edges,omitempty"`
+	EpistemicAlerts []EpistemicAlert `json:"epistemic_alerts,omitempty"`
 }
 
 type queryToken struct {
@@ -699,10 +706,11 @@ func (s Store) Search(opts SearchOptions) (SearchResult, []Doc, error) {
 	if err != nil {
 		return SearchResult{}, nil, err
 	}
+	expandHops := opts.ExpandHops
 	candidates := []Doc{}
 	for _, doc := range allDocs {
 		status := MetaText(doc.Meta, "status")
-		if !parsed.IncludeDeprecated && strings.EqualFold(status, "deprecated") && !strings.EqualFold(parsed.Status, "deprecated") {
+		if expandHops <= 0 && !parsed.IncludeDeprecated && strings.EqualFold(status, "deprecated") && !strings.EqualFold(parsed.Status, "deprecated") {
 			continue
 		}
 		if !parsed.IncludeDone && strings.EqualFold(status, "done") && !strings.EqualFold(parsed.Status, "done") {
@@ -812,6 +820,9 @@ func (s Store) Search(opts SearchOptions) (SearchResult, []Doc, error) {
 			if opts.ScoreMultiplier != nil {
 				score *= opts.ScoreMultiplier(item.doc)
 			}
+			if isDemotedStatus(MetaText(item.doc.Meta, "status")) {
+				score *= DeprecatedDemotion
+			}
 			hit := Hit{
 				Path:        item.doc.Path,
 				Space:       item.doc.Space,
@@ -846,6 +857,15 @@ func (s Store) Search(opts SearchOptions) (SearchResult, []Doc, error) {
 		}
 		return hits[i].Path < hits[j].Path
 	})
+	var alerts []EpistemicAlert
+	if expandHops > 0 && len(terms) > 0 {
+		hits, alerts = ExpandHitsWithGraph(hits, candidates, limit, expandHops)
+		for _, d := range candidates {
+			if _, exists := hitDocs[d.Path]; !exists {
+				hitDocs[d.Path] = d
+			}
+		}
+	}
 	total := len(hits)
 	if len(hits) > limit {
 		hits = hits[:limit]
@@ -854,7 +874,13 @@ func (s Store) Search(opts SearchOptions) (SearchResult, []Doc, error) {
 	for _, h := range hits {
 		matchedDocs = append(matchedDocs, hitDocs[h.Path])
 	}
-	return SearchResult{Items: hits, Total: total, Parsed: parsed}, matchedDocs, nil
+	return SearchResult{
+		Items:           hits,
+		Total:           total,
+		Parsed:          parsed,
+		ExpandHops:      expandHops,
+		EpistemicAlerts: alerts,
+	}, matchedDocs, nil
 }
 
 type ListOptions struct {

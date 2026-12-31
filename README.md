@@ -41,9 +41,13 @@ ctm write --scope my-workspace staging.md --type runbook \
   --body "staging DB는 매일 03:00에 초기화된다."
 ctm ls --scope my-workspace --type task --meta x-spec=auth -R           # 공통 프론트매터 필터 목록
 ctm search --scope my-workspace "[x-spec:auth] 초기화"                    # 검색 + 메타 필터
+ctm search --scope my-workspace --expand-hops 1 "초기화"                 # 1-hop 관계 그래프 확장 검색
 ctm read --scope my-workspace specs/auth/spec.md                        # 본문 + 플러그인 요약(Inspect)
 ctm task next --scope my-workspace                                      # 프론티어 작업 조회
-ctm validate --drift                                                    # OKF + 플러그인 규칙 검사
+ctm validate --drift --mentions                                         # OKF + 드리프트·고아·미링크 언급 검사
+ctm correct --stale "구 API v1" --replacement "신 API v2" --target api.md # 사실 일괄 정정 미리보기 (--apply 반영)
+ctm dedup shared/auth.md workspaces/my-workspace/auth.md                # 중복 문서 병합·역링크 재작성 (--apply 반영)
+ctm distill                                                             # 세션 작업 내용 정리 절차 가이드
 ctm skill sync                                                          # 활성 스킬을 이 기기에 복사 동기화
 ctm server                                                              # 상주 서버 실행 (CLI 실행 시 자동 기동)
 ctm server status                                                       # 서버·웹·공유 상태 확인

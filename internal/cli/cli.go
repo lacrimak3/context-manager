@@ -395,6 +395,7 @@ func newCommand(out, stderr io.Writer, cfg Config) (*cobra.Command, *app) {
 	searchDeprecated := search.Flags().Bool("include-deprecated", false, "폐기(deprecated) 문서 포함")
 	searchLimit := search.Flags().Int("limit", protocol.DefaultSearchLimit, "최대 결과 수")
 	searchAllTerms := search.Flags().Bool("all-terms", false, "모든 단어를 포함한 문서만")
+	searchExpandHops := search.Flags().Int("expand-hops", 0, "관계 그래프 확장 홉 수 (0 또는 1)")
 	search.RunE = func(cmd *cobra.Command, args []string) error {
 		scope, err := a.queryScope(cmd)
 		if err != nil {
@@ -424,6 +425,7 @@ func newCommand(out, stderr io.Writer, cfg Config) (*cobra.Command, *app) {
 			IncludeDeprecated: *searchDeprecated,
 			Limit:             *searchLimit,
 			AllTerms:          *searchAllTerms,
+			ExpandHops:        *searchExpandHops,
 		})
 		if err != nil {
 			return run(err)
@@ -440,7 +442,17 @@ func newCommand(out, stderr io.Writer, cfg Config) (*cobra.Command, *app) {
 				if badge := protocol.TrustBadge(hit.Trust, hit.Demoted, hit.Stale); badge != "" {
 					parts = append(parts, badge)
 				}
+				if hit.GraphExpanded {
+					parts = append(parts, "graph+1hop")
+				}
 				a.line("%s  [%s] %s", hit.Path, strings.Join(parts, " · "), hit.Title)
+				if len(hit.ViaEdges) > 0 {
+					viaParts := make([]string, 0, len(hit.ViaEdges))
+					for _, edge := range hit.ViaEdges {
+						viaParts = append(viaParts, fmt.Sprintf("%s(%s) <- %s", edge.Type, edge.Direction, edge.From))
+					}
+					a.line("  via: %s", strings.Join(viaParts, ", "))
+				}
 				if hit.Snippet != "" && hit.Snippet != hit.Title {
 					if hit.Line > 0 {
 						a.line("  %d: %s", hit.Line, hit.Snippet)
@@ -451,6 +463,16 @@ func newCommand(out, stderr io.Writer, cfg Config) (*cobra.Command, *app) {
 			}
 			if res.Total > len(res.Items) {
 				a.line("총 %d건 중 %d건 표시", res.Total, len(res.Items))
+			}
+			if len(res.EpistemicAlerts) > 0 {
+				a.line("\n[관계 경고]")
+				for _, alert := range res.EpistemicAlerts {
+					title := alert.Target
+					if alert.TargetTitle != "" {
+						title = fmt.Sprintf("%s (%s)", alert.TargetTitle, alert.Target)
+					}
+					a.line("- [%s] %s -> %s", alert.Type, alert.Path, title)
+				}
 			}
 			if len(res.Items) == 0 {
 				a.line("찾은 문서 없음")
@@ -617,6 +639,7 @@ func newCommand(out, stderr io.Writer, cfg Config) (*cobra.Command, *app) {
 	wBody := writeCmd.Flags().String("body", "", "마크다운 본문")
 	wFile := writeCmd.Flags().String("file", "", "본문 또는 --raw 원문을 읽어 올 파일 경로 ('-'이면 표준 입력)")
 	wRaw := writeCmd.Flags().Bool("raw", false, "프론트매터 포함 원문 전체 저장")
+	wForce := writeCmd.Flags().Bool("force", false, "유사 문서 중복 검사를 건너뛰고 새 문서 강제 생성")
 	writeCmd.RunE = func(cmd *cobra.Command, args []string) error {
 		id, err := a.space(cmd)
 		if err != nil {
@@ -663,6 +686,8 @@ func newCommand(out, stderr io.Writer, cfg Config) (*cobra.Command, *app) {
 				in.Body = protocol.Some(*wBody)
 			case "file":
 				fileSet = true
+			case "force":
+				in.Force = *wForce
 			}
 		})
 		if bodySet && fileSet {
@@ -699,6 +724,7 @@ func newCommand(out, stderr io.Writer, cfg Config) (*cobra.Command, *app) {
 				Base:    in.Base,
 				By:      in.By,
 				Verify:  in.Verify,
+				Force:   *wForce,
 			})
 		} else {
 			in.Meta, in.UnsetMeta, err = parseWriteMetaFlags(metaRaw)
@@ -842,6 +868,7 @@ func newCommand(out, stderr io.Writer, cfg Config) (*cobra.Command, *app) {
 	validateCmd := withScope(&cobra.Command{Use: "validate", Short: "문서 형식, 깨진 링크, 만료, 플러그인 규칙 검사", Args: cobra.NoArgs}, queryUsage)
 	validateJSON := withJSON(validateCmd)
 	validateDrift := validateCmd.Flags().Bool("drift", true, "만료·재확인·목차 불일치 검사 포함")
+	validateMentions := validateCmd.Flags().Bool("mentions", false, "링크 없이 본문에 언급된 기존 문서 제목 탐지")
 	validateStrict := validateCmd.Flags().Bool("strict", false, "경고가 있어도 종료 코드 1 반환")
 	validateFix := validateCmd.Flags().Bool("fix-index", false, "목차(index.md)를 자동 동기화한 뒤 검사")
 	validateCmd.RunE = func(cmd *cobra.Command, _ []string) error {
@@ -858,7 +885,7 @@ func newCommand(out, stderr io.Writer, cfg Config) (*cobra.Command, *app) {
 				return run(err)
 			}
 		}
-		issues, err := b.Validate(cmd.Context(), protocol.ValidateRequest{Scope: scope, CheckDrift: *validateDrift})
+		issues, err := b.Validate(cmd.Context(), protocol.ValidateRequest{Scope: scope, CheckDrift: *validateDrift, CheckMentions: *validateMentions})
 		if err != nil {
 			return run(err)
 		}
@@ -1165,6 +1192,177 @@ func newCommand(out, stderr io.Writer, cfg Config) (*cobra.Command, *app) {
 	pairCmd.Flags().StringVar(&pairTTL, "ttl", "", "임시 피어 유효 기간 (예: 1h, 24h)")
 	pairCmd.Flags().BoolVar(&pairJSON, "json", false, "JSON 결과 출력")
 
+	correctCmd := withScope(&cobra.Command{Use: "correct", Short: "잘못된 사실을 범위 전체에서 분류·일괄 정정", Args: cobra.NoArgs,
+		Long: "만료되거나 잘못된 사실 문자열을 범위 전체에서 찾아 분류하고 일괄 정정합니다.\n\n" +
+			"분류 사양:\n" +
+			"  AUTHORITATIVE: --target 정본 문서의 일치 문자열을 --replacement로 치환\n" +
+			"  RESTATEMENT:   다른 활성 문서의 일치 문자열을 정본 링크([replacement](/경로))로 치환\n" +
+			"  HISTORICAL:    done·deprecated 문서는 과거 이력으로 보존 (수정 제외)\n\n" +
+			"자동 보호:\n" +
+			"  코드 블록, 인라인 코드, 마크다운 링크 대상은 치환에서 제외됩니다.\n" +
+			"  기본 실행은 미리보기만 출력하며 --apply를 지정해야 파일에 반영됩니다.\n\n" +
+			"정정 판단 기준과 주의사항은 ctm correct guide로 확인합니다.",
+		Example: "  ctm correct guide\n" +
+			`  ctm correct --stale "구 API v1" --replacement "신 API v2" --target api-guide.md` + "\n" +
+			`  ctm correct --stale "구 API v1" --replacement "신 API v2" --target api-guide.md --apply`}, queryUsage)
+	correctJSON := withJSON(correctCmd)
+	correctStale := correctCmd.Flags().String("stale", "", "정정할 기존(오래된) 문자열 (필수)")
+	correctReplacement := correctCmd.Flags().String("replacement", "", "대체할 최신 문자열 (필수)")
+	correctTarget := correctCmd.Flags().String("target", "", "정본 문서 경로 (지정 시 다른 활성 문서는 정본 링크로 교체)")
+	correctApply := correctCmd.Flags().Bool("apply", false, "미리보기 없이 실제 파일에 일괄 반영")
+	correctBy := correctCmd.Flags().String("by", "", "수정자 식별자 (기본: agent:ctm)")
+	correctCmd.RunE = func(cmd *cobra.Command, _ []string) error {
+		if strings.TrimSpace(*correctStale) == "" || strings.TrimSpace(*correctReplacement) == "" {
+			return fmt.Errorf("--stale과 --replacement를 모두 지정하세요 (가이드: ctm correct guide)")
+		}
+		scope, err := a.queryScope(cmd)
+		if err != nil {
+			return err
+		}
+		space, err := a.optionalSpace(cmd)
+		if err != nil {
+			return err
+		}
+		b, _, err := a.open(cmd.Context(), cmd)
+		if err != nil {
+			return err
+		}
+		plan, err := b.Correct(cmd.Context(), protocol.CorrectRequest{
+			Stale:       *correctStale,
+			Replacement: *correctReplacement,
+			Target:      *correctTarget,
+			Space:       space,
+			Scope:       scope,
+			Apply:       *correctApply,
+			By:          *correctBy,
+		})
+		if err != nil {
+			return run(err)
+		}
+		return a.print(*correctJSON, plan, func() {
+			mode := "미리보기 (--apply로 반영)"
+			if plan.Applied {
+				mode = "적용 완료"
+			}
+			a.line("상태: %s", mode)
+			if plan.Target != "" {
+				a.line("정본: %s", plan.Target)
+			}
+			a.line("정본 수정: %d건 · 재진술 수정: %d건 · 이력 보존: %d건", len(plan.Authoritative), len(plan.Restatements), len(plan.Historical))
+			for _, item := range plan.Authoritative {
+				a.line("\n[AUTHORITATIVE] %s (%d건)\n%s", item.Path, item.Matches, item.Diff)
+			}
+			for _, item := range plan.Restatements {
+				a.line("\n[RESTATEMENT] %s (%d건)\n%s", item.Path, item.Matches, item.Diff)
+			}
+			if len(plan.Historical) > 0 {
+				a.line("\n[HISTORICAL 보존]")
+				for _, p := range plan.Historical {
+					a.line("- %s", p)
+				}
+			}
+			for _, w := range plan.Warnings {
+				a.line("[warning] %s", w)
+			}
+		})
+	}
+	correctGuideCmd := withScope(&cobra.Command{
+		Use:         "guide",
+		Short:       "사실 일괄 정정 가이드 보기",
+		Args:        cobra.NoArgs,
+		Annotations: map[string]string{"ctm-guide": "correct"},
+	}, pathScopeUsage)
+	correctGuideCmd.RunE = func(cmd *cobra.Command, _ []string) error {
+		ws, _ := a.optionalSpace(cmd)
+		b, _, err := a.open(cmd.Context(), cmd)
+		if err != nil {
+			return err
+		}
+		bg, err := b.BuiltinGuides(cmd.Context(), ws)
+		if err != nil {
+			return run(err)
+		}
+		fmt.Fprint(a.out, bg.CorrectGuide)
+		if !strings.HasSuffix(bg.CorrectGuide, "\n") {
+			a.line("")
+		}
+		return nil
+	}
+	correctCmd.AddCommand(correctGuideCmd)
+
+	dedupCmd := withScope(&cobra.Command{Use: "dedup KEEP REMOVE", Short: "중복 문서를 하나로 병합하고 역링크 재작성", Args: cobra.ExactArgs(2),
+		Long:    "REMOVE 문서의 태그·출처·본문을 KEEP 문서에 병합하고, 모든 스코프의 역링크와 superseded_by 참조를 KEEP으로 재작성한 뒤 REMOVE 문서를 삭제합니다. 기본은 미리보기이며 --apply로 반영합니다.",
+		Example: "  ctm dedup shared/auth.md workspaces/app/auth.md\n  ctm dedup shared/auth.md workspaces/app/auth.md --apply"}, pathScopeUsage)
+	dedupJSON := withJSON(dedupCmd)
+	dedupApply := dedupCmd.Flags().Bool("apply", false, "미리보기 없이 병합·역링크 재작성·삭제 반영")
+	dedupBy := dedupCmd.Flags().String("by", "", "수정자 식별자 (기본: agent:ctm)")
+	dedupCmd.RunE = func(cmd *cobra.Command, args []string) error {
+		space, err := a.optionalSpace(cmd)
+		if err != nil {
+			return err
+		}
+		b, _, err := a.open(cmd.Context(), cmd)
+		if err != nil {
+			return err
+		}
+		plan, err := b.Dedup(cmd.Context(), protocol.DedupRequest{
+			Keep:   args[0],
+			Remove: args[1],
+			Space:  space,
+			Apply:  *dedupApply,
+			By:     *dedupBy,
+		})
+		if err != nil {
+			return run(err)
+		}
+		return a.print(*dedupJSON, plan, func() {
+			mode := "미리보기 (--apply로 반영)"
+			if plan.Applied {
+				mode = "병합 완료"
+			}
+			a.line("상태: %s", mode)
+			a.line("유지: %s", plan.Keep)
+			a.line("제거: %s", plan.Remove)
+			if plan.TargetDiff != "" {
+				a.line("\n[대상 문서 변경]\n%s", plan.TargetDiff)
+			}
+			if len(plan.LinkRewrites) > 0 {
+				a.line("\n[역링크 재작성 (%d건)]", len(plan.LinkRewrites))
+				for _, item := range plan.LinkRewrites {
+					a.line("%s\n%s", item.Path, item.Diff)
+				}
+			}
+			for _, w := range plan.Warnings {
+				a.line("[warning] %s", w)
+			}
+		})
+	}
+
+	distillCmd := withScope(&cobra.Command{
+		Use:         "distill",
+		Short:       "세션 지식 정리 가이드 보기",
+		Args:        cobra.NoArgs,
+		Annotations: map[string]string{"ctm-guide": "distill"},
+	}, pathScopeUsage)
+	distillJSON := withJSON(distillCmd)
+	distillCmd.RunE = func(cmd *cobra.Command, _ []string) error {
+		ws, _ := a.optionalSpace(cmd)
+		b, _, err := a.open(cmd.Context(), cmd)
+		if err != nil {
+			return err
+		}
+		bg, err := b.BuiltinGuides(cmd.Context(), ws)
+		if err != nil {
+			return run(err)
+		}
+		return a.print(*distillJSON, map[string]string{"guide": bg.DistillGuide}, func() {
+			fmt.Fprint(a.out, bg.DistillGuide)
+			if !strings.HasSuffix(bg.DistillGuide, "\n") {
+				a.line("")
+			}
+		})
+	}
+
 	root.AddGroup(
 		&cobra.Group{ID: "explore", Title: "탐색 · 조회:"},
 		&cobra.Group{ID: "docs", Title: "문서 관리:"},
@@ -1179,7 +1377,7 @@ func newCommand(out, stderr io.Writer, cfg Config) (*cobra.Command, *app) {
 		}
 	}
 	assign("explore", start, ls, search, read, neighborsCmd)
-	assign("docs", writeCmd, verifyCmd, deprecateCmd, rmCmd)
+	assign("docs", writeCmd, verifyCmd, deprecateCmd, rmCmd, correctCmd, dedupCmd, distillCmd)
 	assign("skill", a.skillCommand())
 	assign("audit", validateCmd, syncCmd, historyCmd, revertCmd)
 	assign("system", serverCmd, webCmd, pairCmd, a.bindCommand(), setup, info)
@@ -1361,6 +1559,7 @@ func HelpPages(cfg Config) []web.HelpPage {
 				Group:   group,
 				Parent:  parent,
 				Plugin:  plugin,
+				Guide:   child.Annotations["ctm-guide"],
 				Content: render(child),
 			})
 			collect(child, child.CommandPath(), group, plugin)
@@ -1379,6 +1578,7 @@ func HelpPages(cfg Config) []web.HelpPage {
 				Group:   title,
 				Parent:  "",
 				Plugin:  pluginName,
+				Guide:   child.Annotations["ctm-guide"],
 				Content: render(child),
 			})
 			collect(child, child.CommandPath(), title, pluginName)

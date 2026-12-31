@@ -98,6 +98,7 @@ func toCoreDocInput(in protocol.DocInput) core.DocInput {
 		By:          in.By,
 		Verify:      in.Verify,
 		Base:        in.Base,
+		Force:       in.Force,
 	}
 	if in.Sources.Set {
 		refs := make([]core.SourceRef, len(in.Sources.Value))

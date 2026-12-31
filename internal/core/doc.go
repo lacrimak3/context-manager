@@ -1,6 +1,7 @@
 package core
 
 import (
+	"fmt"
 	"os"
 	"path"
 	"path/filepath"
@@ -181,6 +182,7 @@ type DocInput struct {
 	By          string                `json:"by"`
 	Verify      bool                  `json:"verify"`
 	Base        string                `json:"base"`
+	Force       bool                  `json:"force,omitempty"`
 }
 
 func (in DocInput) hasContent() bool {
@@ -449,6 +451,40 @@ func (h Home) mergeDocInput(rel, curRaw string, in DocInput) (DocInput, bool, er
 	return out, !out.hasChanges(), nil
 }
 
+func (h Home) checkDuplicateOnCreate(target, targetSpace, title string) error {
+	query := strings.TrimSpace(title)
+	if query == "" {
+		query = strings.TrimSuffix(path.Base(target), path.Ext(target))
+	}
+	report, err := h.Store().CheckDuplicate(query, target, 5)
+	if err != nil {
+		return nil
+	}
+	if (report.CreateSafety != "exists" && report.CreateSafety != "probable") || len(report.Matches) == 0 {
+		return nil
+	}
+	issues := make([]ValidationIssue, 0, len(report.Matches))
+	for _, m := range report.Matches {
+		spaceHint := ""
+		if m.Space != targetSpace {
+			if m.Space == "" {
+				spaceHint = " (공용 shared에 이미 있음)"
+			} else {
+				spaceHint = " (다른 워크스페이스 " + m.Space + "에 있음 — shared 승격 검토)"
+			}
+		}
+		msg := fmt.Sprintf("유사한 기존 문서가 있습니다: %s (%s, 유사도 %.2f, %s)%s — 기존 문서를 수정하거나 ctm dedup으로 병합하고, 새 문서가 맞으면 --force로 저장하세요",
+			m.Path, m.Title, m.Similarity, m.Reason, spaceHint)
+		issues = append(issues, ValidationIssue{
+			Path:     m.Path,
+			Code:     "duplicate_doc",
+			Severity: "error",
+			Message:  msg,
+		})
+	}
+	return &WriteBlockedError{Path: target, Issues: issues}
+}
+
 func (h Home) writeDocUnlocked(target, baseSource string, existed bool, in DocInput) (*Doc, error) {
 	by := strings.TrimSpace(in.By)
 	if by == "" {
@@ -504,6 +540,11 @@ func (h Home) writeDocUnlocked(target, baseSource string, existed bool, in DocIn
 	warnings, err := h.checkWritePlugins(target, prevDoc, nextDoc)
 	if err != nil {
 		return nil, err
+	}
+	if !existed && !in.Force {
+		if err := h.checkDuplicateOnCreate(target, nextDoc.Space, nextDoc.Title); err != nil {
+			return nil, err
+		}
 	}
 	if err := writeFile(h.path(target), updated); err != nil {
 		return nil, err
@@ -635,6 +676,10 @@ func (h Home) UpdateDoc(relPath string, in DocInput) (*Doc, error) {
 }
 
 func (h Home) SaveRawDoc(relPath, content, base, by string, verify bool) (*Doc, error) {
+	return h.SaveRawDocWithForce(relPath, content, base, by, verify, false)
+}
+
+func (h Home) SaveRawDocWithForce(relPath, content, base, by string, verify, force bool) (*Doc, error) {
 	rel := strings.TrimSpace(filepath.ToSlash(relPath))
 	if rel == "" || isReservedOKF(rel) || !documentPath(rel) {
 		return nil, errf("편집할 수 없는 문서입니다: %s", relPath)
@@ -712,6 +757,11 @@ func (h Home) SaveRawDoc(relPath, content, base, by string, verify bool) (*Doc, 
 		return nil, err
 	}
 	nextDoc := h.parseDoc(rel, updated)
+	if !existed && !force {
+		if err := h.checkDuplicateOnCreate(rel, nextDoc.Space, nextDoc.Title); err != nil {
+			return nil, err
+		}
+	}
 	warnings, err := h.checkWritePlugins(rel, prevDoc, nextDoc)
 	if err != nil {
 		return nil, err
@@ -822,6 +872,10 @@ func (h Home) TransformRawDoc(relPath, base, by string, transform func(cur *Doc)
 }
 
 func (h Home) WriteRawDoc(space, relPath, content, base, by string, verify bool) (*Doc, error) {
+	return h.WriteRawDocWithForce(space, relPath, content, base, by, verify, false)
+}
+
+func (h Home) WriteRawDocWithForce(space, relPath, content, base, by string, verify, force bool) (*Doc, error) {
 	if err := h.ensureSpace(space); err != nil {
 		return nil, err
 	}
@@ -829,10 +883,14 @@ func (h Home) WriteRawDoc(space, relPath, content, base, by string, verify bool)
 	if err != nil {
 		return nil, err
 	}
-	return h.SaveRawDoc(target, content, base, by, verify)
+	return h.SaveRawDocWithForce(target, content, base, by, verify, force)
 }
 
 func (h Home) CreateDoc(space, relPath, docType, title, status, body, by string, meta map[string]any) (*Doc, error) {
+	return h.CreateDocWithForce(space, relPath, docType, title, status, body, by, meta, false)
+}
+
+func (h Home) CreateDocWithForce(space, relPath, docType, title, status, body, by string, meta map[string]any, force bool) (*Doc, error) {
 	by = strings.TrimSpace(by)
 	if by == "" {
 		by = "human"
@@ -865,6 +923,7 @@ func (h Home) CreateDoc(space, relPath, docType, title, status, body, by string,
 		Body:  Some(docBody),
 		By:    by,
 		Meta:  meta,
+		Force: force,
 	}
 	if strings.TrimSpace(status) != "" {
 		in.Status = Some(strings.TrimSpace(status))

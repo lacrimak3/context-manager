@@ -185,6 +185,8 @@ func (s *Service) BuiltinGuides(_ context.Context, workspace string) (*protocol.
 		SetupGlobal:    core.SetupGlobal(),
 		SetupWorkspace: core.SetupWorkspace(),
 		StartGuide:     core.Guide("start", workspace),
+		DistillGuide:   core.DistillGuide(workspace),
+		CorrectGuide:   core.CorrectGuide(workspace),
 	}, nil
 }
 
@@ -267,6 +269,7 @@ func (s *Service) Search(_ context.Context, opts protocol.SearchOptions) (protoc
 		IncludeDeprecated: opts.IncludeDeprecated,
 		Limit:             opts.Limit,
 		AllTerms:          opts.AllTerms,
+		ExpandHops:        opts.ExpandHops,
 	})
 	if err != nil {
 		return protocol.EnrichedSearchResult{}, toProtocolError(err)
@@ -317,9 +320,9 @@ func (s *Service) SaveRawDoc(_ context.Context, req protocol.SaveRawDocRequest) 
 	)
 	trimmedPath := strings.TrimPrefix(strings.TrimSpace(req.Path), "./")
 	if req.Space != "" || !strings.HasPrefix(trimmedPath, core.KnowledgeRoot+"/") {
-		doc, err = s.Home.WriteRawDoc(req.Space, req.Path, req.Content, req.Base, req.By, req.Verify)
+		doc, err = s.Home.WriteRawDocWithForce(req.Space, req.Path, req.Content, req.Base, req.By, req.Verify, req.Force)
 	} else {
-		doc, err = s.Home.SaveRawDoc(req.Path, req.Content, req.Base, req.By, req.Verify)
+		doc, err = s.Home.SaveRawDocWithForce(req.Path, req.Content, req.Base, req.By, req.Verify, req.Force)
 	}
 	if err != nil {
 		return nil, toProtocolError(err)
@@ -329,7 +332,7 @@ func (s *Service) SaveRawDoc(_ context.Context, req protocol.SaveRawDocRequest) 
 }
 
 func (s *Service) CreateDoc(_ context.Context, req protocol.CreateDocRequest) (*protocol.Doc, error) {
-	doc, err := s.Home.CreateDoc(req.Space, req.Path, req.Type, req.Title, req.Status, req.Body, req.By, req.Meta)
+	doc, err := s.Home.CreateDocWithForce(req.Space, req.Path, req.Type, req.Title, req.Status, req.Body, req.By, req.Meta, req.Force)
 	if err != nil {
 		return nil, toProtocolError(err)
 	}
@@ -410,7 +413,7 @@ func (s *Service) SyncIndexes(context.Context) ([]string, error) {
 }
 
 func (s *Service) Validate(_ context.Context, req protocol.ValidateRequest) ([]protocol.ValidationIssue, error) {
-	issues, err := s.Home.Validate(toCoreScope(req.Scope), req.CheckDrift)
+	issues, err := s.Home.ValidateWithOptions(toCoreScope(req.Scope), req.CheckDrift, req.CheckMentions)
 	if err != nil {
 		return nil, toProtocolError(err)
 	}
@@ -427,6 +430,36 @@ func (s *Service) Attention(_ context.Context, scope protocol.Scope) (*protocol.
 		return nil, toProtocolError(err)
 	}
 	return jsonClone[*protocol.AttentionReport](rep)
+}
+
+func (s *Service) Correct(_ context.Context, req protocol.CorrectRequest) (*protocol.CorrectPlan, error) {
+	plan, err := s.Home.Correct(core.CorrectRequest{
+		Stale:       req.Stale,
+		Replacement: req.Replacement,
+		Target:      req.Target,
+		Space:       req.Space,
+		Scope:       toCoreScope(req.Scope),
+		Apply:       req.Apply,
+		By:          req.By,
+	})
+	if err != nil {
+		return nil, toProtocolError(err)
+	}
+	if plan.Applied {
+		s.notifyRevision()
+	}
+	return jsonClone[*protocol.CorrectPlan](plan)
+}
+
+func (s *Service) Dedup(_ context.Context, req protocol.DedupRequest) (*protocol.DedupPlan, error) {
+	plan, err := s.Home.Dedup(req.Keep, req.Remove, req.Space, req.Apply, req.By)
+	if err != nil {
+		return nil, toProtocolError(err)
+	}
+	if plan.Applied {
+		s.notifyRevision()
+	}
+	return jsonClone[*protocol.DedupPlan](plan)
 }
 
 func (s *Service) History(_ context.Context, req protocol.HistoryRequest) ([]protocol.CommitEntry, error) {

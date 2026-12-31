@@ -119,6 +119,7 @@ type DocInput struct {
 	By          string                `json:"by"`
 	Verify      bool                  `json:"verify"`
 	Base        string                `json:"base"`
+	Force       bool                  `json:"force,omitempty"`
 }
 
 type FolderEntry struct {
@@ -157,6 +158,7 @@ type SearchOptions struct {
 	IncludeDeprecated bool                `json:"include_deprecated,omitempty"`
 	Limit             int                 `json:"limit,omitempty"`
 	AllTerms          bool                `json:"all_terms,omitempty"`
+	ExpandHops        int                 `json:"expand_hops,omitempty"`
 }
 
 type ParsedSearch struct {
@@ -173,27 +175,47 @@ type ParsedSearch struct {
 	AllTerms          bool                `json:"all_terms,omitempty"`
 }
 
+type ViaEdge struct {
+	From      string `json:"from"`
+	Type      string `json:"type"`
+	Direction string `json:"direction"`
+}
+
+type EpistemicAlert struct {
+	Path        string `json:"path"`
+	Target      string `json:"target"`
+	TargetTitle string `json:"target_title,omitempty"`
+	Type        string `json:"type"`
+	Direction   string `json:"direction"`
+}
+
 type EnrichedHit struct {
-	Path        string   `json:"path"`
-	Space       string   `json:"space"`
-	Title       string   `json:"title"`
-	Description string   `json:"description,omitempty"`
-	Type        string   `json:"type,omitempty"`
-	Status      string   `json:"status,omitempty"`
-	Tags        []string `json:"tags,omitempty"`
-	Line        int      `json:"line"`
-	Snippet     string   `json:"snippet,omitempty"`
-	Score       float64  `json:"score"`
-	Trust       string   `json:"trust,omitempty"`
-	VerifiedBy  string   `json:"verified_by,omitempty"`
-	Demoted     bool     `json:"demoted,omitempty"`
-	Stale       bool     `json:"stale,omitempty"`
+	Path            string           `json:"path"`
+	Space           string           `json:"space"`
+	Title           string           `json:"title"`
+	Description     string           `json:"description,omitempty"`
+	Type            string           `json:"type,omitempty"`
+	Status          string           `json:"status,omitempty"`
+	Tags            []string         `json:"tags,omitempty"`
+	Line            int              `json:"line"`
+	Snippet         string           `json:"snippet,omitempty"`
+	Score           float64          `json:"score"`
+	Trust           string           `json:"trust,omitempty"`
+	VerifiedBy      string           `json:"verified_by,omitempty"`
+	Demoted         bool             `json:"demoted,omitempty"`
+	Stale           bool             `json:"stale,omitempty"`
+	GraphBoost      float64          `json:"graph_boost,omitempty"`
+	GraphExpanded   bool             `json:"graph_expanded,omitempty"`
+	ViaEdges        []ViaEdge        `json:"via_edges,omitempty"`
+	EpistemicAlerts []EpistemicAlert `json:"epistemic_alerts,omitempty"`
 }
 
 type EnrichedSearchResult struct {
-	Items  []EnrichedHit `json:"items"`
-	Total  int           `json:"total"`
-	Parsed ParsedSearch  `json:"parsed"`
+	Items           []EnrichedHit    `json:"items"`
+	Total           int              `json:"total"`
+	Parsed          ParsedSearch     `json:"parsed"`
+	ExpandHops      int              `json:"expand_hops,omitempty"`
+	EpistemicAlerts []EpistemicAlert `json:"epistemic_alerts,omitempty"`
 }
 
 type SuggestOptions struct {
@@ -416,6 +438,8 @@ type BuiltinGuide struct {
 	SetupGlobal    string `json:"setup_global"`
 	SetupWorkspace string `json:"setup_workspace"`
 	StartGuide     string `json:"start_guide"`
+	DistillGuide   string `json:"distill_guide"`
+	CorrectGuide   string `json:"correct_guide"`
 }
 
 type WriteDocRequest struct {
@@ -436,6 +460,7 @@ type SaveRawDocRequest struct {
 	Base    string `json:"base"`
 	By      string `json:"by"`
 	Verify  bool   `json:"verify"`
+	Force   bool   `json:"force,omitempty"`
 }
 
 type CreateDocRequest struct {
@@ -447,6 +472,7 @@ type CreateDocRequest struct {
 	Body   string         `json:"body"`
 	By     string         `json:"by"`
 	Meta   map[string]any `json:"meta,omitempty"`
+	Force  bool           `json:"force,omitempty"`
 }
 
 type VerifyDocRequest struct {
@@ -483,8 +509,60 @@ type DiffRequest struct {
 }
 
 type ValidateRequest struct {
-	Scope      Scope `json:"scope"`
-	CheckDrift bool  `json:"check_drift"`
+	Scope         Scope `json:"scope"`
+	CheckDrift    bool  `json:"check_drift"`
+	CheckMentions bool  `json:"check_mentions,omitempty"`
+}
+
+type CorrectRequest struct {
+	Stale       string `json:"stale"`
+	Replacement string `json:"replacement"`
+	Target      string `json:"target,omitempty"`
+	Space       string `json:"space,omitempty"`
+	Scope       Scope  `json:"scope"`
+	Apply       bool   `json:"apply,omitempty"`
+	By          string `json:"by,omitempty"`
+}
+
+type CorrectFileDiff struct {
+	Path           string `json:"path"`
+	Title          string `json:"title"`
+	Classification string `json:"classification"`
+	Matches        int    `json:"matches"`
+	Diff           string `json:"diff"`
+}
+
+type CorrectPlan struct {
+	Target        string            `json:"target,omitempty"`
+	Stale         string            `json:"stale"`
+	Replacement   string            `json:"replacement"`
+	Applied       bool              `json:"applied"`
+	Authoritative []CorrectFileDiff `json:"authoritative"`
+	Restatements  []CorrectFileDiff `json:"restatements"`
+	Historical    []string          `json:"historical"`
+	Warnings      []string          `json:"warnings,omitempty"`
+}
+
+type DedupRequest struct {
+	Keep   string `json:"keep"`
+	Remove string `json:"remove"`
+	Space  string `json:"space,omitempty"`
+	Apply  bool   `json:"apply,omitempty"`
+	By     string `json:"by,omitempty"`
+}
+
+type DedupFileDiff struct {
+	Path string `json:"path"`
+	Diff string `json:"diff"`
+}
+
+type DedupPlan struct {
+	Keep         string          `json:"keep"`
+	Remove       string          `json:"remove"`
+	Applied      bool            `json:"applied"`
+	TargetDiff   string          `json:"target_diff"`
+	LinkRewrites []DedupFileDiff `json:"link_rewrites"`
+	Warnings     []string        `json:"warnings,omitempty"`
 }
 
 type SkillSetRequest struct {

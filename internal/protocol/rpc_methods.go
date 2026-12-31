@@ -142,6 +142,16 @@ func (c *RPCClient) Attention(ctx context.Context, scope Scope) (*AttentionRepor
 	return &out, c.call(ctx, "attention", scope, &out)
 }
 
+func (c *RPCClient) Correct(ctx context.Context, req CorrectRequest) (*CorrectPlan, error) {
+	var out CorrectPlan
+	return &out, c.call(ctx, "doc.correct", req, &out)
+}
+
+func (c *RPCClient) Dedup(ctx context.Context, req DedupRequest) (*DedupPlan, error) {
+	var out DedupPlan
+	return &out, c.call(ctx, "doc.dedup", req, &out)
+}
+
 func (c *RPCClient) History(ctx context.Context, req HistoryRequest) ([]CommitEntry, error) {
 	var out []CommitEntry
 	return out, c.call(ctx, "history", req, &out)

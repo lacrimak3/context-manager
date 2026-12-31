@@ -35,6 +35,8 @@ type Backend interface {
 	SyncIndexes(ctx context.Context) ([]string, error)
 	Validate(ctx context.Context, req ValidateRequest) ([]ValidationIssue, error)
 	Attention(ctx context.Context, scope Scope) (*AttentionReport, error)
+	Correct(ctx context.Context, req CorrectRequest) (*CorrectPlan, error)
+	Dedup(ctx context.Context, req DedupRequest) (*DedupPlan, error)
 
 	History(ctx context.Context, req HistoryRequest) ([]CommitEntry, error)
 	CommitDiff(ctx context.Context, id string) (*DiffResult, error)

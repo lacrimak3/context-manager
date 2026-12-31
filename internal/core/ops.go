@@ -20,9 +20,11 @@ type EnrichedHit struct {
 }
 
 type EnrichedSearchResult struct {
-	Items  []EnrichedHit `json:"items"`
-	Total  int           `json:"total"`
-	Parsed ParsedSearch  `json:"parsed"`
+	Items           []EnrichedHit          `json:"items"`
+	Total           int                    `json:"total"`
+	Parsed          ParsedSearch           `json:"parsed"`
+	ExpandHops      int                    `json:"expand_hops,omitempty"`
+	EpistemicAlerts []store.EpistemicAlert `json:"epistemic_alerts,omitempty"`
 }
 
 func (h Home) Search(opts SearchOptions) (EnrichedSearchResult, error) {
@@ -55,7 +57,13 @@ func (h Home) Search(opts SearchOptions) (EnrichedSearchResult, error) {
 			Stale:      f.Stale,
 		})
 	}
-	return EnrichedSearchResult{Items: items, Total: res.Total, Parsed: res.Parsed}, nil
+	return EnrichedSearchResult{
+		Items:           items,
+		Total:           res.Total,
+		Parsed:          res.Parsed,
+		ExpandHops:      res.ExpandHops,
+		EpistemicAlerts: res.EpistemicAlerts,
+	}, nil
 }
 
 func (h Home) Suggest(opts SuggestOptions) ([]SuggestItem, error) {
@@ -114,6 +122,40 @@ func (h Home) RevertCommit(id string, force bool) (*CommitEntry, error) {
 }
 
 func (h Home) Validate(scope Scope, checkDrift bool) ([]ValidationIssue, error) {
+	return h.ValidateWithOptions(scope, checkDrift, false)
+}
+
+func stripCodeAndLinksForMentions(body string) string {
+	lines := strings.Split(body, "\n")
+	fenced := false
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			fenced = !fenced
+			continue
+		}
+		if fenced {
+			continue
+		}
+		cleaned := mdLinkRewriteRe.ReplaceAllString(line, " ")
+		var b strings.Builder
+		inCode := false
+		for i := 0; i < len(cleaned); i++ {
+			if cleaned[i] == '`' {
+				inCode = !inCode
+				continue
+			}
+			if !inCode {
+				b.WriteByte(cleaned[i])
+			}
+		}
+		out = append(out, b.String())
+	}
+	return strings.Join(out, "\n")
+}
+
+func (h Home) ValidateWithOptions(scope Scope, checkDrift, checkMentions bool) ([]ValidationIssue, error) {
 	issues := []ValidationIssue{}
 	rootIndex := KnowledgeRoot + "/index.md"
 	raw, err := os.ReadFile(h.path(rootIndex))
@@ -132,6 +174,10 @@ func (h Home) Validate(scope Scope, checkDrift bool) ([]ValidationIssue, error) 
 	all, err := h.Load(scope)
 	if err != nil {
 		return nil, err
+	}
+	byPath := make(map[string]*Doc, len(all))
+	for _, doc := range all {
+		byPath[doc.Path] = doc
 	}
 	for _, doc := range all {
 		issues = append(issues, okf.ValidateDoc(doc.Path, doc.Fields, doc.MetaErr, checkDrift)...)
@@ -156,6 +202,83 @@ func (h Home) Validate(scope Scope, checkDrift bool) ([]ValidationIssue, error) 
 	issues = append(issues, h.Plugins.Validate(all)...)
 
 	if checkDrift {
+		homeDocs := all
+		if !scope.All {
+			if loaded, lerr := h.Load(Scope{All: true}); lerr == nil {
+				homeDocs = loaded
+			}
+		}
+		inbound := map[string]int{}
+		for _, d := range homeDocs {
+			if d.IsIndex {
+				continue
+			}
+			for _, e := range store.ExtractDocEdges(d.Doc) {
+				inbound[e.To]++
+			}
+			for _, src := range d.Sources {
+				if src.Resource != "" {
+					if resolved, ok := store.ResolveMarkdownTarget(path.Dir(d.Path), src.Resource); ok {
+						inbound[resolved]++
+					}
+				}
+			}
+		}
+		homeByPath := make(map[string]*Doc, len(homeDocs))
+		for _, d := range homeDocs {
+			homeByPath[d.Path] = d
+		}
+		for _, doc := range all {
+			if doc.IsIndex || doc.MetaErr != "" {
+				continue
+			}
+			st := strings.ToLower(strings.TrimSpace(doc.Status))
+			if st == "deprecated" || st == "done" {
+				continue
+			}
+			if path.Base(doc.Path) != "start.md" && inbound[doc.Path] == 0 {
+				issues = append(issues, ValidationIssue{
+					Path:     doc.Path,
+					Code:     "orphan_doc",
+					Severity: "warning",
+					Message:  "다른 문서에서 링크되지 않은 고아 문서입니다",
+				})
+			}
+			if doc.Generated != nil {
+				docGenTime, hasDocGen := okf.ParseTimestamp(doc.Generated.At)
+				if hasDocGen {
+					refPaths := map[string]bool{}
+					for _, l := range doc.Links {
+						refPaths[l] = true
+					}
+					for _, src := range doc.Sources {
+						if src.Resource != "" {
+							if resolved, ok := store.ResolveMarkdownTarget(path.Dir(doc.Path), src.Resource); ok {
+								refPaths[resolved] = true
+							}
+						}
+					}
+					for refPath := range refPaths {
+						if refPath == doc.Path {
+							continue
+						}
+						refDoc, ok := homeByPath[refPath]
+						if !ok || refDoc.Generated == nil {
+							continue
+						}
+						if refGenTime, hasRef := okf.ParseTimestamp(refDoc.Generated.At); hasRef && refGenTime.After(docGenTime) {
+							issues = append(issues, ValidationIssue{
+								Path:     doc.Path,
+								Code:     "stale_synthesis",
+								Severity: "warning",
+								Message:  "참조 문서(" + refPath + ")가 이 문서보다 최근에 수정되었습니다",
+							})
+						}
+					}
+				}
+			}
+		}
+
 		desired, err := h.buildIndexes()
 		if err != nil {
 			return nil, err
@@ -163,6 +286,50 @@ func (h Home) Validate(scope Scope, checkDrift bool) ([]ValidationIssue, error) 
 		for rel, want := range desired {
 			if cur, err := os.ReadFile(h.path(rel)); err != nil || string(cur) != want {
 				issues = append(issues, ValidationIssue{Path: rel, Code: "index_drift", Severity: "warning", Message: "index.md가 현재 문서 목록과 다릅니다 (ctm sync로 동기화)"})
+			}
+		}
+	}
+
+	if checkMentions {
+		activeTargets := []*Doc{}
+		for _, doc := range all {
+			if doc.IsIndex || doc.MetaErr != "" {
+				continue
+			}
+			st := strings.ToLower(strings.TrimSpace(doc.Status))
+			if st == "deprecated" || st == "done" {
+				continue
+			}
+			if len([]rune(strings.TrimSpace(doc.Title))) >= 4 {
+				activeTargets = append(activeTargets, doc)
+			}
+		}
+		for _, doc := range all {
+			if doc.IsIndex || doc.MetaErr != "" {
+				continue
+			}
+			st := strings.ToLower(strings.TrimSpace(doc.Status))
+			if st == "deprecated" || st == "done" {
+				continue
+			}
+			linked := map[string]bool{doc.Path: true}
+			for _, l := range doc.Links {
+				linked[l] = true
+			}
+			plain := strings.ToLower(stripCodeAndLinksForMentions(doc.Body))
+			for _, target := range activeTargets {
+				if linked[target.Path] {
+					continue
+				}
+				needle := strings.ToLower(strings.TrimSpace(target.Title))
+				if needle != "" && strings.Contains(plain, needle) {
+					issues = append(issues, ValidationIssue{
+						Path:     doc.Path,
+						Code:     "unlinked_mention",
+						Severity: "warning",
+						Message:  "본문에 링크 없이 언급된 문서가 있습니다: " + target.Title + " (" + target.Path + ")",
+					})
+				}
 			}
 		}
 	}

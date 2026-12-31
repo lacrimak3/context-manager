@@ -175,8 +175,42 @@ func TestUnifiedAgentAndPluginFlow(t *testing.T) {
 	if out := ok(t, "read", "raw.md"); !strings.Contains(out, "custom: preserved") {
 		t.Fatalf("raw write did not preserve custom field:\n%s", out)
 	}
+	ok(t, "write", "start.md", "--title", "Demo Start", "--body", "See [Raw](raw.md).")
 	if out := ok(t, "validate"); !strings.Contains(out, "문제 없음") {
 		t.Fatalf("validate:\n%s", out)
+	}
+}
+
+func TestDistillCorrectDedupAndForceFlow(t *testing.T) {
+	setup(t)
+	if out := ok(t, "distill"); !strings.Contains(out, "세션 지식 정리 가이드") {
+		t.Fatalf("distill:\n%s", out)
+	}
+	if out := ok(t, "correct", "-h"); !strings.Contains(out, "AUTHORITATIVE") || !strings.Contains(out, "ctm correct guide") {
+		t.Fatalf("correct help:\n%s", out)
+	}
+	if out := ok(t, "correct", "guide"); !strings.Contains(out, "deprecate") {
+		t.Fatalf("correct guide:\n%s", out)
+	}
+
+	ok(t, "write", "primary.md", "--title", "Deploy Strategy", "--body", "Use old-cluster.local for staging.")
+	if code, _, stderr := ctmRun(t, "write", "dup.md", "--title", "Deploy Strategy", "--body", "Use old-cluster.local for staging."); code == 0 || !strings.Contains(stderr, "유사") {
+		t.Fatalf("duplicate write should fail: code=%d stderr=%s", code, stderr)
+	}
+	ok(t, "write", "dup.md", "--title", "Deploy Strategy", "--body", "Extra note.", "--force")
+
+	if out := ok(t, "correct", "--stale", "old-cluster.local", "--replacement", "new-cluster.local", "--target", "primary.md"); !strings.Contains(out, "미리보기") {
+		t.Fatalf("correct preview:\n%s", out)
+	}
+	if out := ok(t, "correct", "--stale", "old-cluster.local", "--replacement", "new-cluster.local", "--target", "primary.md", "--apply"); !strings.Contains(out, "적용 완료") {
+		t.Fatalf("correct apply:\n%s", out)
+	}
+	if out := ok(t, "read", "primary.md"); !strings.Contains(out, "new-cluster.local") {
+		t.Fatalf("primary not updated:\n%s", out)
+	}
+
+	if out := ok(t, "dedup", "primary.md", "dup.md", "--apply"); !strings.Contains(out, "병합 완료") {
+		t.Fatalf("dedup apply:\n%s", out)
 	}
 }
 

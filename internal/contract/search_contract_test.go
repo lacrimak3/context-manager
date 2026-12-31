@@ -56,6 +56,7 @@ func seedContractHome(t *testing.T) core.Home {
 		Tags:        core.Some([]string{"ops"}),
 		Status:      core.Some("deprecated"),
 		Body:        core.Some("옛날 초기화 가이드"),
+		Force:       true,
 	})
 	must(err)
 	_, err = h.WriteDoc("", "rules.md", core.DocInput{
@@ -82,6 +83,7 @@ func seedContractHome(t *testing.T) core.Home {
 		Description: core.Some("초기화 스펙 설명"),
 		Status:      core.Some("draft"),
 		Meta:        map[string]any{"x-id": "init-spec"},
+		Force:       true,
 	})
 	must(err)
 	_, err = h.WriteDoc("demo", "tasks/t1.md", core.DocInput{
@@ -89,6 +91,7 @@ func seedContractHome(t *testing.T) core.Home {
 		Title:  core.Some("초기화 선행 작업"),
 		Status: core.Some("todo"),
 		Meta:   map[string]any{"x-id": "t1", "x-spec": "init-spec", "x-priority": "high"},
+		Force:  true,
 	})
 	must(err)
 	_, err = h.WriteDoc("demo", "tasks/t2.md", core.DocInput{
@@ -96,6 +99,7 @@ func seedContractHome(t *testing.T) core.Home {
 		Title:  core.Some("초기화 후속 작업"),
 		Status: core.Some("todo"),
 		Meta:   map[string]any{"x-id": "t2", "x-spec": "init-spec", "x-depends-on": []string{"t1"}},
+		Force:  true,
 	})
 	must(err)
 	_, err = h.WriteDoc("demo", "tasks/t-done.md", core.DocInput{
@@ -104,6 +108,7 @@ func seedContractHome(t *testing.T) core.Home {
 		Status: core.Some("done"),
 		Meta:   map[string]any{"x-id": "t-done", "x-spec": "init-spec"},
 		Body:   core.Some("# 초기화 완료 작업\n\n## 완료 조건\n- [x] 완료됨\n"),
+		Force:  true,
 	})
 	must(err)
 	for i := 0; i < 23; i++ {
@@ -112,6 +117,7 @@ func seedContractHome(t *testing.T) core.Home {
 			Title:  core.Some(fmt.Sprintf("대량문서 %02d", i)),
 			Status: core.Some("active"),
 			Body:   core.Some("bulktoken 본문"),
+			Force:  true,
 		})
 		must(err)
 	}

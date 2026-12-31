@@ -123,6 +123,20 @@ export interface AttentionData {
   issues: ValidationIssue[];
 }
 
+export interface ViaEdge {
+  from: string;
+  type: string;
+  direction: string;
+}
+
+export interface EpistemicAlert {
+  path: string;
+  target: string;
+  target_title?: string;
+  type: string;
+  direction: string;
+}
+
 export interface SearchHit {
   path: string;
   space: string;
@@ -132,11 +146,17 @@ export interface SearchHit {
   status: string;
   trust: string;
   snippet?: string;
+  graph_boost?: number;
+  graph_expanded?: boolean;
+  via_edges?: ViaEdge[];
+  epistemic_alerts?: EpistemicAlert[];
 }
 
 export interface SearchResponse {
   items?: SearchHit[];
   total?: number;
+  expand_hops?: number;
+  epistemic_alerts?: EpistemicAlert[];
 }
 
 export interface SkillInfo {
