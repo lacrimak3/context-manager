@@ -17,4 +17,4 @@
 
 ## 4. 기존 사실 정정 및 검증
 - 이번 작업으로 기존에 기록된 사실이 바뀌었으면 `ctm correct --stale "<옛 내용>" --replacement "<새 내용>" --target <정본 경로>`로 변경 계획을 먼저 확인한 뒤 `--apply --by agent:<이름>`으로 반영합니다.
-- 정리가 끝나면 `ctm validate --drift`로 깨진 링크, 참조 드리프트, 고아 문서를 점검합니다.
+- 정리가 끝나면 `ctm validate --drift`로 깨진 링크와 출처 드리프트를 점검합니다.

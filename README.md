@@ -44,7 +44,7 @@ ctm search --scope my-workspace "[x-spec:auth] 초기화"                    # �
 ctm search --scope my-workspace --expand-hops 1 "초기화"                 # 1-hop 관계 그래프 확장 검색
 ctm read --scope my-workspace specs/auth/spec.md                        # 본문 + 플러그인 요약(Inspect)
 ctm task next --scope my-workspace                                      # 프론티어 작업 조회
-ctm validate --drift --mentions                                         # OKF + 드리프트·고아·미링크 언급 검사
+ctm validate --drift --mentions                                         # OKF + 드리프트·미링크 언급 검사
 ctm correct --stale "구 API v1" --replacement "신 API v2" --target api.md # 사실 일괄 정정 미리보기 (--apply --by 반영)
 ctm dedup shared/auth.md workspaces/my-workspace/auth.md                # 중복 문서 병합·역링크 재작성 (--apply --by 반영)
 ctm distill                                                             # 세션 작업 내용 정리 절차 가이드

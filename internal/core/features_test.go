@@ -143,10 +143,13 @@ func TestValidateDriftOrphanAndMentions(t *testing.T) {
 			stalePaths[iss.Path] = true
 		}
 	}
-	for _, want := range []string{"orphan_doc", "stale_synthesis", "unlinked_mention"} {
+	for _, want := range []string{"stale_synthesis", "unlinked_mention"} {
 		if !codes[want] {
 			t.Fatalf("expected validation issue %q, got %+v", want, issues)
 		}
+	}
+	if codes["orphan_doc"] {
+		t.Fatalf("orphan_doc should not be reported, got %+v", issues)
 	}
 	if !stalePaths["knowledge/workspaces/demo/summary.md"] {
 		t.Fatalf("expected stale_synthesis on summary.md, got %+v", stalePaths)

@@ -208,22 +208,6 @@ func (h Home) ValidateWithOptions(scope Scope, checkDrift, checkMentions bool) (
 				homeDocs = loaded
 			}
 		}
-		inbound := map[string]int{}
-		for _, d := range homeDocs {
-			if d.IsIndex {
-				continue
-			}
-			for _, e := range store.ExtractDocEdges(d.Doc) {
-				inbound[e.To]++
-			}
-			for _, src := range d.Sources {
-				if src.Resource != "" {
-					if resolved, ok := store.ResolveMarkdownTarget(path.Dir(d.Path), src.Resource); ok {
-						inbound[resolved]++
-					}
-				}
-			}
-		}
 		homeByPath := make(map[string]*Doc, len(homeDocs))
 		for _, d := range homeDocs {
 			homeByPath[d.Path] = d
@@ -235,14 +219,6 @@ func (h Home) ValidateWithOptions(scope Scope, checkDrift, checkMentions bool) (
 			st := strings.ToLower(strings.TrimSpace(doc.Status))
 			if st == "deprecated" || st == "done" {
 				continue
-			}
-			if path.Base(doc.Path) != "start.md" && inbound[doc.Path] == 0 {
-				issues = append(issues, ValidationIssue{
-					Path:     doc.Path,
-					Code:     "orphan_doc",
-					Severity: "warning",
-					Message:  "다른 문서에서 링크되지 않은 고아 문서입니다",
-				})
 			}
 			var docFreshTime time.Time
 			hasDocFresh := false
