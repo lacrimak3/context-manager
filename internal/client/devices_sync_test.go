@@ -462,3 +462,60 @@ func TestManagerOpenEvictsClosedRPCClient(t *testing.T) {
 		t.Fatalf("expected 2 dials, got %d", dialCount.Load())
 	}
 }
+
+func TestSyncDoesNotCreateEmptyTargetDirs(t *testing.T) {
+	tmp := t.TempDir()
+	agentsDir := filepath.Join(tmp, ".agents", "skills")
+	claudeDir := filepath.Join(tmp, ".claude", "skills")
+	geminiDir := filepath.Join(tmp, ".gemini", "config", "skills")
+	stateFile := filepath.Join(tmp, "state", "skills-state.json")
+	t.Setenv("CTM_SKILL_TARGETS", strings.Join([]string{agentsDir, claudeDir, geminiDir}, string(os.PathListSeparator)))
+	t.Setenv("CTM_SKILLS_STATE", stateFile)
+
+	h := core.Home{Dir: filepath.Join(tmp, "home")}.WithPlugins(core.NewRegistry())
+	if err := h.Open(); err != nil {
+		t.Fatal(err)
+	}
+	svc := host.NewService(h)
+	ctx := context.Background()
+
+	if _, err := svc.SkillNew(ctx, "alpha", "Alpha"); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := SyncSkills(ctx, LocalHostID, svc, false)
+	if err != nil {
+		t.Fatalf("empty sync failed: %v", err)
+	}
+	if len(res.Added) != 0 || len(res.Removed) != 0 {
+		t.Fatalf("unexpected sync result: %+v", res)
+	}
+	for _, dir := range []string{agentsDir, claudeDir, geminiDir} {
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Fatalf("expected %s not to be created when nothing is synced", dir)
+		}
+	}
+	if _, err := os.Stat(stateFile); !os.IsNotExist(err) {
+		t.Fatalf("expected %s not to be written when nothing changed", stateFile)
+	}
+
+	res, err = SyncSkillsWithConfig(ctx, LocalHostID, svc, protocol.DeviceSkillsConfig{
+		Targets: map[string]protocol.SkillTargetOverride{
+			"agents": {Include: []string{"own/alpha"}},
+		},
+	}, nil, false, false)
+	if err != nil {
+		t.Fatalf("agents-only sync failed: %v", err)
+	}
+	if len(res.Added) != 1 || res.Added[0] != "own/alpha" {
+		t.Fatalf("unexpected agents-only sync result: %+v", res)
+	}
+	if _, err := os.Stat(filepath.Join(agentsDir, "alpha", "SKILL.md")); err != nil {
+		t.Fatalf("expected alpha synced to agentsDir: %v", err)
+	}
+	for _, dir := range []string{claudeDir, geminiDir} {
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Fatalf("expected unused target %s not to be created", dir)
+		}
+	}
+}

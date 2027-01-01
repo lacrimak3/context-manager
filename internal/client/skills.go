@@ -566,12 +566,6 @@ func SyncSkillsWithConfig(
 		}
 	}
 
-	for _, t := range targets {
-		if err := os.MkdirAll(t.Path, 0755); err != nil {
-			return nil, err
-		}
-	}
-
 	for dest, st := range unchangedStates {
 		state[dest] = st
 	}
@@ -622,8 +616,10 @@ func SyncSkillsWithConfig(
 		}
 	}
 
-	if err := writeJSONFile(stateFile, state, 0644); err != nil {
-		return nil, err
+	if len(pendingRemovals) > 0 || len(pendingWrites) > 0 || len(unchangedStates) > 0 {
+		if err := writeJSONFile(stateFile, state, 0644); err != nil {
+			return nil, err
+		}
 	}
 	res.Added = sortedKeys(addedSet)
 	res.Updated = sortedKeys(updatedSet)
