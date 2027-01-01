@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Menu, PanelLeftOpen, X } from "lucide-react";
-import { apiGet, apiPost, eventsUrl, setActiveHost } from "./api";
+import { apiGet, apiPost, eventsUrl, getDefaultHost, setActiveHost, setDefaultHost } from "./api";
 import { appPath } from "./base";
 import { DocView } from "./components/DocView";
 import { ConnectHostModal, HostsView } from "./components/HostViews";
@@ -54,7 +54,7 @@ interface RouteState {
 
 function readUrlState(): RouteState {
   const p = new URLSearchParams(window.location.search);
-  const host = (p.get("host") || "local").trim() || "local";
+  const host = (p.get("host") || "").trim();
   setActiveHost(host);
   const viewParam = p.get("view") || "";
   const doc = p.get("doc") || (viewParam === "skills" ? "" : p.get("path") || "");
@@ -85,7 +85,7 @@ function buildUrl(state: RouteState): string {
   const url = new URL(window.location.href);
   url.pathname = appPath();
   url.search = "";
-  if (state.host && state.host !== "local") url.searchParams.set("host", state.host);
+  if (state.host && state.host !== getDefaultHost()) url.searchParams.set("host", state.host);
   if (state.ws) url.searchParams.set("ws", state.ws);
   if (state.view === "doc" && state.doc) {
     url.searchParams.set("doc", state.doc);
@@ -110,6 +110,9 @@ export const App: React.FC = () => {
   const [route, setRoute] = useState<RouteState>(readUrlState);
   setActiveHost(route.host);
   const [hosts, setHosts] = useState<HostStatus[]>([{ id: "local", name: "로컬", kind: "local", default: true, online: true }]);
+  const [defaultHost, setDefaultHostState] = useState<string>("");
+  const effectiveHost = route.host || defaultHost || "local";
+  const prevDefaultRef = useRef("");
   const [connectHostOpen, setConnectHostOpen] = useState(false);
   const [overview, setOverview] = useState<OverviewData>({ spaces: [], attention: 0 });
   const [tree, setTree] = useState<WorkspaceTree | null>(null);
@@ -227,15 +230,6 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  const loadHosts = useCallback(async () => {
-    try {
-      const data = await apiGet<HostsResponse>("hosts");
-      if (data.hosts && data.hosts.length > 0) {
-        setHosts(data.hosts);
-      }
-    } catch {}
-  }, []);
-
   const loadOverview = useCallback(async () => {
     try {
       const data = await apiGet<OverviewData>("overview");
@@ -260,6 +254,27 @@ export const App: React.FC = () => {
       setLoadingTree(false);
     }
   }, []);
+
+  const routeRef = useRef(route);
+  routeRef.current = route;
+
+  const loadHosts = useCallback(async () => {
+    try {
+      const data = await apiGet<HostsResponse>("hosts");
+      if (data.hosts && data.hosts.length > 0) {
+        setHosts(data.hosts);
+      }
+      const nextDefault = (data.default || "local").trim() || "local";
+      const prev = prevDefaultRef.current;
+      prevDefaultRef.current = nextDefault;
+      setDefaultHost(nextDefault);
+      setDefaultHostState(nextDefault);
+      if (prev && prev !== nextDefault && !routeRef.current.host) {
+        void loadOverview();
+        if (routeRef.current.ws) void loadTree(routeRef.current.ws);
+      }
+    } catch {}
+  }, [loadOverview, loadTree]);
 
   useEffect(() => {
     setActiveHost(route.host);
@@ -331,9 +346,10 @@ export const App: React.FC = () => {
 
   const handleSelectHost = useCallback((hostId: string) => {
     lastRevRef.current = "";
-    setActiveHost(hostId);
+    const nextHost = hostId === getDefaultHost() ? "" : hostId;
+    setActiveHost(nextHost);
     navigate({
-      host: hostId,
+      host: nextHost,
       view: route.view === "hosts" ? "hosts" : "overview",
       ws: "",
       doc: "",
@@ -422,7 +438,7 @@ export const App: React.FC = () => {
 
   const sidebarProps = {
     hosts,
-    activeHost: route.host,
+    activeHost: effectiveHost,
     spaces: overview.spaces,
     activeSpace: route.ws,
     tree,
@@ -548,7 +564,7 @@ export const App: React.FC = () => {
             })
           ) : route.view === "hosts" ? (
             <HostsView
-              activeHost={route.host}
+              activeHost={effectiveHost}
               onSelectHost={handleSelectHost}
               onOpenConnect={() => setConnectHostOpen(true)}
               onHostsChanged={() => void loadHosts()}

@@ -127,6 +127,18 @@ func requestHostID(r *http.Request) string {
 	if h := strings.TrimSpace(r.Header.Get("X-CTM-Host")); h != "" {
 		return h
 	}
+	return ""
+}
+
+func (web *Web) resolveHostID(r *http.Request) string {
+	if h := requestHostID(r); h != "" {
+		return h
+	}
+	if web.Manager != nil {
+		if def := strings.TrimSpace(web.Manager.DefaultHostID()); def != "" {
+			return def
+		}
+	}
 	return client.LocalHostID
 }
 
@@ -180,7 +192,7 @@ func (web *Web) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusNotFound, object{"error": "대상 없음"})
 		return
 	}
-	hostID := requestHostID(r)
+	hostID := web.resolveHostID(r)
 	if operation == "events" && r.Method == http.MethodGet {
 		web.serveEvents(w, r, hostID)
 		return

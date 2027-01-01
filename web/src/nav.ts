@@ -1,11 +1,11 @@
 import type React from "react";
-import { getActiveHost } from "./api";
+import { getActiveHost, getDefaultHost } from "./api";
 import { appPath } from "./base";
 import type { DocTab } from "./types";
 
 function withHost(p: URLSearchParams, host?: string): URLSearchParams {
   const h = (host ?? getActiveHost()).trim();
-  if (h && h !== "local") p.set("host", h);
+  if (h && h !== getDefaultHost()) p.set("host", h);
   return p;
 }
 

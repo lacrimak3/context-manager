@@ -441,6 +441,45 @@ func TestWebHostAndSkillSyncAPIs(t *testing.T) {
 	equal(t, status, http.StatusOK)
 }
 
+func TestWebDefaultHostResolution(t *testing.T) {
+	h := testHome(t)
+	hf, err := client.LoadHosts()
+	check(t, err)
+	hf = hf.Upsert(client.HostConfig{
+		ID:      "remote-box",
+		Name:    "remote-box",
+		Kind:    "ssh",
+		SSHHost: "remote-box",
+	})
+	hf.Default = "remote-box"
+	check(t, client.SaveHosts(hf))
+
+	srv := httptest.NewServer(&web.Web{Manager: testManager(h)})
+	defer srv.Close()
+	call := apiCaller(t, srv)
+
+	status, hostsRes := call("GET", "/api/hosts", "", false)
+	equal(t, status, http.StatusOK)
+	equal(t, hostsRes["default"].(string), "remote-box")
+	equal(t, hostsRes["active"].(string), "remote-box")
+
+	status, localRes := call("GET", "/api/hosts?host=local", "", false)
+	equal(t, status, http.StatusOK)
+	equal(t, localRes["default"].(string), "remote-box")
+	equal(t, localRes["active"].(string), "local")
+
+	req, err := http.NewRequest("GET", srv.URL+"/api/hosts", nil)
+	check(t, err)
+	req.Header.Set("X-CTM-Host", "local")
+	resp, err := http.DefaultClient.Do(req)
+	check(t, err)
+	defer resp.Body.Close()
+	equal(t, resp.StatusCode, http.StatusOK)
+	var hdrRes map[string]any
+	check(t, json.NewDecoder(resp.Body).Decode(&hdrRes))
+	equal(t, hdrRes["active"].(string), "local")
+}
+
 func TestWebDocRendersSingleNewlineAsBreak(t *testing.T) {
 	h := testHome(t)
 	doc, err := h.WriteDoc("demo", "notes/lines.md", core.DocInput{

@@ -1,21 +1,30 @@
 import { appPath } from "./base";
 import type { ValidationIssue } from "./types";
 
-let activeHost = "local";
+let activeHost = "";
+let defaultHost = "local";
 
 export function getActiveHost(): string {
-  return activeHost || "local";
+  return activeHost;
 }
 
 export function setActiveHost(host?: string): void {
+  activeHost = (host || "").trim();
+}
+
+export function getDefaultHost(): string {
+  return defaultHost || "local";
+}
+
+export function setDefaultHost(host?: string): void {
   const trimmed = (host || "").trim();
-  activeHost = trimmed || "local";
+  defaultHost = trimmed || "local";
 }
 
 export function eventsUrl(host?: string): string {
-  const target = (host || activeHost || "local").trim();
+  const target = (host ?? activeHost).trim();
   const url = new URL(appPath("api/events"), window.location.origin);
-  if (target && target !== "local") {
+  if (target) {
     url.searchParams.set("host", target);
   }
   return url.toString();
@@ -43,7 +52,7 @@ export class ApiError extends Error {
 export async function apiGet<T>(path: string, params?: Record<string, string | undefined>): Promise<T> {
   const url = new URL(appPath("api/" + path), window.location.origin);
   const targetHost = (params?.host ?? activeHost).trim();
-  if (targetHost && targetHost !== "local") {
+  if (targetHost) {
     url.searchParams.set("host", targetHost);
   }
   if (params) {
@@ -55,7 +64,7 @@ export async function apiGet<T>(path: string, params?: Record<string, string | u
     }
   }
   const headers: Record<string, string> = { Accept: "application/json" };
-  if (targetHost && targetHost !== "local") {
+  if (targetHost) {
     headers["X-CTM-Host"] = targetHost;
   }
   const res = await fetch(url.toString(), { headers });
@@ -73,7 +82,7 @@ export async function apiPost<T>(
 ): Promise<T> {
   const url = new URL(appPath("api/" + path), window.location.origin);
   const targetHost = (opts?.host ?? activeHost).trim();
-  if (targetHost && targetHost !== "local") {
+  if (targetHost) {
     url.searchParams.set("host", targetHost);
   }
   const headers: Record<string, string> = {
@@ -81,7 +90,7 @@ export async function apiPost<T>(
     "X-CTM": "1",
     Accept: "application/json",
   };
-  if (targetHost && targetHost !== "local") {
+  if (targetHost) {
     headers["X-CTM-Host"] = targetHost;
   }
   const res = await fetch(url.toString(), {

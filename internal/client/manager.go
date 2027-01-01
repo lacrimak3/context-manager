@@ -41,6 +41,14 @@ func (m *Manager) LocalHome() string {
 	return m.localHome
 }
 
+func (m *Manager) DefaultHostID() string {
+	hf, err := LoadHosts()
+	if err != nil || strings.TrimSpace(hf.Default) == "" {
+		return LocalHostID
+	}
+	return hf.Default
+}
+
 func (m *Manager) Open(ctx context.Context, hostID string) (protocol.Backend, string, error) {
 	hostID = strings.TrimSpace(hostID)
 	if hostID == "" {
