@@ -50,6 +50,7 @@ interface RouteState {
   docTab: DocTab;
   skillPath: string;
   skillFile: string;
+  device: string;
 }
 
 function readUrlState(): RouteState {
@@ -61,13 +62,14 @@ function readUrlState(): RouteState {
   const ws = p.get("ws") || p.get("id") || (doc ? inferSpaceFromPath(doc) || "" : "");
   const rawTab = p.get("tab") || "";
   const docTab: DocTab = rawTab === "edit" || rawTab === "history" ? rawTab : "read";
+  const device = (p.get("device") || "").trim();
   if (viewParam === "skills") {
     const rawSkill = p.get("skill") || p.get("path") || "";
     const skillPath = rawSkill === "skills" ? "" : rawSkill;
     const skillFile = p.get("file") || "";
-    return { host, view: "skills", ws, doc: "", docTab: "read", skillPath, skillFile };
+    return { host, view: "skills", ws, doc: "", docTab: "read", skillPath, skillFile, device: "" };
   }
-  if (doc) return { host, view: "doc", ws, doc, docTab, skillPath: "", skillFile: "" };
+  if (doc) return { host, view: "doc", ws, doc, docTab, skillPath: "", skillFile: "", device: "" };
   if (
     viewParam === "attention" ||
     viewParam === "help" ||
@@ -75,10 +77,10 @@ function readUrlState(): RouteState {
     viewParam === "hosts" ||
     (viewParam && findPluginView(viewParam))
   ) {
-    return { host, view: viewParam, ws, doc: "", docTab: "read", skillPath: "", skillFile: "" };
+    return { host, view: viewParam, ws, doc: "", docTab: "read", skillPath: "", skillFile: "", device: viewParam === "hosts" ? device : "" };
   }
-  if (ws) return { host, view: "doc", ws, doc: "", docTab: "read", skillPath: "", skillFile: "" };
-  return { host, view: "overview", ws: "", doc: "", docTab: "read", skillPath: "", skillFile: "" };
+  if (ws) return { host, view: "doc", ws, doc: "", docTab: "read", skillPath: "", skillFile: "", device: "" };
+  return { host, view: "overview", ws: "", doc: "", docTab: "read", skillPath: "", skillFile: "", device: "" };
 }
 
 function buildUrl(state: RouteState): string {
@@ -102,6 +104,9 @@ function buildUrl(state: RouteState): string {
     }
   } else if (state.view !== "overview") {
     url.searchParams.set("view", state.view);
+    if (state.view === "hosts" && state.device) {
+      url.searchParams.set("device", state.device);
+    }
   }
   return url.toString();
 }
@@ -290,7 +295,7 @@ export const App: React.FC = () => {
     if (route.view === "doc" && !route.doc && route.ws && tree && tree.id === route.ws) {
       const first = pickDefaultDoc(tree.nodes || []);
       if (first) {
-        navigate({ host: route.host, view: "doc", ws: route.ws, doc: first, docTab: "read", skillPath: "", skillFile: "" }, true);
+        navigate({ host: route.host, view: "doc", ws: route.ws, doc: first, docTab: "read", skillPath: "", skillFile: "", device: "" }, true);
       }
     }
   }, [route, tree, navigate]);
@@ -356,30 +361,35 @@ export const App: React.FC = () => {
       docTab: "read",
       skillPath: "",
       skillFile: "",
+      device: "",
     });
   }, [navigate, route.view]);
 
   const handleSelectSpace = useCallback((space: string) => {
     const defaultDoc = tree && tree.id === space ? pickDefaultDoc(tree.nodes || []) : "";
-    navigate({ host: route.host, view: "doc", ws: space, doc: defaultDoc, docTab: "read", skillPath: "", skillFile: "" });
+    navigate({ host: route.host, view: "doc", ws: space, doc: defaultDoc, docTab: "read", skillPath: "", skillFile: "", device: "" });
   }, [navigate, route.host, tree]);
 
   const handleSelectDoc = useCallback((path: string) => {
     const inferred = inferSpaceFromPath(path);
-    navigate({ host: route.host, view: "doc", ws: inferred ?? route.ws, doc: path, docTab: "read", skillPath: "", skillFile: "" });
+    navigate({ host: route.host, view: "doc", ws: inferred ?? route.ws, doc: path, docTab: "read", skillPath: "", skillFile: "", device: "" });
   }, [navigate, route.host, route.ws]);
 
   const handleSelectView = useCallback((view: string) => {
     if (view === "overview") {
-      navigate({ host: route.host, view: "overview", ws: "", doc: "", docTab: "read", skillPath: "", skillFile: "" });
+      navigate({ host: route.host, view: "overview", ws: "", doc: "", docTab: "read", skillPath: "", skillFile: "", device: "" });
     } else {
-      navigate({ host: route.host, view, ws: route.ws, doc: "", docTab: "read", skillPath: "", skillFile: "" });
+      navigate({ host: route.host, view, ws: route.ws, doc: "", docTab: "read", skillPath: "", skillFile: "", device: "" });
     }
   }, [navigate, route.host, route.ws]);
 
   const handleNavigateSkill = useCallback((skillPath: string, skillFile = "") => {
     const cleanPath = skillPath === "skills" ? "" : skillPath;
-    navigate({ host: route.host, view: "skills", ws: route.ws, doc: "", docTab: "read", skillPath: cleanPath, skillFile });
+    navigate({ host: route.host, view: "skills", ws: route.ws, doc: "", docTab: "read", skillPath: cleanPath, skillFile, device: "" });
+  }, [navigate, route.host, route.ws]);
+
+  const handleOpenDeviceSettings = useCallback((deviceId = "") => {
+    navigate({ host: route.host, view: "hosts", ws: route.ws, doc: "", docTab: "read", skillPath: "", skillFile: "", device: deviceId });
   }, [navigate, route.host, route.ws]);
 
   const handleCycleTheme = () => {
@@ -552,7 +562,7 @@ export const App: React.FC = () => {
               onSelectDoc={handleSelectDoc}
               onRefreshTree={refreshAll}
               onDeleted={() => {
-                navigate({ host: route.host, view: route.ws ? "doc" : "overview", ws: route.ws, doc: "", docTab: "read", skillPath: "", skillFile: "" }, true);
+                navigate({ host: route.host, view: route.ws ? "doc" : "overview", ws: route.ws, doc: "", docTab: "read", skillPath: "", skillFile: "", device: "" }, true);
               }}
               onToast={showToast}
             />
@@ -565,7 +575,10 @@ export const App: React.FC = () => {
           ) : route.view === "hosts" ? (
             <HostsView
               activeHost={effectiveHost}
+              selectedDeviceId={route.device}
+              refreshTick={revTick}
               onSelectHost={handleSelectHost}
+              onSelectDevice={handleOpenDeviceSettings}
               onOpenConnect={() => setConnectHostOpen(true)}
               onHostsChanged={() => void loadHosts()}
               onToast={showToast}
@@ -574,11 +587,13 @@ export const App: React.FC = () => {
             <AttentionView refreshTick={revTick} onSelectDoc={handleSelectDoc} onRefresh={refreshAll} onToast={showToast} />
           ) : route.view === "skills" ? (
             <SkillsView
+              activeHost={effectiveHost}
               activeSpace={route.ws}
               browsePath={route.skillPath}
               filePath={route.skillFile}
               refreshTick={revTick}
               onNavigate={handleNavigateSkill}
+              onOpenDeviceSettings={handleOpenDeviceSettings}
               onToast={showToast}
             />
           ) : route.view === "help" ? (
@@ -684,7 +699,7 @@ export const App: React.FC = () => {
                       (route.doc === target.path ||
                         (target.kind === "folder" && route.doc.startsWith(target.path + "/")))
                     ) {
-                      navigate({ host: route.host, view: route.ws ? "doc" : "overview", ws: route.ws, doc: "", docTab: "read", skillPath: "", skillFile: "" }, true);
+                      navigate({ host: route.host, view: route.ws ? "doc" : "overview", ws: route.ws, doc: "", docTab: "read", skillPath: "", skillFile: "", device: "" }, true);
                     }
                     refreshAll();
                     showToast(target.kind === "folder" ? "폴더를 삭제했습니다" : "문서를 삭제했습니다");

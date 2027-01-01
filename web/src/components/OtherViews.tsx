@@ -9,10 +9,10 @@ import {
   Plus,
   RotateCcw,
 } from "lucide-react";
-import { apiGet, apiPost } from "../api";
-import type { AttentionData, GuideDoc, HelpData, HelpPage, OverviewSpace, SkillBrowseData, SkillSyncResult, ToastTone } from "../types";
-import { formatSyncSummary } from "./HostViews";
-import { docHref, skillHref, spaceHref, spaClick } from "../nav";
+import { ApiError, apiGet, apiPost } from "../api";
+import type { AttentionData, DeviceInfo, DevicesResponse, GuideDoc, HelpData, HelpPage, OverviewSpace, SkillBrowseData, SkillSyncResult, ToastTone } from "../types";
+import { formatSyncSummary, isSkillActiveAnywhere, skillTargetSummary } from "./HostViews";
+import { deviceHref, docHref, skillHref, spaceHref, spaClick } from "../nav";
 import { DiffView } from "./DiffView";
 import { useMermaid } from "../mermaid";
 import { findPlugin, getPlugins } from "../plugins/registry";
@@ -285,27 +285,80 @@ function skillParentPath(p: string): string {
   return idx > 0 ? p.slice(0, idx) : "";
 }
 
+function activeDevicesForSkill(devices: DeviceInfo[], skillId: string): DeviceInfo[] {
+  return devices.filter((dev) => dev.skills && isSkillActiveAnywhere(dev.skills, skillId));
+}
+
+function selfSkillStatus(devices: DeviceInfo[], skillId: string, fallbackEnabled: boolean): {
+  label: string;
+  active: boolean;
+  partial: boolean;
+  included: string[];
+  excluded: string[];
+} {
+  const selfDev = devices.find((d) => d.self);
+  if (!selfDev) {
+    return {
+      label: fallbackEnabled ? "켜짐" : "꺼짐",
+      active: fallbackEnabled,
+      partial: false,
+      included: [],
+      excluded: [],
+    };
+  }
+  const { included, excluded } = skillTargetSummary(selfDev.skills, skillId);
+  const active = isSkillActiveAnywhere(selfDev.skills, skillId);
+  const hasOverrides = included.length > 0 || excluded.length > 0;
+  if (!active) {
+    return { label: "꺼짐", active: false, partial: false, included, excluded };
+  }
+  if (hasOverrides) {
+    return { label: "일부 켜짐", active: true, partial: true, included, excluded };
+  }
+  return { label: "켜짐", active: true, partial: false, included, excluded };
+}
+
 export const SkillsView: React.FC<{
+  activeHost?: string;
   activeSpace: string;
   browsePath: string;
   filePath: string;
   refreshTick: number;
   onNavigate: (skillPath: string, filePath?: string) => void;
+  onOpenDeviceSettings?: (deviceId?: string) => void;
   onToast: (msg: string, tone?: ToastTone) => void;
-}> = ({ activeSpace, browsePath, filePath, refreshTick, onNavigate, onToast }) => {
+}> = ({ activeHost = "", activeSpace, browsePath, filePath, refreshTick, onNavigate, onOpenDeviceSettings, onToast }) => {
   const [data, setData] = useState<SkillBrowseData | null>(null);
+  const [devices, setDevices] = useState<DeviceInfo[]>([]);
+  const [isTemp, setIsTemp] = useState(false);
   const [fileView, setFileView] = useState<{ path: string; name: string; html?: string; content: string } | null>(null);
   const [addUrl, setAddUrl] = useState("");
   const [showAdd, setShowAdd] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [syncConflicts, setSyncConflicts] = useState<string[] | null>(null);
+  const [toggleConflict, setToggleConflict] = useState<{ id: string; on: boolean; conflicts: string[] } | null>(null);
   const skillProseRef = useRef<HTMLDivElement>(null);
 
   const load = async (p: string) => {
     try {
+      const devRes = await apiGet<DevicesResponse>("devices").catch(() => null);
+      if (devRes?.role === "temporary") {
+        setIsTemp(true);
+        setDevices([]);
+        setData(null);
+        return;
+      }
       const res = await apiGet<SkillBrowseData>("skill-browse", { path: p });
       setData(res);
+      setDevices(devRes?.devices || []);
+      setIsTemp(false);
     } catch (err) {
+      if (err instanceof ApiError && err.code === "forbidden") {
+        setIsTemp(true);
+        setDevices([]);
+        setData(null);
+        return;
+      }
       onToast(err instanceof Error ? err.message : "스킬을 불러올 수 없습니다", "error");
     }
   };
@@ -315,36 +368,70 @@ export const SkillsView: React.FC<{
     if (filePath) {
       apiGet<{ path: string; name: string; html?: string; content: string }>("skill-file", { path: filePath })
         .then((res) => {
-          if (!cancelled) setFileView(res);
+          if (!cancelled) {
+            setIsTemp(false);
+            setFileView(res);
+          }
         })
         .catch((err) => {
-          if (!cancelled) onToast(err instanceof Error ? err.message : "파일을 열 수 없습니다", "error");
+          if (cancelled) return;
+          if (err instanceof ApiError && err.code === "forbidden") {
+            setIsTemp(true);
+            setFileView(null);
+            return;
+          }
+          onToast(err instanceof Error ? err.message : "파일을 열 수 없습니다", "error");
         });
       return () => {
         cancelled = true;
       };
     }
     setFileView(null);
-    apiGet<SkillBrowseData>("skill-browse", { path: browsePath })
-      .then((res) => {
-        if (!cancelled) setData(res);
+    apiGet<DevicesResponse>("devices")
+      .catch(() => null)
+      .then(async (devRes) => {
+        if (cancelled) return;
+        if (devRes?.role === "temporary") {
+          setIsTemp(true);
+          setDevices([]);
+          setData(null);
+          return;
+        }
+        const res = await apiGet<SkillBrowseData>("skill-browse", { path: browsePath });
+        if (!cancelled) {
+          setData(res);
+          setDevices(devRes?.devices || []);
+          setIsTemp(false);
+        }
       })
       .catch((err) => {
-        if (!cancelled) onToast(err instanceof Error ? err.message : "스킬을 불러올 수 없습니다", "error");
+        if (cancelled) return;
+        if (err instanceof ApiError && err.code === "forbidden") {
+          setIsTemp(true);
+          setDevices([]);
+          setData(null);
+          return;
+        }
+        onToast(err instanceof Error ? err.message : "스킬을 불러올 수 없습니다", "error");
       });
     return () => {
       cancelled = true;
     };
-  }, [browsePath, filePath, refreshTick, onToast]);
+  }, [activeHost, browsePath, filePath, refreshTick, onToast]);
 
   useMermaid(skillProseRef, [fileView?.html, filePath]);
 
-  const toggleSkill = async (id: string, on: boolean) => {
+  const toggleSkill = async (id: string, on: boolean, replace = false) => {
     try {
-      await apiPost("skill-set", { ids: [id], on });
+      await apiPost("skill-set", { ids: [id], on, replace });
+      setToggleConflict(null);
       onToast(on ? "스킬을 켰습니다" : "스킬을 껐습니다");
       await load(browsePath);
     } catch (err) {
+      if (err instanceof ApiError && err.code === "conflict" && err.conflicts && err.conflicts.length > 0 && !replace) {
+        setToggleConflict({ id, on, conflicts: err.conflicts });
+        return;
+      }
       onToast(err instanceof Error ? err.message : "변경에 실패했습니다", "error");
     }
   };
@@ -404,23 +491,36 @@ export const SkillsView: React.FC<{
             )}
           </div>
         </div>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            disabled={syncing}
-            onClick={() => handleSync(false)}
-            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[13px] font-medium border border-[var(--border)] hover:bg-[var(--hover)] disabled:opacity-50"
-          >
-            <span>{syncing ? "동기화 중" : "이 기기에 동기화"}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowAdd((v) => !v)}
-            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[13px] font-semibold bg-[var(--blue)] text-white hover:opacity-90"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>묶음 받기</span>
-          </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {devices.length > 0 && (
+            <a
+              href={deviceHref()}
+              onClick={spaClick(() => onOpenDeviceSettings?.())}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[13px] font-medium border border-[var(--border)] hover:bg-[var(--hover)]"
+            >
+              <span>기기별 관리</span>
+            </a>
+          )}
+          {!isTemp && (
+            <button
+              type="button"
+              disabled={syncing}
+              onClick={() => handleSync(false)}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[13px] font-medium border border-[var(--border)] hover:bg-[var(--hover)] disabled:opacity-50"
+            >
+              <span>{syncing ? "동기화 중" : "이 기기에 동기화"}</span>
+            </button>
+          )}
+          {!isTemp && (
+            <button
+              type="button"
+              onClick={() => setShowAdd((v) => !v)}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[13px] font-semibold bg-[var(--blue)] text-white hover:opacity-90"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>묶음 받기</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -451,6 +551,37 @@ export const SkillsView: React.FC<{
         </div>
       )}
 
+      {toggleConflict && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setToggleConflict(null)}>
+          <div
+            role="dialog"
+            aria-modal="true"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 shadow-2xl p-5 space-y-3"
+          >
+            <h2 className="text-sm font-semibold">로컬 파일 충돌</h2>
+            <p className="text-xs text-zinc-600 dark:text-zinc-300">기존 항목을 백업한 뒤 덮어쓸까요?</p>
+            <div className="max-h-32 overflow-y-auto text-[11px] font-mono text-zinc-500 space-y-1 break-all">
+              {toggleConflict.conflicts.map((c) => (
+                <div key={c}>{c}</div>
+              ))}
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button type="button" onClick={() => setToggleConflict(null)} className="px-3 py-1.5 rounded-lg text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800">
+                취소
+              </button>
+              <button
+                type="button"
+                onClick={() => toggleSkill(toggleConflict.id, toggleConflict.on, true)}
+                className="px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--blue)] text-white"
+              >
+                백업 후 덮어쓰기
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {showAdd && (
         <form onSubmit={handleAddBundle} className="mb-4 flex gap-2">
           <input
@@ -466,7 +597,11 @@ export const SkillsView: React.FC<{
         </form>
       )}
 
-      {filePath && fileView ? (
+      {isTemp ? (
+        <div className="py-10 text-center text-sm text-[var(--secondary)] border-t border-[var(--border)]">
+          임시 연결에서 스킬 사용 불가
+        </div>
+      ) : filePath && fileView ? (
         <div className="pt-4 border-t border-[var(--border)]">
           {fileView.html ? (
             <div ref={skillProseRef} className="ctm-prose" dangerouslySetInnerHTML={{ __html: fileView.html }} />
@@ -476,28 +611,80 @@ export const SkillsView: React.FC<{
         </div>
       ) : (
         <div className="space-y-4">
-          {data?.skill && (
-            <div className="flex items-center justify-between py-3 border-t border-[var(--border)]">
-              <div className="min-w-0 pr-3">
-                <div className="font-semibold text-sm">{data.skill.name}</div>
-                {(data.skill.problem || data.skill.description) && (
-                  <div className="text-xs text-[var(--secondary)] mt-0.5">
-                    {data.skill.problem ? `켤 수 없음: ${data.skill.problem}` : data.skill.description}
+          {data?.skill && (() => {
+            const selfState = selfSkillStatus(devices, data.skill.id, data.skill.enabled);
+            const hasOverrides = selfState.included.length > 0 || selfState.excluded.length > 0;
+            const toggleLabel = hasOverrides
+              ? data.skill.enabled
+                ? "공통 켜짐"
+                : "공통 꺼짐"
+              : data.skill.enabled
+                ? "켜짐"
+                : "꺼짐";
+            return (
+              <div className="py-3 border-t border-[var(--border)] space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0 pr-3">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-semibold text-sm">{data.skill.name}</span>
+                      {selfState.included.length > 0 && (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                          포함: {selfState.included.join(", ")}
+                        </span>
+                      )}
+                      {selfState.excluded.length > 0 && (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                          제외: {selfState.excluded.join(", ")}
+                        </span>
+                      )}
+                    </div>
+                    {(data.skill.problem || data.skill.description) && (
+                      <div className="text-xs text-[var(--secondary)] mt-0.5">
+                        {data.skill.problem ? `켤 수 없음: ${data.skill.problem}` : data.skill.description}
+                      </div>
+                    )}
+                  </div>
+                  {!isTemp && (
+                    <button
+                      type="button"
+                      disabled={Boolean(data.skill.problem) && !data.skill.enabled}
+                      onClick={() => toggleSkill(data.skill!.id, !data.skill!.enabled)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold shrink-0 disabled:opacity-50 ${
+                        data.skill.enabled ? "bg-emerald-600 text-white" : "bg-[var(--hover)] text-[var(--secondary)]"
+                      }`}
+                    >
+                      {toggleLabel}
+                    </button>
+                  )}
+                </div>
+                {devices.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                    <span className="text-[var(--tertiary)]">기기별 상태:</span>
+                    {devices.map((dev) => {
+                      const active = activeDevicesForSkill([dev], data.skill!.id).length > 0;
+                      const devOv = skillTargetSummary(dev.skills, data.skill!.id);
+                      const devPartial = active && (devOv.included.length > 0 || devOv.excluded.length > 0);
+                      return (
+                        <a
+                          key={dev.id}
+                          href={deviceHref(dev.id)}
+                          onClick={spaClick(() => onOpenDeviceSettings?.(dev.id))}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border transition-colors ${
+                            active
+                              ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                              : "border-[var(--border)] text-[var(--tertiary)] hover:bg-[var(--hover)]"
+                          }`}
+                        >
+                          <span>{dev.name}</span>
+                          <span>{devPartial ? "일부 켜짐" : active ? "켜짐" : "꺼짐"}</span>
+                        </a>
+                      );
+                    })}
                   </div>
                 )}
               </div>
-              <button
-                type="button"
-                disabled={Boolean(data.skill.problem) && !data.skill.enabled}
-                onClick={() => toggleSkill(data.skill!.id, !data.skill!.enabled)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold shrink-0 disabled:opacity-50 ${
-                  data.skill.enabled ? "bg-emerald-600 text-white" : "bg-[var(--hover)] text-[var(--secondary)]"
-                }`}
-              >
-                {data.skill.enabled ? "켜짐" : "꺼짐"}
-              </button>
-            </div>
-          )}
+            );
+          })()}
           <div className="border-t border-[var(--border)] divide-y divide-[var(--border)]">
             {(data?.entries || []).length === 0 ? (
               <div className="py-10 text-center text-sm text-[var(--secondary)]">항목 없음</div>
@@ -541,17 +728,29 @@ export const SkillsView: React.FC<{
                       </div>
                       {desc && <div className="text-xs text-[var(--tertiary)] truncate">{desc}</div>}
                     </div>
-                    {entry.kind === "skill" ? (
-                      <span
-                        className={`text-xs font-medium shrink-0 ${
-                          entry.skill?.enabled
-                            ? "text-emerald-600 dark:text-emerald-400"
-                            : "text-[var(--tertiary)]"
-                        }`}
-                      >
-                        {entry.skill?.enabled ? "켜짐" : "꺼짐"}
-                      </span>
-                    ) : entry.kind === "source" || entry.kind === "folder" ? (
+                    {entry.kind === "skill" ? (() => {
+                      const st = entry.skill
+                        ? selfSkillStatus(devices, entry.skill.id, entry.skill.enabled)
+                        : { label: "꺼짐", active: false, partial: false, included: [], excluded: [] };
+                      return (
+                        <div className="flex items-center gap-2 shrink-0">
+                          {devices.length > 1 && entry.skill && (
+                            <span className="text-[11px] text-[var(--tertiary)] tabular-nums">
+                              기기 {activeDevicesForSkill(devices, entry.skill.id).length}/{devices.length}
+                            </span>
+                          )}
+                          <span
+                            className={`text-xs font-medium ${
+                              st.active
+                                ? "text-emerald-600 dark:text-emerald-400"
+                                : "text-[var(--tertiary)]"
+                            }`}
+                          >
+                            {st.label}
+                          </span>
+                        </div>
+                      );
+                    })() : entry.kind === "source" || entry.kind === "folder" ? (
                       entry.missing ? (
                         <span className="text-xs text-[var(--tertiary)] shrink-0">받지 않음</span>
                       ) : entry.skills > 0 ? (

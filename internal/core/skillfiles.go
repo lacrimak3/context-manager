@@ -103,12 +103,24 @@ func below(skillPath, folder string) bool {
 }
 
 func (h Home) SkillBrowse(rel string) (*SkillFolder, error) {
+	return h.SkillBrowseForDevice(rel, HostDeviceID)
+}
+
+func (h Home) SkillBrowseForDevice(rel, deviceID string) (*SkillFolder, error) {
 	if strings.TrimSpace(rel) == "" {
 		rel = libraryRoot
 	}
-	sources, err := h.Skills()
+	sources, err := h.SkillsForDevice(deviceID)
 	if err != nil {
 		return nil, err
+	}
+	var devCfg DeviceSkillsConfig
+	hasDevCfg := false
+	if strings.TrimSpace(deviceID) != "" {
+		if dev, _, derr := h.DeviceConfig(deviceID); derr == nil {
+			devCfg = dev.Skills
+			hasDevCfg = true
+		}
 	}
 	updates, err := h.SkillUpdates()
 	if err != nil {
@@ -123,7 +135,11 @@ func (h Home) SkillBrowse(rel string) (*SkillFolder, error) {
 		for _, skill := range all {
 			if below(skill.Path, folder) {
 				total++
-				if skill.Enabled {
+				active := skill.Enabled
+				if hasDevCfg {
+					active = IsSkillActiveOnDevice(devCfg, skill.ID)
+				}
+				if active {
 					enabled++
 				}
 				skills = append(skills, skill)

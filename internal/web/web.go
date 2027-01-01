@@ -237,6 +237,8 @@ func (web *Web) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		case errors.Is(err, protocol.ErrSkillConflict):
 			status, code = http.StatusConflict, "skill_conflict"
+		case errors.Is(err, protocol.ErrUnavailable):
+			status, code = http.StatusServiceUnavailable, "unavailable"
 		}
 		payload["code"] = code
 		log.Printf("ctm web %s: %v", operation, err)
@@ -446,6 +448,56 @@ func (web *Web) api(ctx context.Context, hostID, method, operation string, q url
 			return nil, err
 		}
 		return object{"peer_id": req.PeerID}, nil
+	case operation == "devices" && !post:
+		st, err := b.ShareStatus(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if st.Role == "temporary" {
+			return object{
+				"host":      resolvedHost,
+				"role":      st.Role,
+				"device_id": st.DeviceID,
+				"devices":   []protocol.DeviceInfo{},
+				"catalog":   []protocol.SkillSource{},
+				"targets":   []client.SkillTarget{},
+			}, nil
+		}
+		catalog, err := b.Skills(ctx)
+		if err != nil {
+			return nil, err
+		}
+		targets, _ := client.SkillTargetList()
+		devices, err := b.ListDevices(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return object{
+			"host":      resolvedHost,
+			"role":      st.Role,
+			"device_id": st.DeviceID,
+			"devices":   devices,
+			"catalog":   catalog,
+			"targets":   targets,
+		}, nil
+	case operation == "device-skills/apply" && post:
+		var req protocol.DeviceSkillApplyRequest
+		if err := decode(&req); err != nil {
+			return nil, err
+		}
+		return b.ApplyDeviceSkills(ctx, req)
+	case operation == "device-skills/toggle" && post:
+		var req protocol.DeviceSkillToggleRequest
+		if err := decode(&req); err != nil {
+			return nil, err
+		}
+		return b.ToggleDeviceSkills(ctx, req)
+	case operation == "device-skills/copy" && post:
+		var req protocol.DeviceSkillCopyRequest
+		if err := decode(&req); err != nil {
+			return nil, err
+		}
+		return b.CopyDeviceSkills(ctx, req)
 	}
 
 	if rest, ok := strings.CutPrefix(operation, "plugins/"); ok {
@@ -988,19 +1040,26 @@ func (web *Web) api(ctx context.Context, hostID, method, operation string, q url
 		return object{"path": forked.Path}, nil
 	case operation == "skill-set" && post:
 		var request struct {
-			IDs     []string `json:"ids"`
-			On      bool     `json:"on"`
-			Replace bool     `json:"replace"`
+			IDs      []string `json:"ids"`
+			On       bool     `json:"on"`
+			Replace  bool     `json:"replace"`
+			DeviceID string   `json:"device_id"`
+			Target   string   `json:"target"`
 		}
 		if err := decode(&request); err != nil {
 			return nil, err
 		}
-		skills, err := b.SkillSet(ctx, request.IDs, request.On, request.Replace)
+		res, err := b.ToggleDeviceSkills(ctx, protocol.DeviceSkillToggleRequest{
+			DeviceID: request.DeviceID,
+			Patterns: request.IDs,
+			Target:   request.Target,
+			On:       request.On,
+			Replace:  request.Replace,
+		})
 		if err != nil {
 			return nil, err
 		}
-		_, _ = web.Manager.SyncSkills(ctx, resolvedHost, request.Replace)
-		return object{"skills": skills}, nil
+		return object{"skills": res.Skills, "device": res.Device, "sync": res.Sync}, nil
 	case operation == "skill-add" && post:
 		var request struct{ URL, Name string }
 		if err := decode(&request); err != nil {
@@ -1074,18 +1133,22 @@ func Serve(ctx context.Context, mgr *client.Manager, host string, port int, base
 	if err != nil {
 		return err
 	}
-	b, _, err := mgr.Open(ctx, client.LocalHostID)
-	if err != nil {
-		return err
+	if mgr.DefaultHostID() == client.LocalHostID {
+		b, _, err := mgr.Open(ctx, client.LocalHostID)
+		if err != nil {
+			return err
+		}
+		if _, err := b.SkillUpdates(ctx); err != nil {
+			return err
+		}
+		if syncRes, err := mgr.SyncSkills(ctx, client.LocalHostID, false); err != nil {
+			return err
+		} else if len(syncRes.Conflicts) > 0 {
+			log.Printf("같은 이름의 항목이 있어 동기화하지 못한 스킬: %s", strings.Join(syncRes.Conflicts, ", "))
+		}
+		mgr.MarkLocalSynced()
 	}
-	if _, err := b.SkillUpdates(ctx); err != nil {
-		return err
-	}
-	if syncRes, err := mgr.SyncSkills(ctx, client.LocalHostID, false); err != nil {
-		return err
-	} else if len(syncRes.Conflicts) > 0 {
-		log.Printf("같은 이름의 항목이 있어 동기화하지 못한 스킬: %s", strings.Join(syncRes.Conflicts, ", "))
-	}
+	mgr.StartDefaultHostSync(ctx)
 	listener, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(port)))
 	if err != nil {
 		return err

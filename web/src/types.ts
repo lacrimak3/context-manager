@@ -232,6 +232,56 @@ export interface ShareStatus {
   sharing: boolean;
   addr?: string;
   role: string;
+  device_id?: string;
+}
+
+export interface SkillTargetOverride {
+  include?: string[];
+  exclude?: string[];
+}
+
+export interface DeviceSkillsConfig {
+  selected: string[];
+  targets?: Record<string, SkillTargetOverride>;
+}
+
+export interface DeviceInfo {
+  id: string;
+  name: string;
+  kind: "host" | "peer" | "temporary" | string;
+  online: boolean;
+  self?: boolean;
+  last_seen_at?: string;
+  skills: DeviceSkillsConfig;
+}
+
+export interface SkillTargetInfo {
+  key: string;
+  path: string;
+  custom?: boolean;
+}
+
+export interface SkillSource {
+  name: string;
+  kind: string;
+  url?: string;
+  missing?: boolean;
+  skills: SkillInfo[];
+}
+
+export interface DevicesResponse {
+  host: string;
+  role: string;
+  device_id?: string;
+  devices: DeviceInfo[];
+  catalog: SkillSource[];
+  targets?: SkillTargetInfo[];
+}
+
+export interface DeviceSkillApplyResult {
+  device: DeviceInfo;
+  sync: SkillSyncResult;
+  skills?: SkillInfo[];
 }
 
 export interface PeerInfo {
@@ -265,6 +315,7 @@ export interface SkillSyncResult {
   removed: string[];
   unchanged: string[];
   conflicts: string[];
+  skipped_targets?: string[];
 }
 
 export interface GuideDoc {

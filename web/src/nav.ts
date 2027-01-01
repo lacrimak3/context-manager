@@ -52,6 +52,13 @@ export function skillHref(skillPath: string, ws?: string, filePath?: string, hos
   return appPath("?" + p.toString());
 }
 
+export function deviceHref(deviceId?: string, host?: string): string {
+  const p = withHost(new URLSearchParams(), host);
+  p.set("view", "hosts");
+  if (deviceId) p.set("device", deviceId);
+  return appPath("?" + p.toString());
+}
+
 export function isPlainLeftClick(e: React.MouseEvent): boolean {
   return e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey;
 }

@@ -290,6 +290,31 @@ func (c *RPCClient) SkillBundle(ctx context.Context, ids []string) ([]SkillBundl
 	return out, c.call(ctx, "skills.bundle", map[string][]string{"ids": ids}, &out)
 }
 
+func (c *RPCClient) ListDevices(ctx context.Context) ([]DeviceInfo, error) {
+	var out []DeviceInfo
+	return out, c.call(ctx, "devices.list", nil, &out)
+}
+
+func (c *RPCClient) DeviceSkills(ctx context.Context, deviceID string) (*DeviceInfo, error) {
+	var out DeviceInfo
+	return &out, c.call(ctx, "devices.skills", map[string]string{"device_id": deviceID}, &out)
+}
+
+func (c *RPCClient) ApplyDeviceSkills(ctx context.Context, req DeviceSkillApplyRequest) (*DeviceSkillApplyResult, error) {
+	var out DeviceSkillApplyResult
+	return &out, c.call(ctx, "devices.skill_apply", req, &out)
+}
+
+func (c *RPCClient) ToggleDeviceSkills(ctx context.Context, req DeviceSkillToggleRequest) (*DeviceSkillApplyResult, error) {
+	var out DeviceSkillApplyResult
+	return &out, c.call(ctx, "devices.skill_toggle", req, &out)
+}
+
+func (c *RPCClient) CopyDeviceSkills(ctx context.Context, req DeviceSkillCopyRequest) (*DeviceSkillApplyResult, error) {
+	var out DeviceSkillApplyResult
+	return &out, c.call(ctx, "devices.skill_copy", req, &out)
+}
+
 func (c *RPCClient) ShareStatus(ctx context.Context) (*ShareStatus, error) {
 	var out ShareStatus
 	return &out, c.call(ctx, "share.status", nil, &out)

@@ -428,9 +428,75 @@ type PairingKeyResult struct {
 }
 
 type ShareStatus struct {
-	Sharing bool   `json:"sharing"`
-	Addr    string `json:"addr,omitempty"`
-	Role    string `json:"role"`
+	Sharing  bool   `json:"sharing"`
+	Addr     string `json:"addr,omitempty"`
+	Role     string `json:"role"`
+	DeviceID string `json:"device_id,omitempty"`
+}
+
+const HostDeviceID = "host"
+
+type SkillTargetOverride struct {
+	Include []string `json:"include,omitempty"`
+	Exclude []string `json:"exclude,omitempty"`
+}
+
+type DeviceSkillsConfig struct {
+	Selected []string                       `json:"selected"`
+	Targets  map[string]SkillTargetOverride `json:"targets,omitempty"`
+}
+
+type DeviceInfo struct {
+	ID         string             `json:"id"`
+	Name       string             `json:"name"`
+	Kind       string             `json:"kind"`
+	Online     bool               `json:"online"`
+	Self       bool               `json:"self,omitempty"`
+	LastSeenAt string             `json:"last_seen_at,omitempty"`
+	Skills     DeviceSkillsConfig `json:"skills"`
+}
+
+type SkillSyncResult struct {
+	Added          []string `json:"added"`
+	Updated        []string `json:"updated"`
+	Removed        []string `json:"removed"`
+	Unchanged      []string `json:"unchanged"`
+	Conflicts      []string `json:"conflicts"`
+	SkippedTargets []string `json:"skipped_targets,omitempty"`
+}
+
+type DeviceSkillApplyRequest struct {
+	DeviceID string             `json:"device_id,omitempty"`
+	Skills   DeviceSkillsConfig `json:"skills"`
+	Replace  bool               `json:"replace,omitempty"`
+}
+
+type DeviceSkillToggleRequest struct {
+	DeviceID string   `json:"device_id,omitempty"`
+	Patterns []string `json:"patterns"`
+	Target   string   `json:"target,omitempty"`
+	On       bool     `json:"on"`
+	Replace  bool     `json:"replace,omitempty"`
+}
+
+type DeviceSkillCopyRequest struct {
+	FromDeviceID string `json:"from_device_id"`
+	ToDeviceID   string `json:"to_device_id"`
+	Replace      bool   `json:"replace,omitempty"`
+}
+
+type DeviceSkillApplyResult struct {
+	Device DeviceInfo      `json:"device"`
+	Sync   SkillSyncResult `json:"sync"`
+	Skills []Skill         `json:"skills,omitempty"`
+}
+
+type RemoteSkillSyncRequest struct {
+	DeviceID        string               `json:"device_id"`
+	Skills          DeviceSkillsConfig   `json:"skills"`
+	Catalog         []SkillManifestEntry `json:"catalog"`
+	Replace         bool                 `json:"replace,omitempty"`
+	RequiredTargets []string             `json:"required_targets,omitempty"`
 }
 
 type BuiltinGuide struct {

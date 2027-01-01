@@ -11,10 +11,14 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"ctm/internal/protocol"
+	"github.com/gofrs/flock"
 )
+
+var syncSkillsMu sync.Mutex
 
 type DeployedSkillState struct {
 	HostID    string            `json:"host_id"`
@@ -23,12 +27,12 @@ type DeployedSkillState struct {
 	Files     map[string]string `json:"files"`
 }
 
-type SkillSyncResult struct {
-	Added     []string `json:"added"`
-	Updated   []string `json:"updated"`
-	Removed   []string `json:"removed"`
-	Unchanged []string `json:"unchanged"`
-	Conflicts []string `json:"conflicts"`
+type SkillSyncResult = protocol.SkillSyncResult
+
+type SkillTarget struct {
+	Key    string `json:"key"`
+	Path   string `json:"path"`
+	Custom bool   `json:"custom,omitempty"`
 }
 
 func skillsStatePath() (string, error) {
@@ -43,14 +47,37 @@ func skillsStatePath() (string, error) {
 	return expandAbsPath(file)
 }
 
-func SkillTargets() ([]string, error) {
+func classifyTargetKey(absPath string, used map[string]bool) (string, bool) {
+	slash := strings.ToLower(filepath.ToSlash(filepath.Clean(absPath)))
+	switch {
+	case strings.HasSuffix(slash, "/.agents/skills") && !used["agents"]:
+		return "agents", false
+	case strings.HasSuffix(slash, "/.claude/skills") && !used["claude"]:
+		return "claude", false
+	case strings.HasSuffix(slash, "/.gemini/config/skills") && !used["gemini"]:
+		return "gemini", false
+	default:
+		return filepath.Clean(absPath), true
+	}
+}
+
+func SkillTargetList() ([]SkillTarget, error) {
 	if value, ok := os.LookupEnv("CTM_SKILL_TARGETS"); ok {
 		parts := filepath.SplitList(value)
-		out := make([]string, 0, len(parts))
+		out := make([]SkillTarget, 0, len(parts))
+		used := map[string]bool{}
 		for _, p := range parts {
-			if strings.TrimSpace(p) != "" {
-				out = append(out, p)
+			trimmed := strings.TrimSpace(p)
+			if trimmed == "" {
+				continue
 			}
+			abs, err := expandAbsPath(trimmed)
+			if err != nil {
+				return nil, err
+			}
+			key, custom := classifyTargetKey(abs, used)
+			used[key] = true
+			out = append(out, SkillTarget{Key: key, Path: abs, Custom: custom})
 		}
 		return out, nil
 	}
@@ -58,11 +85,119 @@ func SkillTargets() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []string{
-		filepath.Join(user, ".agents", "skills"),
-		filepath.Join(user, ".claude", "skills"),
-		filepath.Join(user, ".gemini", "config", "skills"),
+	return []SkillTarget{
+		{Key: "agents", Path: filepath.Join(user, ".agents", "skills")},
+		{Key: "claude", Path: filepath.Join(user, ".claude", "skills")},
+		{Key: "gemini", Path: filepath.Join(user, ".gemini", "config", "skills")},
 	}, nil
+}
+
+func SkillTargets() ([]string, error) {
+	list, err := SkillTargetList()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, len(list))
+	for i, t := range list {
+		out[i] = t.Path
+	}
+	return out, nil
+}
+
+func ResolveTargetKey(input string) (string, error) {
+	trimmed := strings.TrimSpace(input)
+	if trimmed == "" {
+		return "", nil
+	}
+	list, err := SkillTargetList()
+	if err != nil {
+		return "", err
+	}
+	for _, t := range list {
+		if t.Key == trimmed {
+			return t.Key, nil
+		}
+	}
+	if abs, err := expandAbsPath(trimmed); err == nil {
+		clean := filepath.Clean(abs)
+		for _, t := range list {
+			if filepath.Clean(t.Path) == clean {
+				return t.Key, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("등록되지 않은 스킬 설치 위치입니다: %s", trimmed)
+}
+
+func normalizeDeviceSkills(cfg protocol.DeviceSkillsConfig) protocol.DeviceSkillsConfig {
+	selSet := map[string]bool{}
+	selected := []string{}
+	for _, id := range cfg.Selected {
+		id = strings.TrimSpace(id)
+		if id == "" || selSet[id] {
+			continue
+		}
+		selSet[id] = true
+		selected = append(selected, id)
+	}
+	sort.Strings(selected)
+
+	targets := map[string]protocol.SkillTargetOverride{}
+	for rawKey, ov := range cfg.Targets {
+		key := strings.TrimSpace(rawKey)
+		if key == "" {
+			continue
+		}
+		incSet := map[string]bool{}
+		inc := []string{}
+		for _, id := range ov.Include {
+			id = strings.TrimSpace(id)
+			if id == "" || selSet[id] || incSet[id] {
+				continue
+			}
+			incSet[id] = true
+			inc = append(inc, id)
+		}
+		sort.Strings(inc)
+
+		excSet := map[string]bool{}
+		exc := []string{}
+		for _, id := range ov.Exclude {
+			id = strings.TrimSpace(id)
+			if id == "" || !selSet[id] || excSet[id] {
+				continue
+			}
+			excSet[id] = true
+			exc = append(exc, id)
+		}
+		sort.Strings(exc)
+
+		if len(inc) > 0 || len(exc) > 0 {
+			targets[key] = protocol.SkillTargetOverride{Include: inc, Exclude: exc}
+		}
+	}
+	return protocol.DeviceSkillsConfig{Selected: selected, Targets: targets}
+}
+
+func effectiveTargetSkillIDs(cfg protocol.DeviceSkillsConfig, targetKey string) []string {
+	set := map[string]bool{}
+	for _, id := range cfg.Selected {
+		set[id] = true
+	}
+	if ov, ok := cfg.Targets[targetKey]; ok {
+		for _, id := range ov.Include {
+			set[id] = true
+		}
+		for _, id := range ov.Exclude {
+			delete(set, id)
+		}
+	}
+	out := make([]string, 0, len(set))
+	for id := range set {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
 }
 
 func loadSkillsState() (string, map[string]DeployedSkillState, error) {
@@ -182,11 +317,54 @@ func SyncSkills(ctx context.Context, hostID string, backend protocol.Backend, re
 	if hostID == "" {
 		hostID = LocalHostID
 	}
-	manifest, err := backend.SkillManifest(ctx)
+	st, stErr := backend.ShareStatus(ctx)
+	if stErr == nil && st != nil && st.Role == "temporary" {
+		return nil, &protocol.Error{Code: protocol.CodeForbidden, Message: "임시 연결에서는 스킬 동기화를 지원하지 않습니다"}
+	}
+	dev, err := backend.DeviceSkills(ctx, "")
 	if err != nil {
 		return nil, err
 	}
-	targets, err := SkillTargets()
+	return SyncSkillsWithConfig(ctx, hostID, backend, dev.Skills, nil, replace, false)
+}
+
+func SyncSkillsWithConfig(
+	ctx context.Context,
+	hostID string,
+	backend protocol.Backend,
+	cfg protocol.DeviceSkillsConfig,
+	catalog []protocol.SkillManifestEntry,
+	replace bool,
+	abortOnConflict bool,
+	requiredTargets ...string,
+) (*SkillSyncResult, error) {
+	if hostID == "" {
+		hostID = LocalHostID
+	}
+	syncSkillsMu.Lock()
+	defer syncSkillsMu.Unlock()
+
+	stateFile, err := skillsStatePath()
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(stateFile), 0700); err != nil {
+		return nil, err
+	}
+	fileLock := flock.New(filepath.Join(filepath.Dir(stateFile), "skills-sync.lock"))
+	if err := fileLock.Lock(); err != nil {
+		return nil, err
+	}
+	defer func() { _ = fileLock.Unlock() }()
+
+	if catalog == nil {
+		var err error
+		catalog, err = backend.SkillManifest(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
+	targets, err := SkillTargetList()
 	if err != nil {
 		return nil, err
 	}
@@ -195,39 +373,100 @@ func SyncSkills(ctx context.Context, hostID string, backend protocol.Backend, re
 		return nil, err
 	}
 
-	wantedByName := make(map[string]protocol.SkillManifestEntry, len(manifest))
-	for _, m := range manifest {
-		wantedByName[m.Name] = m
+	normCfg := normalizeDeviceSkills(cfg)
+	catalogByID := make(map[string]protocol.SkillManifestEntry, len(catalog))
+	for _, entry := range catalog {
+		catalogByID[entry.ID] = entry
+	}
+
+	targetKeys := make(map[string]bool, len(targets))
+	for _, t := range targets {
+		targetKeys[t.Key] = true
+	}
+	missingRequired := []string{}
+	for _, reqKey := range requiredTargets {
+		trimmed := strings.TrimSpace(reqKey)
+		if trimmed != "" && !targetKeys[trimmed] {
+			missingRequired = append(missingRequired, trimmed)
+		}
+	}
+	if len(missingRequired) > 0 {
+		sort.Strings(missingRequired)
+		return nil, &protocol.Error{
+			Code:    protocol.CodeFailed,
+			Message: "대상 기기에 등록되지 않은 스킬 설치 위치입니다: " + strings.Join(missingRequired, ", "),
+		}
+	}
+	skippedSet := map[string]bool{}
+	for k := range normCfg.Targets {
+		if !targetKeys[k] {
+			skippedSet[k] = true
+		}
+	}
+
+	wantedByTarget := make(map[string][]protocol.SkillManifestEntry, len(targets))
+	wantedNameByTarget := make(map[string]map[string]protocol.SkillManifestEntry, len(targets))
+	for _, t := range targets {
+		effIDs := effectiveTargetSkillIDs(normCfg, t.Key)
+		entries := make([]protocol.SkillManifestEntry, 0, len(effIDs))
+		byName := make(map[string]protocol.SkillManifestEntry, len(effIDs))
+		for _, id := range effIDs {
+			entry, ok := catalogByID[id]
+			if !ok {
+				continue
+			}
+			if other, dup := byName[entry.Name]; dup && other.ID != entry.ID {
+				return nil, &protocol.Error{
+					Code:    protocol.CodeSkillConflict,
+					Message: fmt.Sprintf("같은 위치(%s)에 같은 이름의 스킬이 둘 켜져 있습니다: %s (%s, %s)", t.Key, entry.Name, other.ID, entry.ID),
+				}
+			}
+			byName[entry.Name] = entry
+			entries = append(entries, entry)
+		}
+		wantedByTarget[t.Key] = entries
+		wantedNameByTarget[t.Key] = byName
 	}
 
 	res := &SkillSyncResult{
-		Added:     []string{},
-		Updated:   []string{},
-		Removed:   []string{},
-		Unchanged: []string{},
-		Conflicts: []string{},
+		Added:          []string{},
+		Updated:        []string{},
+		Removed:        []string{},
+		Unchanged:      []string{},
+		Conflicts:      []string{},
+		SkippedTargets: sortedKeys(skippedSet),
 	}
 
-	needFetch := map[string]bool{}
+	type pendingRemoval struct {
+		target  string
+		dest    string
+		skillID string
+		backup  bool
+		missing bool
+	}
 	type pendingWrite struct {
 		target string
 		dest   string
 		entry  protocol.SkillManifestEntry
 		isNew  bool
+		backup bool
 	}
+
+	needFetch := map[string]bool{}
+	pendingRemovals := []pendingRemoval{}
 	pendingWrites := []pendingWrite{}
+	unchangedStates := map[string]DeployedSkillState{}
+
 	addedSet := map[string]bool{}
 	updatedSet := map[string]bool{}
 	removedSet := map[string]bool{}
 	unchangedSet := map[string]bool{}
 	conflictSet := map[string]bool{}
 
-	for _, target := range targets {
-		if err := os.MkdirAll(target, 0755); err != nil {
-			return nil, err
-		}
-		cleanTarget := filepath.Clean(target)
+	for _, t := range targets {
+		cleanTarget := filepath.Clean(t.Path)
 		prefix := cleanTarget + string(filepath.Separator)
+		wantedByName := wantedNameByTarget[t.Key]
 
 		for dest, st := range state {
 			if st.HostID != hostID || !strings.HasPrefix(filepath.Clean(dest), prefix) {
@@ -239,29 +478,25 @@ func SyncSkills(ctx context.Context, hostID string, backend protocol.Backend, re
 			localHashes, err := hashLocalDir(dest)
 			if err != nil {
 				if os.IsNotExist(err) {
-					delete(state, dest)
+					pendingRemovals = append(pendingRemovals, pendingRemoval{target: cleanTarget, dest: dest, skillID: st.SkillID, missing: true})
 					continue
 				}
 				return nil, err
 			}
-			if !hashMapsEqual(localHashes, st.Files) && !replace {
+			modified := !hashMapsEqual(localHashes, st.Files)
+			if modified && !replace {
 				conflictSet[dest] = true
 				continue
 			}
-			if !hashMapsEqual(localHashes, st.Files) && replace {
-				if _, err := backupSkillPath(stateFile, target, filepath.Base(dest)); err != nil {
-					return nil, err
-				}
-			} else {
-				if err := os.RemoveAll(dest); err != nil {
-					return nil, err
-				}
-			}
-			delete(state, dest)
-			removedSet[st.SkillID] = true
+			pendingRemovals = append(pendingRemovals, pendingRemoval{
+				target:  cleanTarget,
+				dest:    dest,
+				skillID: st.SkillID,
+				backup:  modified && replace,
+			})
 		}
 
-		for _, entry := range manifest {
+		for _, entry := range wantedByTarget[t.Key] {
 			dest := filepath.Join(cleanTarget, entry.Name)
 			st, managed := state[dest]
 			_, statErr := os.Lstat(dest)
@@ -269,17 +504,17 @@ func SyncSkills(ctx context.Context, hostID string, backend protocol.Backend, re
 
 			if !exists {
 				needFetch[entry.ID] = true
-				pendingWrites = append(pendingWrites, pendingWrite{target: target, dest: dest, entry: entry, isNew: true})
+				pendingWrites = append(pendingWrites, pendingWrite{target: cleanTarget, dest: dest, entry: entry, isNew: true})
 				continue
 			}
 
-			if !managed || st.HostID != hostID || st.SkillID != entry.ID {
+			if !managed || st.HostID != hostID {
 				if !replace {
 					conflictSet[dest] = true
 					continue
 				}
 				needFetch[entry.ID] = true
-				pendingWrites = append(pendingWrites, pendingWrite{target: target, dest: dest, entry: entry, isNew: true})
+				pendingWrites = append(pendingWrites, pendingWrite{target: cleanTarget, dest: dest, entry: entry, isNew: true, backup: true})
 				continue
 			}
 
@@ -287,69 +522,103 @@ func SyncSkills(ctx context.Context, hostID string, backend protocol.Backend, re
 			if err != nil {
 				return nil, err
 			}
-			if hashMapsEqual(localHashes, entry.Files) {
+			if st.SkillID == entry.ID && hashMapsEqual(localHashes, entry.Files) {
 				st.Files = entry.Files
-				state[dest] = st
+				unchangedStates[dest] = st
 				unchangedSet[entry.ID] = true
 				continue
 			}
-			if !hashMapsEqual(localHashes, st.Files) && !replace {
+			modified := !hashMapsEqual(localHashes, st.Files)
+			if st.SkillID != entry.ID && !replace && modified {
+				conflictSet[dest] = true
+				continue
+			}
+			if st.SkillID == entry.ID && modified && !replace {
 				conflictSet[dest] = true
 				continue
 			}
 			needFetch[entry.ID] = true
-			pendingWrites = append(pendingWrites, pendingWrite{target: target, dest: dest, entry: entry, isNew: false})
+			pendingWrites = append(pendingWrites, pendingWrite{
+				target: cleanTarget,
+				dest:   dest,
+				entry:  entry,
+				isNew:  st.SkillID != entry.ID,
+				backup: modified && replace,
+			})
 		}
 	}
 
+	if abortOnConflict && !replace && len(conflictSet) > 0 {
+		res.Conflicts = sortedKeys(conflictSet)
+		return res, nil
+	}
+
+	var byID map[string]protocol.SkillBundleItem
 	if len(needFetch) > 0 {
-		ids := make([]string, 0, len(needFetch))
-		for id := range needFetch {
-			ids = append(ids, id)
-		}
-		sort.Strings(ids)
+		ids := sortedKeys(needFetch)
 		bundles, err := backend.SkillBundle(ctx, ids)
 		if err != nil {
 			return nil, err
 		}
-		byID := make(map[string]protocol.SkillBundleItem, len(bundles))
+		byID = make(map[string]protocol.SkillBundleItem, len(bundles))
 		for _, b := range bundles {
 			byID[b.ID] = b
 		}
-		for _, pw := range pendingWrites {
-			b, ok := byID[pw.entry.ID]
-			if !ok {
-				continue
-			}
-			if _, statErr := os.Lstat(pw.dest); statErr == nil {
-				st, managed := state[pw.dest]
-				if (!managed || st.HostID != hostID || st.SkillID != pw.entry.ID) && replace {
-					if _, err := backupSkillPath(stateFile, pw.target, pw.entry.Name); err != nil {
-						return nil, err
-					}
-				} else if managed && st.HostID == hostID && replace {
-					localHashes, err := hashLocalDir(pw.dest)
-					if err == nil && !hashMapsEqual(localHashes, st.Files) {
-						if _, err := backupSkillPath(stateFile, pw.target, pw.entry.Name); err != nil {
-							return nil, err
-						}
-					}
-				}
-			}
-			if err := writeSkillBundle(pw.dest, b.Files); err != nil {
+	}
+
+	for _, t := range targets {
+		if err := os.MkdirAll(t.Path, 0755); err != nil {
+			return nil, err
+		}
+	}
+
+	for dest, st := range unchangedStates {
+		state[dest] = st
+	}
+
+	for _, pr := range pendingRemovals {
+		if pr.missing {
+			delete(state, pr.dest)
+			continue
+		}
+		if pr.backup {
+			if _, err := backupSkillPath(stateFile, pr.target, filepath.Base(pr.dest)); err != nil {
 				return nil, err
 			}
-			state[pw.dest] = DeployedSkillState{
-				HostID:    hostID,
-				SkillID:   pw.entry.ID,
-				SkillName: pw.entry.Name,
-				Files:     pw.entry.Files,
+		} else {
+			if err := os.RemoveAll(pr.dest); err != nil {
+				return nil, err
 			}
-			if pw.isNew {
-				addedSet[pw.entry.ID] = true
-			} else {
-				updatedSet[pw.entry.ID] = true
+		}
+		delete(state, pr.dest)
+		removedSet[pr.skillID] = true
+	}
+
+	for _, pw := range pendingWrites {
+		b, ok := byID[pw.entry.ID]
+		if !ok {
+			continue
+		}
+		if pw.backup {
+			if _, statErr := os.Lstat(pw.dest); statErr == nil {
+				if _, err := backupSkillPath(stateFile, pw.target, pw.entry.Name); err != nil {
+					return nil, err
+				}
 			}
+		}
+		if err := writeSkillBundle(pw.dest, b.Files); err != nil {
+			return nil, err
+		}
+		state[pw.dest] = DeployedSkillState{
+			HostID:    hostID,
+			SkillID:   pw.entry.ID,
+			SkillName: pw.entry.Name,
+			Files:     pw.entry.Files,
+		}
+		if pw.isNew {
+			addedSet[pw.entry.ID] = true
+		} else {
+			updatedSet[pw.entry.ID] = true
 		}
 	}
 
@@ -362,6 +631,55 @@ func SyncSkills(ctx context.Context, hostID string, backend protocol.Backend, re
 	res.Unchanged = sortedKeys(unchangedSet)
 	res.Conflicts = sortedKeys(conflictSet)
 	return res, nil
+}
+
+func SkillSyncStatus(hostID string, cfg protocol.DeviceSkillsConfig, catalog []protocol.SkillManifestEntry) (map[string]bool, error) {
+	if hostID == "" {
+		hostID = LocalHostID
+	}
+	targets, err := SkillTargetList()
+	if err != nil {
+		return nil, err
+	}
+	_, state, err := loadSkillsState()
+	if err != nil {
+		return nil, err
+	}
+	norm := normalizeDeviceSkills(cfg)
+	synced := make(map[string]bool, len(catalog))
+	for _, entry := range catalog {
+		inSync := true
+		for _, t := range targets {
+			eff := effectiveTargetSkillIDs(norm, t.Key)
+			wantHere := false
+			for _, id := range eff {
+				if id == entry.ID {
+					wantHere = true
+					break
+				}
+			}
+			dest := filepath.Join(filepath.Clean(t.Path), entry.Name)
+			st, managed := state[dest]
+			if wantHere {
+				if !managed || st.HostID != hostID || st.SkillID != entry.ID {
+					inSync = false
+					break
+				}
+				localHashes, err := hashLocalDir(dest)
+				if err != nil || !hashMapsEqual(localHashes, entry.Files) {
+					inSync = false
+					break
+				}
+			} else if managed && st.HostID == hostID && st.SkillID == entry.ID {
+				if _, err := os.Lstat(dest); err == nil {
+					inSync = false
+					break
+				}
+			}
+		}
+		synced[entry.ID] = inSync
+	}
+	return synced, nil
 }
 
 func sortedKeys(m map[string]bool) []string {

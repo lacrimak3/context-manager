@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -17,6 +18,8 @@ import (
 )
 
 const ServicePort uint16 = 4280
+
+var ErrAuthRejected = errors.New("원격 홈 인증에 실패했습니다")
 
 type Identity struct {
 	NodeKey      key.NodePrivate
@@ -271,9 +274,9 @@ func Dial(ctx context.Context, addr, peerID, peerSecret string) (net.Conn, error
 		_ = conn.Close()
 		_ = cl.Close()
 		if resp.Error != "" {
-			return nil, fmt.Errorf("%s", resp.Error)
+			return nil, fmt.Errorf("%w: %s", ErrAuthRejected, resp.Error)
 		}
-		return nil, fmt.Errorf("원격 홈 인증에 실패했습니다")
+		return nil, ErrAuthRejected
 	}
 	return &clientConn{Conn: conn, client: cl}, nil
 }

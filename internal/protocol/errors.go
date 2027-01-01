@@ -13,6 +13,7 @@ const (
 	CodeSkillConflict = "skill_conflict"
 	CodeUnauthorized  = "unauthorized"
 	CodeForbidden     = "forbidden"
+	CodeUnavailable   = "unavailable"
 	CodeFailed        = "failed"
 )
 
@@ -24,6 +25,7 @@ var (
 	ErrSkillConflict = errors.New("같은 이름의 항목이 이미 있어 켜지 못했습니다")
 	ErrUnauthorized  = errors.New("인증이 필요합니다")
 	ErrForbidden     = errors.New("권한이 없습니다")
+	ErrUnavailable   = errors.New("기기가 오프라인 상태입니다")
 )
 
 type Error struct {
@@ -63,6 +65,8 @@ func (e *Error) Unwrap() error {
 		return ErrUnauthorized
 	case CodeForbidden:
 		return ErrForbidden
+	case CodeUnavailable:
+		return ErrUnavailable
 	default:
 		return nil
 	}
@@ -91,6 +95,8 @@ func ErrorCode(err error) string {
 		return CodeUnauthorized
 	case errors.Is(err, ErrForbidden):
 		return CodeForbidden
+	case errors.Is(err, ErrUnavailable):
+		return CodeUnavailable
 	default:
 		return CodeFailed
 	}

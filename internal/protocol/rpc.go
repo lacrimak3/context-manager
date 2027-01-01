@@ -8,6 +8,7 @@ import (
 	"io"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 type rpcError struct {
@@ -428,6 +429,34 @@ func dispatchRPC(ctx context.Context, b Backend, method string, params json.RawM
 			return nil, err
 		}
 		return b.SkillBundle(ctx, p.IDs)
+	case "devices.list":
+		return b.ListDevices(ctx)
+	case "devices.skills":
+		p, err := decodeParams[struct {
+			DeviceID string `json:"device_id"`
+		}](params)
+		if err != nil {
+			return nil, err
+		}
+		return b.DeviceSkills(ctx, p.DeviceID)
+	case "devices.skill_apply":
+		p, err := decodeParams[DeviceSkillApplyRequest](params)
+		if err != nil {
+			return nil, err
+		}
+		return b.ApplyDeviceSkills(ctx, p)
+	case "devices.skill_toggle":
+		p, err := decodeParams[DeviceSkillToggleRequest](params)
+		if err != nil {
+			return nil, err
+		}
+		return b.ToggleDeviceSkills(ctx, p)
+	case "devices.skill_copy":
+		p, err := decodeParams[DeviceSkillCopyRequest](params)
+		if err != nil {
+			return nil, err
+		}
+		return b.CopyDeviceSkills(ctx, p)
 	case "share.status":
 		return b.ShareStatus(ctx)
 	case "share.start":
@@ -455,19 +484,115 @@ func dispatchRPC(ctx context.Context, b Backend, method string, params json.RawM
 	}
 }
 
-func ServeRPC(ctx context.Context, conn io.ReadWriteCloser, backend Backend) error {
+type RPCServer struct {
+	conn     io.ReadWriteCloser
+	backend  Backend
+	writeMu  sync.Mutex
+	nextID   atomic.Int64
+	mu       sync.Mutex
+	pending  map[int64]chan rpcMessage
+	closed   bool
+	closeErr error
+	done     chan struct{}
+}
+
+func NewRPCServer(conn io.ReadWriteCloser, backend Backend) *RPCServer {
+	return &RPCServer{
+		conn:    conn,
+		backend: backend,
+		pending: map[int64]chan rpcMessage{},
+		done:    make(chan struct{}),
+	}
+}
+
+func (s *RPCServer) Call(ctx context.Context, method string, params any, out any) error {
+	var rawParams json.RawMessage
+	if params != nil {
+		b, err := json.Marshal(params)
+		if err != nil {
+			return err
+		}
+		rawParams = b
+	}
+	id := -s.nextID.Add(1)
+	ch := make(chan rpcMessage, 1)
+	s.mu.Lock()
+	if s.closed {
+		err := s.closeErr
+		s.mu.Unlock()
+		if err == nil {
+			err = io.EOF
+		}
+		return &Error{Code: CodeUnavailable, Message: "원격 기기 연결이 종료되었습니다: " + err.Error()}
+	}
+	s.pending[id] = ch
+	s.mu.Unlock()
+
+	if err := writeRPCMessage(&s.writeMu, s.conn, rpcMessage{ID: &id, Method: method, Params: rawParams}); err != nil {
+		s.mu.Lock()
+		delete(s.pending, id)
+		s.mu.Unlock()
+		return &Error{Code: CodeUnavailable, Message: "원격 기기 요청 전송 실패: " + err.Error()}
+	}
+
+	select {
+	case <-ctx.Done():
+		s.mu.Lock()
+		delete(s.pending, id)
+		s.mu.Unlock()
+		return ctx.Err()
+	case msg, ok := <-ch:
+		if !ok {
+			return &Error{Code: CodeUnavailable, Message: "원격 기기 연결이 끊겼습니다"}
+		}
+		if msg.Error != nil {
+			return fromRPCError(msg.Error)
+		}
+		if out != nil && len(msg.Result) > 0 && string(msg.Result) != "null" {
+			return json.Unmarshal(msg.Result, out)
+		}
+		return nil
+	}
+}
+
+func (s *RPCServer) StartHeartbeat(ctx context.Context, interval, timeout time.Duration) {
+	if interval <= 0 || timeout <= 0 {
+		return
+	}
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-s.done:
+				return
+			case <-ticker.C:
+				pCtx, cancel := context.WithTimeout(ctx, timeout)
+				err := s.Call(pCtx, "rpc.ping", nil, nil)
+				cancel()
+				if err != nil {
+					_ = s.conn.Close()
+					return
+				}
+			}
+		}
+	}()
+}
+
+func (s *RPCServer) Serve(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	defer conn.Close()
+	defer s.conn.Close()
 
-	reader := bufio.NewReaderSize(conn, 64*1024)
-	var writeMu sync.Mutex
+	reader := bufio.NewReaderSize(s.conn, 64*1024)
 	var subOnce sync.Once
 	var wg sync.WaitGroup
 
 	startEvents := func() {
 		subOnce.Do(func() {
-			ch, err := backend.SubscribeRevision(ctx)
+			ch, err := s.backend.SubscribeRevision(ctx)
 			if err != nil {
 				return
 			}
@@ -488,7 +613,7 @@ func ServeRPC(ctx context.Context, conn io.ReadWriteCloser, backend Backend) err
 						if err != nil {
 							continue
 						}
-						_ = writeRPCMessage(&writeMu, conn, rpcMessage{
+						_ = writeRPCMessage(&s.writeMu, s.conn, rpcMessage{
 							Method: "revision_changed",
 							Params: raw,
 						})
@@ -498,33 +623,48 @@ func ServeRPC(ctx context.Context, conn io.ReadWriteCloser, backend Backend) err
 		})
 	}
 
+	var loopErr error
 	for {
 		msg, err := readRPCMessage(reader)
 		if err != nil {
-			cancel()
-			wg.Wait()
-			if errors.Is(err, io.EOF) {
-				return nil
-			}
-			return err
+			loopErr = err
+			break
 		}
 		if msg.ID == nil {
 			continue
 		}
+		if msg.Method == "" {
+			s.mu.Lock()
+			ch := s.pending[*msg.ID]
+			delete(s.pending, *msg.ID)
+			s.mu.Unlock()
+			if ch != nil {
+				ch <- msg
+				close(ch)
+			}
+			continue
+		}
 		id := *msg.ID
+		if msg.Method == "rpc.ping" {
+			_ = writeRPCMessage(&s.writeMu, s.conn, rpcMessage{
+				ID:     &id,
+				Result: json.RawMessage(`{"ok":true}`),
+			})
+			continue
+		}
 		if msg.Method == "events.subscribe" {
 			startEvents()
-			_ = writeRPCMessage(&writeMu, conn, rpcMessage{
+			_ = writeRPCMessage(&s.writeMu, s.conn, rpcMessage{
 				ID:     &id,
 				Result: json.RawMessage(`{"ok":true}`),
 			})
 			continue
 		}
 		wg.Add(1)
-		go func(req rpcMessage) {
+		go func(req rpcMessage, reqID int64) {
 			defer wg.Done()
-			res, err := dispatchRPC(ctx, backend, req.Method, req.Params)
-			resp := rpcMessage{ID: &id}
+			res, err := dispatchRPC(ctx, s.backend, req.Method, req.Params)
+			resp := rpcMessage{ID: &reqID}
 			if err != nil {
 				resp.Error = toRPCError(err)
 			} else {
@@ -535,33 +675,118 @@ func ServeRPC(ctx context.Context, conn io.ReadWriteCloser, backend Backend) err
 					resp.Result = raw
 				}
 			}
-			_ = writeRPCMessage(&writeMu, conn, resp)
-		}(msg)
+			_ = writeRPCMessage(&s.writeMu, s.conn, resp)
+		}(msg, id)
 	}
+
+	s.mu.Lock()
+	s.closed = true
+	if loopErr == nil {
+		loopErr = io.EOF
+	}
+	s.closeErr = loopErr
+	for id, ch := range s.pending {
+		delete(s.pending, id)
+		close(ch)
+	}
+	s.mu.Unlock()
+	close(s.done)
+
+	cancel()
+	wg.Wait()
+	if errors.Is(loopErr, io.EOF) {
+		return nil
+	}
+	return loopErr
 }
 
+func ServeRPC(ctx context.Context, conn io.ReadWriteCloser, backend Backend) error {
+	return NewRPCServer(conn, backend).Serve(ctx)
+}
+
+type RPCHandlerFunc func(ctx context.Context, params json.RawMessage) (any, error)
+
 type RPCClient struct {
-	conn     io.ReadWriteCloser
-	writeMu  sync.Mutex
-	nextID   atomic.Int64
-	mu       sync.Mutex
-	pending  map[int64]chan rpcMessage
-	subs     map[chan string]struct{}
-	subSent  bool
-	closed   bool
-	closeErr error
-	done     chan struct{}
+	conn      io.ReadWriteCloser
+	writeMu   sync.Mutex
+	nextID    atomic.Int64
+	mu        sync.Mutex
+	pending   map[int64]chan rpcMessage
+	subs      map[chan string]struct{}
+	handlers  map[string]RPCHandlerFunc
+	subSent   bool
+	closed    bool
+	closeErr  error
+	done      chan struct{}
+	ctx       context.Context
+	cancel    context.CancelFunc
+	handlerWg sync.WaitGroup
 }
 
 func NewRPCClient(conn io.ReadWriteCloser) *RPCClient {
+	return NewRPCClientWithHandlers(conn, nil)
+}
+
+func NewRPCClientWithHandlers(conn io.ReadWriteCloser, build func(*RPCClient) map[string]RPCHandlerFunc) *RPCClient {
+	ctx, cancel := context.WithCancel(context.Background())
 	c := &RPCClient{
-		conn:    conn,
-		pending: map[int64]chan rpcMessage{},
-		subs:    map[chan string]struct{}{},
-		done:    make(chan struct{}),
+		conn:     conn,
+		pending:  map[int64]chan rpcMessage{},
+		subs:     map[chan string]struct{}{},
+		handlers: map[string]RPCHandlerFunc{},
+		done:     make(chan struct{}),
+		ctx:      ctx,
+		cancel:   cancel,
+	}
+	if build != nil {
+		for k, v := range build(c) {
+			if v != nil {
+				c.handlers[k] = v
+			}
+		}
 	}
 	go c.readLoop()
 	return c
+}
+
+func (c *RPCClient) SetHandler(method string, fn RPCHandlerFunc) {
+	c.mu.Lock()
+	if fn == nil {
+		delete(c.handlers, method)
+	} else {
+		c.handlers[method] = fn
+	}
+	c.mu.Unlock()
+}
+
+func (c *RPCClient) Done() <-chan struct{} {
+	return c.done
+}
+
+func (c *RPCClient) StartHeartbeat(interval, timeout time.Duration) {
+	if interval <= 0 || timeout <= 0 {
+		return
+	}
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-c.ctx.Done():
+				return
+			case <-c.done:
+				return
+			case <-ticker.C:
+				pCtx, cancel := context.WithTimeout(c.ctx, timeout)
+				err := c.call(pCtx, "rpc.ping", nil, nil)
+				cancel()
+				if err != nil {
+					_ = c.conn.Close()
+					return
+				}
+			}
+		}
+	}()
 }
 
 func (c *RPCClient) readLoop() {
@@ -584,6 +809,41 @@ func (c *RPCClient) readLoop() {
 			}
 			continue
 		}
+		if msg.Method != "" {
+			reqID := *msg.ID
+			if msg.Method == "rpc.ping" {
+				_ = writeRPCMessage(&c.writeMu, c.conn, rpcMessage{
+					ID:     &reqID,
+					Result: json.RawMessage(`{"ok":true}`),
+				})
+				continue
+			}
+			c.mu.Lock()
+			handler := c.handlers[msg.Method]
+			c.mu.Unlock()
+			c.handlerWg.Add(1)
+			go func(req rpcMessage, id int64, fn RPCHandlerFunc) {
+				defer c.handlerWg.Done()
+				resp := rpcMessage{ID: &id}
+				if fn == nil {
+					resp.Error = toRPCError(&Error{Code: CodeNotFound, Message: "지원하지 않는 클라이언트 RPC 메서드: " + req.Method})
+				} else {
+					res, err := fn(c.ctx, req.Params)
+					if err != nil {
+						resp.Error = toRPCError(err)
+					} else {
+						raw, mErr := json.Marshal(res)
+						if mErr != nil {
+							resp.Error = toRPCError(mErr)
+						} else {
+							resp.Result = raw
+						}
+					}
+				}
+				_ = writeRPCMessage(&c.writeMu, c.conn, resp)
+			}(msg, reqID, handler)
+			continue
+		}
 		c.mu.Lock()
 		ch := c.pending[*msg.ID]
 		delete(c.pending, *msg.ID)
@@ -593,6 +853,7 @@ func (c *RPCClient) readLoop() {
 			close(ch)
 		}
 	}
+	c.cancel()
 	c.mu.Lock()
 	c.closed = true
 	if loopErr == nil {
@@ -608,6 +869,7 @@ func (c *RPCClient) readLoop() {
 		close(ch)
 	}
 	c.mu.Unlock()
+	c.handlerWg.Wait()
 	close(c.done)
 }
 

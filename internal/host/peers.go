@@ -1,6 +1,7 @@
 package host
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -57,9 +58,12 @@ type tempPeer struct {
 	expiresAt  time.Time
 }
 
+type PeerRPCCallFunc func(ctx context.Context, method string, params any, out any) error
+
 type activeConn struct {
 	closer     io.Closer
 	disconnect func()
+	rpcCall    PeerRPCCallFunc
 }
 
 type PeerManager struct {
@@ -353,8 +357,12 @@ func (pm *PeerManager) Authenticate(peerID, secret string) (role string, err err
 	return "", &protocol.Error{Code: protocol.CodeUnauthorized, Message: "등록되지 않았거나 해지된 기기입니다"}
 }
 
-func (pm *PeerManager) TrackConn(peerID, role string, closer io.Closer, disconnect func()) func() {
-	entry := &activeConn{closer: closer, disconnect: disconnect}
+func (pm *PeerManager) TrackConn(peerID, role string, closer io.Closer, disconnect func(), rpcCall ...PeerRPCCallFunc) func() {
+	var callFn PeerRPCCallFunc
+	if len(rpcCall) > 0 {
+		callFn = rpcCall[0]
+	}
+	entry := &activeConn{closer: closer, disconnect: disconnect, rpcCall: callFn}
 	pm.mu.Lock()
 	pm.active[peerID] = append(pm.active[peerID], entry)
 	pm.mu.Unlock()
@@ -377,6 +385,40 @@ func (pm *PeerManager) TrackConn(peerID, role string, closer io.Closer, disconne
 		}
 		pm.mu.Unlock()
 	}
+}
+
+func (pm *PeerManager) CallPeer(ctx context.Context, peerID, method string, params any, out any) error {
+	pm.mu.Lock()
+	conns := pm.active[peerID]
+	entries := make([]*activeConn, 0, len(conns))
+	for i := len(conns) - 1; i >= 0; i-- {
+		if conns[i].rpcCall != nil {
+			entries = append(entries, conns[i])
+		}
+	}
+	pm.mu.Unlock()
+	if len(entries) == 0 {
+		return &protocol.Error{Code: protocol.CodeUnavailable, Message: "기기가 오프라인 상태입니다: " + peerID}
+	}
+	var lastErr error
+	for _, entry := range entries {
+		err := entry.rpcCall(ctx, method, params, out)
+		if err == nil {
+			return nil
+		}
+		if errorsIs(err, context.DeadlineExceeded) {
+			if entry.closer != nil {
+				_ = entry.closer.Close()
+			}
+			lastErr = &protocol.Error{Code: protocol.CodeUnavailable, Message: "원격 기기 응답 시간이 초과되었습니다: " + peerID}
+			continue
+		}
+		lastErr = err
+		if !errorsIs(err, protocol.ErrUnavailable) && !errorsIs(err, protocol.ErrNotFound) {
+			return err
+		}
+	}
+	return lastErr
 }
 
 func (pm *PeerManager) ListPeers() ([]protocol.PeerInfo, error) {

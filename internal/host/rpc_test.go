@@ -31,7 +31,7 @@ func TestRPCParityAndEvents(t *testing.T) {
 
 	cConn, sConn := net.Pipe()
 	go func() {
-		_ = protocol.ServeRPC(ctx, sConn, ScopedBackend(svc, "permanent"))
+		_ = protocol.ServeRPC(ctx, sConn, ScopedBackend(svc, "permanent", "peer_test"))
 	}()
 	rpc := protocol.NewRPCClient(cConn)
 	defer rpc.Close()
@@ -132,7 +132,7 @@ func TestTemporaryPeerRBACAndRevoke(t *testing.T) {
 	untrack := svc.Peers.TrackConn(peerID, role, sConn, nil)
 	go func() {
 		defer untrack()
-		_ = protocol.ServeRPC(ctx, sConn, ScopedBackend(svc, role))
+		_ = protocol.ServeRPC(ctx, sConn, ScopedBackend(svc, role, peerID))
 	}()
 	rpc := protocol.NewRPCClient(cConn)
 	defer rpc.Close()

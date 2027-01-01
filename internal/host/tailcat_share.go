@@ -3,6 +3,7 @@ package host
 import (
 	"context"
 	"net"
+	"time"
 
 	"ctm/internal/protocol"
 	"ctm/internal/transport/tailcat"
@@ -84,9 +85,11 @@ func handleTailcatConn(ctx context.Context, svc *Service, conn net.Conn, disconn
 			_ = conn.Close()
 			return
 		}
-		untrack := svc.Peers.TrackConn(req.PeerID, role, conn, disconnect)
+		sess := protocol.NewRPCServer(conn, ScopedBackend(svc, role, req.PeerID))
+		untrack := svc.Peers.TrackConn(req.PeerID, role, conn, disconnect, sess.Call)
 		defer untrack()
-		_ = protocol.ServeRPC(ctx, conn, ScopedBackend(svc, role))
+		sess.StartHeartbeat(ctx, 15*time.Second, 10*time.Second)
+		_ = sess.Serve(ctx)
 	default:
 		_ = tailcat.WriteHandshake(conn, tailcat.HandshakeResponse{OK: false, Error: "지원하지 않는 연결 요청입니다"})
 		_ = conn.Close()

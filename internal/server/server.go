@@ -82,8 +82,16 @@ func saveShareEnabled(homeDir string, enabled bool) {
 }
 
 type persistentShareController struct {
-	homeDir string
-	inner   *host.TailcatShare
+	homeDir      string
+	inner        *host.TailcatShare
+	mu           sync.Mutex
+	shuttingDown bool
+}
+
+func (p *persistentShareController) markShuttingDown() {
+	p.mu.Lock()
+	p.shuttingDown = true
+	p.mu.Unlock()
 }
 
 func (p *persistentShareController) Start(ctx context.Context, svc *host.Service) (string, error) {
@@ -95,8 +103,11 @@ func (p *persistentShareController) Start(ctx context.Context, svc *host.Service
 }
 
 func (p *persistentShareController) Stop() error {
+	p.mu.Lock()
+	shuttingDown := p.shuttingDown
+	p.mu.Unlock()
 	err := p.inner.Stop()
-	if err == nil {
+	if err == nil && !shuttingDown {
 		saveShareEnabled(p.homeDir, false)
 	}
 	return err
@@ -144,6 +155,9 @@ func Run(ctx context.Context, opts Options) error {
 	}
 
 	svc := host.NewService(h)
+	svc.SetLocalSkillSyncer(func(sctx context.Context, req protocol.RemoteSkillSyncRequest) (*protocol.SkillSyncResult, error) {
+		return client.SyncSkillsWithConfig(sctx, client.LocalHostID, svc, req.Skills, req.Catalog, req.Replace, true, req.RequiredTargets...)
+	})
 	shareCtrl := &persistentShareController{
 		homeDir: h.Dir,
 		inner:   host.NewTailcatShare(svc),
@@ -155,15 +169,20 @@ func Run(ctx context.Context, opts Options) error {
 		return svc, nil
 	})
 	defer mgr.Close()
+	defer shareCtrl.markShuttingDown()
 
 	if _, err := svc.SkillUpdates(ctx); err != nil {
 		log.Printf("스킬 업데이트 확인 실패: %v", err)
 	}
-	if syncRes, err := mgr.SyncSkills(ctx, client.LocalHostID, false); err != nil {
-		log.Printf("스킬 동기화 실패: %v", err)
-	} else if len(syncRes.Conflicts) > 0 {
-		log.Printf("같은 이름의 항목이 있어 동기화하지 못한 스킬: %v", syncRes.Conflicts)
+	if mgr.DefaultHostID() == client.LocalHostID {
+		if syncRes, err := mgr.SyncSkills(ctx, client.LocalHostID, false); err != nil {
+			log.Printf("스킬 동기화 실패: %v", err)
+		} else if len(syncRes.Conflicts) > 0 {
+			log.Printf("같은 이름의 항목이 있어 동기화하지 못한 스킬: %v", syncRes.Conflicts)
+		}
+		mgr.MarkLocalSynced()
 	}
+	mgr.StartDefaultHostSync(ctx)
 
 	pairKey := ""
 	if opts.Pair || loadShareEnabled(h.Dir) {

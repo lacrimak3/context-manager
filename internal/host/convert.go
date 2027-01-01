@@ -191,6 +191,35 @@ func toProtocolSkill(s core.Skill) protocol.Skill {
 	}
 }
 
+func toProtocolDeviceSkills(cfg core.DeviceSkillsConfig) protocol.DeviceSkillsConfig {
+	norm := core.NormalizeDeviceSkillsConfig(cfg)
+	out := protocol.DeviceSkillsConfig{
+		Selected: append([]string{}, norm.Selected...),
+		Targets:  map[string]protocol.SkillTargetOverride{},
+	}
+	for k, ov := range norm.Targets {
+		out.Targets[k] = protocol.SkillTargetOverride{
+			Include: append([]string{}, ov.Include...),
+			Exclude: append([]string{}, ov.Exclude...),
+		}
+	}
+	return out
+}
+
+func toCoreDeviceSkills(cfg protocol.DeviceSkillsConfig) core.DeviceSkillsConfig {
+	out := core.DeviceSkillsConfig{
+		Selected: append([]string{}, cfg.Selected...),
+		Targets:  map[string]core.SkillTargetOverride{},
+	}
+	for k, ov := range cfg.Targets {
+		out.Targets[k] = core.SkillTargetOverride{
+			Include: append([]string{}, ov.Include...),
+			Exclude: append([]string{}, ov.Exclude...),
+		}
+	}
+	return core.NormalizeDeviceSkillsConfig(out)
+}
+
 func toProtocolSkillUpdates(in []core.SkillUpdate) []protocol.SkillUpdate {
 	out := make([]protocol.SkillUpdate, len(in))
 	for i, u := range in {

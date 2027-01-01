@@ -1,10 +1,13 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
+	"sort"
 	"strings"
 
 	"ctm/internal/client"
+	"ctm/internal/protocol"
 	"github.com/spf13/cobra"
 )
 
@@ -14,10 +17,10 @@ func (a *app) skillCommand() *cobra.Command {
 		RunE: func(*cobra.Command, []string) error {
 			return fmt.Errorf("skill ls, add, remove, on, off, sync, update, diff, new, fork 중 하나를 지정하세요")
 		}}
-	ls := &cobra.Command{Use: "ls", Short: "보관된 스킬 목록", Args: cobra.NoArgs}
+	ls := &cobra.Command{Use: "ls", Short: "보관된 스킬과 현재 기기 선택 상태 목록", Args: cobra.NoArgs}
 	lsJSON := ls.Flags().Bool("json", false, "JSON 결과 출력")
 	ls.RunE = func(cmd *cobra.Command, _ []string) error {
-		b, _, err := a.open(cmd.Context(), cmd)
+		b, resolved, err := a.open(cmd.Context(), cmd)
 		if err != nil {
 			return err
 		}
@@ -25,7 +28,55 @@ func (a *app) skillCommand() *cobra.Command {
 		if err != nil {
 			return run(err)
 		}
-		return a.print(*lsJSON, sources, func() {
+		st, _ := b.ShareStatus(cmd.Context())
+		var devCfg protocol.DeviceSkillsConfig
+		deviceID := protocol.HostDeviceID
+		var syncMap map[string]bool
+		if st != nil && st.Role == "temporary" {
+			deviceID = st.DeviceID
+		} else if devInfo, derr := b.DeviceSkills(cmd.Context(), ""); derr == nil && devInfo != nil {
+			deviceID = devInfo.ID
+			devCfg = devInfo.Skills
+			manifest, _ := b.SkillManifest(cmd.Context())
+			syncMap, _ = client.SkillSyncStatus(resolved, devCfg, manifest)
+		}
+
+		overrideNotes := func(skillID string) []string {
+			inc := []string{}
+			exc := []string{}
+			for tk, ov := range devCfg.Targets {
+				for _, id := range ov.Include {
+					if id == skillID {
+						inc = append(inc, tk)
+					}
+				}
+				for _, id := range ov.Exclude {
+					if id == skillID {
+						exc = append(exc, tk)
+					}
+				}
+			}
+			sort.Strings(inc)
+			sort.Strings(exc)
+			notes := []string{}
+			if len(inc) > 0 {
+				notes = append(notes, "포함: "+strings.Join(inc, ", "))
+			}
+			if len(exc) > 0 {
+				notes = append(notes, "제외: "+strings.Join(exc, ", "))
+			}
+			return notes
+		}
+
+		if *lsJSON {
+			return a.print(true, map[string]any{
+				"device":  deviceID,
+				"skills":  devCfg,
+				"synced":  syncMap,
+				"sources": sources,
+			}, nil)
+		}
+		return a.print(false, sources, func() {
 			label := map[string]string{"own": "내 스킬"}
 			for _, source := range sources {
 				title := label[source.Kind]
@@ -41,7 +92,17 @@ func (a *app) skillCommand() *cobra.Command {
 					if skill.Enabled {
 						mark = "켜짐"
 					}
-					a.line("  [%s] %s  %s", mark, skill.ID, brief(skill.Description, 100))
+					notes := overrideNotes(skill.ID)
+					if len(syncMap) > 0 {
+						if inSync, ok := syncMap[skill.ID]; ok && !inSync {
+							notes = append(notes, "미동기화")
+						}
+					}
+					suffix := ""
+					if len(notes) > 0 {
+						suffix = " (" + strings.Join(notes, " · ") + ")"
+					}
+					a.line("  [%s] %s%s  %s", mark, skill.ID, suffix, brief(skill.Description, 100))
 					if skill.Problem != "" {
 						a.line("         문제: %s", skill.Problem)
 					}
@@ -52,7 +113,7 @@ func (a *app) skillCommand() *cobra.Command {
 			}
 		})
 	}
-	syncCmd := &cobra.Command{Use: "sync", Short: "활성 스킬을 이 기기 에이전트 폴더에 복사 동기화", Args: cobra.NoArgs}
+	syncCmd := &cobra.Command{Use: "sync", Short: "현재 기기 설정에 맞춰 에이전트 폴더에 복사 동기화", Args: cobra.NoArgs}
 	syncReplace := syncCmd.Flags().Bool("replace", false, "기존 항목이나 직접 수정된 파일을 백업 후 덮어쓰기")
 	syncJSON := syncCmd.Flags().Bool("json", false, "JSON 결과 출력")
 	syncCmd.RunE = func(cmd *cobra.Command, _ []string) error {
@@ -74,10 +135,13 @@ func (a *app) skillCommand() *cobra.Command {
 			if len(res.Removed) > 0 {
 				a.line("제거: %s", strings.Join(res.Removed, ", "))
 			}
+			if len(res.SkippedTargets) > 0 {
+				a.line("건너뛴 위치: %s", strings.Join(res.SkippedTargets, ", "))
+			}
 			if len(res.Conflicts) > 0 {
 				a.line("충돌 (덮어쓰려면 --replace): %s", strings.Join(res.Conflicts, ", "))
 			}
-			if len(res.Added) == 0 && len(res.Updated) == 0 && len(res.Removed) == 0 && len(res.Conflicts) == 0 {
+			if len(res.Added) == 0 && len(res.Updated) == 0 && len(res.Removed) == 0 && len(res.Conflicts) == 0 && len(res.SkippedTargets) == 0 {
 				a.line("변경 없음")
 			}
 		})
@@ -113,26 +177,48 @@ func (a *app) skillCommand() *cobra.Command {
 	}
 	toggle := func(use, short string, on bool) *cobra.Command {
 		cmd := &cobra.Command{Use: use + " SKILL...", Short: short, Args: cobra.MinimumNArgs(1),
-			Long: "스킬은 묶음/이름으로 지정합니다. 이름이 하나뿐이면 이름만 써도 되고, \"묶음/*\"로 묶음 전체를 지정할 수 있습니다."}
+			Long: "현재 기기의 스킬 선택을 변경하고 동기화합니다. 스킬은 묶음/이름으로 지정하며, --target으로 특정 설치 위치(agents, claude, gemini 또는 경로)만 포함·제외할 수 있습니다."}
 		replace := false
-		if on {
-			cmd.Flags().BoolVar(&replace, "replace", false, "같은 이름으로 이미 있는 항목을 옮겨 두고 켜기")
-		}
+		targetFlag := ""
+		cmd.Flags().StringVar(&targetFlag, "target", "", "특정 설치 위치만 포함·제외 (예: agents, claude, gemini 또는 경로)")
+		cmd.Flags().BoolVar(&replace, "replace", false, "기존 항목이나 직접 수정된 파일을 옮겨 두고 반영")
 		cmd.RunE = func(c *cobra.Command, args []string) error {
-			b, resolved, err := a.open(c.Context(), c)
+			for _, arg := range args {
+				if strings.TrimSpace(arg) == "" {
+					return fmt.Errorf("비어 있는 스킬 ID는 지정할 수 없습니다")
+				}
+			}
+			if c.Flags().Changed("target") && strings.TrimSpace(targetFlag) == "" {
+				return fmt.Errorf("설치 위치를 지정하세요 (예: agents, claude, gemini 또는 경로)")
+			}
+			targetKey, err := client.ResolveTargetKey(targetFlag)
 			if err != nil {
 				return err
 			}
-			skills, err := b.SkillSet(c.Context(), args, on, replace)
+			b, _, err := a.open(c.Context(), c)
 			if err != nil {
+				return err
+			}
+			res, err := b.ToggleDeviceSkills(c.Context(), protocol.DeviceSkillToggleRequest{
+				Patterns: args,
+				Target:   targetKey,
+				On:       on,
+				Replace:  replace,
+			})
+			if err != nil {
+				var pe *protocol.Error
+				if errors.As(err, &pe) && len(pe.Conflicts) > 0 {
+					return run(fmt.Errorf("%s (--replace로 덮어쓰기): %s", pe.Message, strings.Join(pe.Conflicts, ", ")))
+				}
 				return run(err)
 			}
-			syncRes, serr := client.SyncSkills(c.Context(), resolved, b, replace)
-			if serr == nil && len(syncRes.Conflicts) > 0 && on && !replace {
-				return run(fmt.Errorf("같은 이름의 항목이 이미 있습니다 (--replace로 덮어쓰기): %s", strings.Join(syncRes.Conflicts, ", ")))
+			prefix := map[bool]string{true: "켜짐", false: "꺼짐"}[on]
+			targetSuffix := ""
+			if targetKey != "" {
+				targetSuffix = " [" + targetKey + "]"
 			}
-			for _, skill := range skills {
-				a.line("%s: %s", map[bool]string{true: "켜짐", false: "꺼짐"}[on], skill.ID)
+			for _, skill := range res.Skills {
+				a.line("%s%s: %s", prefix, targetSuffix, skill.ID)
 			}
 			return nil
 		}

@@ -67,6 +67,11 @@ type Backend interface {
 	SkillResolve(ctx context.Context, source, action string) error
 	SkillManifest(ctx context.Context) ([]SkillManifestEntry, error)
 	SkillBundle(ctx context.Context, ids []string) ([]SkillBundleItem, error)
+	ListDevices(ctx context.Context) ([]DeviceInfo, error)
+	DeviceSkills(ctx context.Context, deviceID string) (*DeviceInfo, error)
+	ApplyDeviceSkills(ctx context.Context, req DeviceSkillApplyRequest) (*DeviceSkillApplyResult, error)
+	ToggleDeviceSkills(ctx context.Context, req DeviceSkillToggleRequest) (*DeviceSkillApplyResult, error)
+	CopyDeviceSkills(ctx context.Context, req DeviceSkillCopyRequest) (*DeviceSkillApplyResult, error)
 
 	ShareStatus(ctx context.Context) (*ShareStatus, error)
 	StartSharing(ctx context.Context) (*ShareStatus, error)
@@ -77,4 +82,8 @@ type Backend interface {
 
 	SubscribeRevision(ctx context.Context) (<-chan string, error)
 	Close() error
+}
+
+type LocalSkillSyncSetter interface {
+	SetLocalSkillSyncer(fn func(ctx context.Context, req RemoteSkillSyncRequest) (*SkillSyncResult, error))
 }

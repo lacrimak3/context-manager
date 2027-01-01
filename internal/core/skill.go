@@ -154,7 +154,7 @@ func skillDirs(root string, depth int) []string {
 	return found
 }
 
-func (h Home) Skills() ([]SkillSource, error) {
+func (h Home) CatalogSkills() ([]SkillSource, error) {
 	config, err := h.skillConfig()
 	if err != nil {
 		return nil, err
@@ -194,11 +194,34 @@ func (h Home) Skills() ([]SkillSource, error) {
 				skill.Problem = "같은 이름의 스킬이 이 묶음에 또 있습니다"
 			}
 			names[skill.Name] = true
-			skill.Enabled = contains(config.Enabled, skill.ID)
 			source.Skills = append(source.Skills, skill)
 		}
 	}
 	return sources, nil
+}
+
+func (h Home) SkillsForDevice(deviceID string) ([]SkillSource, error) {
+	sources, err := h.CatalogSkills()
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(deviceID) == "" {
+		return sources, nil
+	}
+	dev, _, err := h.DeviceConfig(deviceID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range sources {
+		for j := range sources[i].Skills {
+			sources[i].Skills[j].Enabled = contains(dev.Skills.Selected, sources[i].Skills[j].ID)
+		}
+	}
+	return sources, nil
+}
+
+func (h Home) Skills() ([]SkillSource, error) {
+	return h.SkillsForDevice(HostDeviceID)
 }
 
 func matchSkills(sources []SkillSource, patterns []string) ([]Skill, error) {
@@ -213,7 +236,7 @@ func matchSkills(sources []SkillSource, patterns []string) ([]Skill, error) {
 			}
 		}
 		if len(matched) == 0 {
-			return nil, errf("스킬을 찾을 수 없습니다: %s", pattern)
+			return nil, errf("%w: 스킬을 찾을 수 없습니다: %s", ErrNotFound, pattern)
 		}
 		if len(matched) > 1 && !strings.HasSuffix(pattern, "/*") {
 			ids := []string{}
@@ -233,49 +256,32 @@ func (h Home) SkillSet(patterns []string, on, replace bool) ([]Skill, error) {
 		return nil, err
 	}
 	defer unlock()
-	sources, err := h.Skills()
+	skills, err := h.ResolveSkillPatterns(patterns)
 	if err != nil {
 		return nil, err
 	}
-	skills, err := matchSkills(sources, patterns)
+	df, err := h.loadDevicesMigratedLocked()
 	if err != nil {
 		return nil, err
 	}
-	config, err := h.skillConfig()
-	if err != nil {
+	dev := df.Devices[HostDeviceID]
+	if dev.Name == "" {
+		dev.Name = defaultHostDeviceName()
+	}
+	ids := make([]string, 0, len(skills))
+	for _, sk := range skills {
+		if on && sk.Problem != "" {
+			return nil, errf("%s: %s", sk.ID, sk.Problem)
+		}
+		ids = append(ids, sk.ID)
+	}
+	next := ApplySkillToggle(dev.Skills, ids, "", on)
+	if _, err := h.ValidateDeviceSkillsChange(dev.Skills, next, nil); err != nil {
 		return nil, err
 	}
-	for _, skill := range skills {
-		if on && skill.Problem != "" {
-			return nil, errf("%s: %s", skill.ID, skill.Problem)
-		}
-		if on {
-			config.Enabled = appendUnique(config.Enabled, skill.ID)
-		} else {
-			kept := []string{}
-			for _, id := range config.Enabled {
-				if id != skill.ID {
-					kept = append(kept, id)
-				}
-			}
-			config.Enabled = kept
-		}
-	}
-	if on {
-		seen := map[string]string{}
-		for _, source := range sources {
-			for _, skill := range source.Skills {
-				if !contains(config.Enabled, skill.ID) {
-					continue
-				}
-				if other, dup := seen[skill.Name]; dup && other != skill.ID {
-					return nil, errf("%w: 같은 이름의 스킬이 둘 켜져 있습니다: %s (%s, %s)", ErrSkillConflict, skill.Name, other, skill.ID)
-				}
-				seen[skill.Name] = skill.ID
-			}
-		}
-	}
-	if err := h.saveSkillConfig(config); err != nil {
+	dev.Skills = NormalizeDeviceSkillsConfig(next)
+	df.Devices[HostDeviceID] = dev
+	if err := h.saveDevicesLocked(df); err != nil {
 		return nil, err
 	}
 	return skills, nil
@@ -376,6 +382,9 @@ func (h Home) SkillRemove(source string) error {
 		return err
 	}
 	if err := h.saveSkillConfig(config); err != nil {
+		return err
+	}
+	if err := h.pruneSourceFromDevicesLocked(source); err != nil {
 		return err
 	}
 	_, err = h.CheckSkillUpdates()
@@ -529,6 +538,11 @@ func (h Home) SkillResolve(source, action string) error {
 	if err != nil {
 		return err
 	}
+	if action == "apply" {
+		if err := h.pruneMissingFromDevicesLocked(); err != nil {
+			return err
+		}
+	}
 	_, err = h.CheckSkillUpdates()
 	return err
 }
@@ -561,40 +575,47 @@ type SkillForkResult struct {
 	Absolute string `json:"absolute_path"`
 }
 
-func (h Home) SkillFork(pattern string) (SkillForkResult, error) {
+func (h Home) SkillForkCopy(pattern string) (Skill, SkillForkResult, error) {
 	unlock, err := h.Lock()
 	if err != nil {
-		return SkillForkResult{}, err
+		return Skill{}, SkillForkResult{}, err
 	}
-	sources, err := h.Skills()
+	defer unlock()
+	sources, err := h.CatalogSkills()
 	if err != nil {
-		unlock()
-		return SkillForkResult{}, err
+		return Skill{}, SkillForkResult{}, err
 	}
 	skills, err := matchSkills(sources, []string{pattern})
 	if err == nil && (len(skills) != 1 || skills[0].Source == "own") {
 		err = errf("받아 온 스킬 하나를 지정하세요: %s", pattern)
 	}
 	if err != nil {
-		unlock()
-		return SkillForkResult{}, err
+		return Skill{}, SkillForkResult{}, err
 	}
 	skill := skills[0]
 	destination := "skills/own/" + skill.Name
 	if h.ownSkillTaken(skill.Name) {
-		unlock()
-		return SkillForkResult{}, errf("같은 이름의 스킬이 이미 있습니다: own/%s", skill.Name)
+		return Skill{}, SkillForkResult{}, errf("같은 이름의 스킬이 이미 있습니다: own/%s", skill.Name)
 	}
 	if err := os.CopyFS(h.path(destination), os.DirFS(h.path(skill.Path))); err != nil {
-		unlock()
-		return SkillForkResult{}, err
+		return Skill{}, SkillForkResult{}, err
 	}
-	err = h.commit("스킬 복사: "+skill.ID, destination)
-	unlock()
+	if err := h.commit("스킬 복사: "+skill.ID, destination); err != nil {
+		return Skill{}, SkillForkResult{}, err
+	}
+	return skill, SkillForkResult{Path: destination, Absolute: h.path(destination)}, nil
+}
+
+func (h Home) SkillFork(pattern string) (SkillForkResult, error) {
+	dev, _, err := h.DeviceConfig(HostDeviceID)
 	if err != nil {
 		return SkillForkResult{}, err
 	}
-	if skill.Enabled {
+	skill, res, err := h.SkillForkCopy(pattern)
+	if err != nil {
+		return SkillForkResult{}, err
+	}
+	if contains(dev.Skills.Selected, skill.ID) {
 		if _, err := h.SkillSet([]string{skill.ID}, false, false); err != nil {
 			return SkillForkResult{}, err
 		}
@@ -602,5 +623,5 @@ func (h Home) SkillFork(pattern string) (SkillForkResult, error) {
 			return SkillForkResult{}, err
 		}
 	}
-	return SkillForkResult{Path: destination, Absolute: h.path(destination)}, nil
+	return res, nil
 }
