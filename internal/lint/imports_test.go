@@ -25,40 +25,45 @@ func TestImportBoundaries(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
 		t.Fatalf("module root not found from %s", root)
 	}
+	for _, legacy := range []string{"internal/protocol", "internal/host", "internal/transport"} {
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(legacy))); !os.IsNotExist(err) {
+			t.Fatalf("legacy package directory must not exist: %s", legacy)
+		}
+	}
 	rules := []boundaryRule{
 		{
 			dir:           "internal/store",
-			forbiddenPkgs: []string{"ctm/internal/okf", "ctm/internal/core", "ctm/internal/plugins", "ctm/internal/protocol", "ctm/internal/host", "ctm/internal/client", "ctm/internal/server", "ctm/internal/api"},
+			forbiddenPkgs: []string{"ctm/internal/okf", "ctm/internal/core", "ctm/internal/plugins", "ctm/internal/api", "ctm/internal/client", "ctm/internal/cli", "ctm/internal/web", "ctm/internal/server"},
 		},
 		{
 			dir:           "internal/okf",
-			forbiddenPkgs: []string{"ctm/internal/store", "ctm/internal/core", "ctm/internal/plugins", "ctm/internal/protocol", "ctm/internal/host", "ctm/internal/client", "ctm/internal/server", "ctm/internal/api"},
-		},
-		{
-			dir:           "internal/protocol",
-			forbiddenPkgs: []string{"ctm/internal/store", "ctm/internal/okf", "ctm/internal/core", "ctm/internal/plugins", "ctm/internal/host", "ctm/internal/client", "ctm/internal/server", "ctm/internal/cli", "ctm/internal/web", "ctm/internal/api"},
+			forbiddenPkgs: []string{"ctm/internal/store", "ctm/internal/core", "ctm/internal/plugins", "ctm/internal/api", "ctm/internal/client", "ctm/internal/cli", "ctm/internal/web", "ctm/internal/server"},
 		},
 		{
 			dir:           "internal/core",
-			forbiddenPkgs: []string{"ctm/internal/plugins", "ctm/internal/cli", "ctm/internal/web", "ctm/internal/protocol", "ctm/internal/host", "ctm/internal/client", "ctm/internal/server", "ctm/internal/api"},
+			forbiddenPkgs: []string{"ctm/internal/plugins", "ctm/internal/api", "ctm/internal/client", "ctm/internal/cli", "ctm/internal/web", "ctm/internal/server"},
 		},
 		{
 			dir:               "internal/api",
-			forbiddenPkgs:     []string{"ctm/internal/store", "ctm/internal/okf", "ctm/internal/plugins", "ctm/internal/protocol", "ctm/internal/host", "ctm/internal/client", "ctm/internal/server", "ctm/internal/cli", "ctm/internal/web"},
+			forbiddenPkgs:     []string{"ctm/internal/store", "ctm/internal/okf", "ctm/internal/plugins", "ctm/internal/client", "ctm/internal/cli", "ctm/internal/web", "ctm/internal/server"},
 			onlyCoreAndStdlib: true,
 		},
 		{
 			dir:           "internal/client",
-			forbiddenPkgs: []string{"ctm/internal/plugins", "ctm/internal/core", "ctm/internal/store", "ctm/internal/okf", "ctm/internal/protocol", "ctm/internal/host", "ctm/internal/server", "ctm/internal/cli", "ctm/internal/web"},
+			forbiddenPkgs: []string{"ctm/internal/store", "ctm/internal/okf", "ctm/internal/core", "ctm/internal/plugins", "ctm/internal/cli", "ctm/internal/web", "ctm/internal/server"},
 		},
 		{
 			dir:           "internal/cli",
-			forbiddenPkgs: []string{"ctm/internal/plugins", "ctm/internal/core", "ctm/internal/store", "ctm/internal/okf", "ctm/internal/protocol", "ctm/internal/host", "ctm/internal/server"},
+			forbiddenPkgs: []string{"ctm/internal/store", "ctm/internal/okf", "ctm/internal/core", "ctm/internal/plugins", "ctm/internal/server"},
 		},
 		{
 			dir:           "internal/web",
-			forbiddenPkgs: []string{"ctm/internal/store", "ctm/internal/okf", "ctm/internal/core", "ctm/internal/plugins", "ctm/internal/protocol", "ctm/internal/host", "ctm/internal/client", "ctm/internal/server", "ctm/internal/cli", "ctm/internal/api"},
+			forbiddenPkgs: []string{"ctm/internal/store", "ctm/internal/okf", "ctm/internal/core", "ctm/internal/plugins", "ctm/internal/api", "ctm/internal/client", "ctm/internal/cli", "ctm/internal/server"},
 			forbidStdYAML: true,
+		},
+		{
+			dir:           "internal/server",
+			forbiddenPkgs: []string{"ctm/internal/store", "ctm/internal/okf", "ctm/internal/plugins", "ctm/internal/client", "ctm/internal/cli"},
 		},
 	}
 	violations := []string{}
