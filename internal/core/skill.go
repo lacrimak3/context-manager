@@ -289,7 +289,7 @@ func (h Home) SkillSet(patterns []string, on, replace bool) ([]Skill, error) {
 
 var sourceName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 var shorthand = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$`)
-var skillName = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+var skillName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 
 func (h Home) SkillAdd(url, name string) (*SkillSource, error) {
 	url = strings.TrimSpace(url)
@@ -606,22 +606,26 @@ func (h Home) SkillForkCopy(pattern string) (Skill, SkillForkResult, error) {
 	return skill, SkillForkResult{Path: destination, Absolute: h.path(destination)}, nil
 }
 
-func (h Home) SkillFork(pattern string) (SkillForkResult, error) {
-	dev, _, err := h.DeviceConfig(HostDeviceID)
+func (h Home) SkillForkForDevice(deviceID, pattern string) (SkillForkResult, error) {
+	if strings.TrimSpace(deviceID) == "" {
+		deviceID = HostDeviceID
+	}
+	srcSkill, res, err := h.SkillForkCopy(pattern)
 	if err != nil {
 		return SkillForkResult{}, err
 	}
-	skill, res, err := h.SkillForkCopy(pattern)
-	if err != nil {
-		return SkillForkResult{}, err
-	}
-	if contains(dev.Skills.Selected, skill.ID) {
-		if _, err := h.SkillSet([]string{skill.ID}, false, false); err != nil {
-			return SkillForkResult{}, err
-		}
-		if _, err := h.SkillSet([]string{"own/" + skill.Name}, true, false); err != nil {
-			return SkillForkResult{}, err
+	dev, exists, derr := h.DeviceConfig(deviceID)
+	if derr == nil && exists {
+		nextCfg, changed := ReplaceSkillIDInConfig(dev.Skills, srcSkill.ID, "own/"+srcSkill.Name)
+		if changed {
+			if _, serr := h.SaveDeviceSkills(deviceID, dev.Name, nextCfg, nil); serr != nil {
+				return SkillForkResult{}, serr
+			}
 		}
 	}
 	return res, nil
+}
+
+func (h Home) SkillFork(pattern string) (SkillForkResult, error) {
+	return h.SkillForkForDevice(HostDeviceID, pattern)
 }

@@ -1,7 +1,6 @@
 package store
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,8 +16,8 @@ var (
 )
 
 type ConflictError struct {
-	Message   string
-	Conflicts []string
+	Message   string   `json:"message,omitempty"`
+	Conflicts []string `json:"conflicts,omitempty"`
 }
 
 func (e *ConflictError) Error() string {
@@ -49,9 +48,33 @@ func (o Optional[T]) Get() (T, bool) {
 	return o.Value, o.Set
 }
 
+func (o Optional[T]) MarshalJSON() ([]byte, error) {
+	if !o.Set {
+		return []byte(`{"set":false}`), nil
+	}
+	return json.Marshal(struct {
+		Set   bool `json:"set"`
+		Value T    `json:"value"`
+	}{Set: true, Value: o.Value})
+}
+
 func (o *Optional[T]) UnmarshalJSON(data []byte) error {
-	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
 		*o = Optional[T]{}
+		return nil
+	}
+	var probe struct {
+		Set   *bool `json:"set"`
+		Value T     `json:"value"`
+	}
+	if strings.HasPrefix(trimmed, "{") && json.Unmarshal(data, &probe) == nil && probe.Set != nil {
+		if !*probe.Set {
+			*o = Optional[T]{}
+			return nil
+		}
+		o.Set = true
+		o.Value = probe.Value
 		return nil
 	}
 	var v T

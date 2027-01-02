@@ -2,9 +2,11 @@ package core
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"sort"
 	"strings"
+	"time"
 )
 
 const (
@@ -25,8 +27,9 @@ type DeviceSkillsConfig struct {
 }
 
 type DeviceConfig struct {
-	Name   string             `json:"name,omitempty"`
-	Skills DeviceSkillsConfig `json:"skills"`
+	Name         string             `json:"name,omitempty"`
+	Skills       DeviceSkillsConfig `json:"skills"`
+	LastSyncedAt string             `json:"last_synced_at,omitempty"`
 }
 
 type DevicesFile struct {
@@ -462,14 +465,152 @@ func (h Home) SaveDeviceSkills(deviceID, deviceName string, cfg DeviceSkillsConf
 		name = defaultHostDeviceName()
 	}
 	updated := DeviceConfig{
-		Name:   name,
-		Skills: NormalizeDeviceSkillsConfig(cfg),
+		Name:         name,
+		Skills:       NormalizeDeviceSkillsConfig(cfg),
+		LastSyncedAt: existing.LastSyncedAt,
 	}
 	df.Devices[deviceID] = updated
 	if err := h.saveDevicesLocked(df); err != nil {
 		return DeviceConfig{}, err
 	}
 	return updated, nil
+}
+
+func (h Home) MarkDeviceSynced(deviceID string, at time.Time) error {
+	if strings.TrimSpace(deviceID) == "" {
+		deviceID = HostDeviceID
+	}
+	if at.IsZero() {
+		at = time.Now().UTC()
+	} else {
+		at = at.UTC()
+	}
+	unlock, err := h.Lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	df, err := h.loadDevicesMigratedLocked()
+	if err != nil {
+		return err
+	}
+	dev := df.Devices[deviceID]
+	if dev.Name == "" && deviceID == HostDeviceID {
+		dev.Name = defaultHostDeviceName()
+	}
+	dev.Skills = NormalizeDeviceSkillsConfig(dev.Skills)
+	dev.LastSyncedAt = at.Format(time.RFC3339)
+	df.Devices[deviceID] = dev
+	return h.saveDevicesLocked(df)
+}
+
+func ReplaceSkillIDInConfig(cfg DeviceSkillsConfig, oldID, newID string) (DeviceSkillsConfig, bool) {
+	changed := false
+	nextSelected := make([]string, len(cfg.Selected))
+	for i, id := range cfg.Selected {
+		if id == oldID {
+			nextSelected[i] = newID
+			changed = true
+		} else {
+			nextSelected[i] = id
+		}
+	}
+	nextTargets := map[string]SkillTargetOverride{}
+	for tk, ov := range cfg.Targets {
+		inc := make([]string, len(ov.Include))
+		for i, id := range ov.Include {
+			if id == oldID {
+				inc[i] = newID
+				changed = true
+			} else {
+				inc[i] = id
+			}
+		}
+		exc := make([]string, len(ov.Exclude))
+		for i, id := range ov.Exclude {
+			if id == oldID {
+				exc[i] = newID
+				changed = true
+			} else {
+				exc[i] = id
+			}
+		}
+		nextTargets[tk] = SkillTargetOverride{Include: inc, Exclude: exc}
+	}
+	return NormalizeDeviceSkillsConfig(DeviceSkillsConfig{
+		Selected: nextSelected,
+		Targets:  nextTargets,
+	}), changed
+}
+
+func (h Home) ToggleDeviceSkills(deviceID, deviceName string, patterns []string, target string, on bool) (DeviceConfig, []Skill, error) {
+	if strings.TrimSpace(deviceID) == "" {
+		deviceID = HostDeviceID
+	}
+	if len(patterns) == 0 {
+		return DeviceConfig{}, nil, errf("스킬을 지정하세요")
+	}
+	for _, p := range patterns {
+		if strings.TrimSpace(p) == "" {
+			return DeviceConfig{}, nil, errf("비어 있는 스킬 ID는 지정할 수 없습니다")
+		}
+	}
+	unlock, err := h.Lock()
+	if err != nil {
+		return DeviceConfig{}, nil, err
+	}
+	defer unlock()
+	df, err := h.loadDevicesMigratedLocked()
+	if err != nil {
+		return DeviceConfig{}, nil, err
+	}
+	existing := df.Devices[deviceID]
+	existingIDs := skillIDsInConfig(existing.Skills)
+	sources, err := h.CatalogSkills()
+	if err != nil {
+		return DeviceConfig{}, nil, err
+	}
+	ids := make([]string, 0, len(patterns))
+	matched := make([]Skill, 0, len(patterns))
+	for _, pattern := range patterns {
+		skills, rerr := matchSkills(sources, []string{pattern})
+		if rerr != nil {
+			if !on && errors.Is(rerr, ErrNotFound) && existingIDs[pattern] {
+				ids = append(ids, pattern)
+				matched = append(matched, Skill{ID: pattern})
+				continue
+			}
+			return DeviceConfig{}, nil, rerr
+		}
+		for _, sk := range skills {
+			if on && sk.Problem != "" {
+				return DeviceConfig{}, nil, errf("%s: %s", sk.ID, sk.Problem)
+			}
+			ids = append(ids, sk.ID)
+			matched = append(matched, sk)
+		}
+	}
+	candidate := ApplySkillToggle(existing.Skills, ids, target, on)
+	if _, err := h.ValidateDeviceSkillsChange(existing.Skills, candidate, nil); err != nil {
+		return DeviceConfig{}, nil, err
+	}
+	name := strings.TrimSpace(deviceName)
+	if name == "" {
+		name = existing.Name
+	}
+	if name == "" && deviceID == HostDeviceID {
+		name = defaultHostDeviceName()
+	}
+	updated := DeviceConfig{
+		Name:         name,
+		Skills:       NormalizeDeviceSkillsConfig(candidate),
+		LastSyncedAt: existing.LastSyncedAt,
+	}
+	df.Devices[deviceID] = updated
+	if err := h.saveDevicesLocked(df); err != nil {
+		return DeviceConfig{}, nil, err
+	}
+	return updated, matched, nil
 }
 
 func (h Home) pruneMissingFromDevicesLocked() error {

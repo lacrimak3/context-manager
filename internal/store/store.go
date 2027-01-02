@@ -145,8 +145,8 @@ func (s Store) Workspaces() ([]string, error) {
 }
 
 type Scope struct {
-	All    bool
-	Spaces []string
+	All    bool     `json:"all,omitempty"`
+	Spaces []string `json:"spaces,omitempty"`
 }
 
 func (sc Scope) Includes(space string) bool {
@@ -273,8 +273,8 @@ type Doc struct {
 	Base    string         `json:"base,omitempty"`
 	MetaErr string         `json:"meta_error,omitempty"`
 
-	Source string `json:"-"`
-	Body   string `json:"-"`
+	Source string `json:"source,omitempty"`
+	Body   string `json:"body,omitempty"`
 }
 
 func LineCount(source string) int {

@@ -18,21 +18,21 @@ import (
 const DefaultSearchLimit = 20
 
 type SearchOptions struct {
-	Query             string
-	Scope             Scope
-	Types             []string
-	Trust             string
-	Tags              []string
-	Status            string
-	Meta              map[string][]string
-	MetaExists        []string
-	IncludeDone       bool
-	IncludeDeprecated bool
-	Limit             int
-	AllTerms          bool
-	ExpandHops        int
-	ExtraFilter       func(Doc) bool
-	ScoreMultiplier   func(Doc) float64
+	Query             string              `json:"query,omitempty"`
+	Scope             Scope               `json:"scope"`
+	Types             []string            `json:"types,omitempty"`
+	Trust             string              `json:"trust,omitempty"`
+	Tags              []string            `json:"tags,omitempty"`
+	Status            string              `json:"status,omitempty"`
+	Meta              map[string][]string `json:"meta,omitempty"`
+	MetaExists        []string            `json:"meta_exists,omitempty"`
+	IncludeDone       bool                `json:"include_done,omitempty"`
+	IncludeDeprecated bool                `json:"include_deprecated,omitempty"`
+	Limit             int                 `json:"limit,omitempty"`
+	AllTerms          bool                `json:"all_terms,omitempty"`
+	ExpandHops        int                 `json:"expand_hops,omitempty"`
+	ExtraFilter       func(Doc) bool      `json:"-"`
+	ScoreMultiplier   func(Doc) float64   `json:"-"`
 }
 
 type ParsedSearch struct {
@@ -63,11 +63,11 @@ type SuggestItem struct {
 }
 
 type SuggestOptions struct {
-	Scope  Scope
-	Field  string
-	Key    string
-	Prefix string
-	Limit  int
+	Scope  Scope  `json:"scope"`
+	Field  string `json:"field"`
+	Key    string `json:"key,omitempty"`
+	Prefix string `json:"prefix,omitempty"`
+	Limit  int    `json:"limit,omitempty"`
 }
 
 var standardMetaKeys = map[string]bool{
@@ -884,15 +884,15 @@ func (s Store) Search(opts SearchOptions) (SearchResult, []Doc, error) {
 }
 
 type ListOptions struct {
-	Scope          Scope
-	Dir            string
-	Types          []string
-	Status         string
-	Tags           []string
-	Meta           map[string][]string
-	Recursive      bool
-	ExtraFilter    func(Doc) bool
-	HasExtraFilter bool
+	Scope          Scope               `json:"scope"`
+	Dir            string              `json:"dir,omitempty"`
+	Types          []string            `json:"types,omitempty"`
+	Status         string              `json:"status,omitempty"`
+	Tags           []string            `json:"tags,omitempty"`
+	Meta           map[string][]string `json:"meta,omitempty"`
+	Recursive      bool                `json:"recursive,omitempty"`
+	ExtraFilter    func(Doc) bool      `json:"-"`
+	HasExtraFilter bool                `json:"-"`
 }
 
 type FolderEntry struct {

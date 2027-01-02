@@ -75,14 +75,56 @@ type NeighborsResult struct {
 }
 
 type DocDetail struct {
-	Doc              *Doc
-	Space            string
-	SupersededTarget string
-	Outgoing         []Neighbor
-	Backlinks        []Neighbor
-	Inspect          []InspectResult
-	Editable         bool
-	EditReason       string
+	Doc              *Doc            `json:"doc"`
+	Space            string          `json:"space"`
+	SupersededTarget string          `json:"superseded_target,omitempty"`
+	Outgoing         []Neighbor      `json:"outgoing"`
+	Backlinks        []Neighbor      `json:"backlinks"`
+	Inspect          []InspectResult `json:"inspect,omitempty"`
+	Editable         bool            `json:"editable"`
+	EditReason       string          `json:"edit_reason,omitempty"`
+}
+
+func (d *Doc) ExtractSection(heading string) (string, bool) {
+	want := strings.TrimSpace(heading)
+	if d == nil || want == "" {
+		return "", false
+	}
+	lines := strings.Split(strings.ReplaceAll(d.Body, "\r\n", "\n"), "\n")
+	fenced := false
+	foundLevel := 0
+	var out []string
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			fenced = !fenced
+		}
+		if !fenced && strings.HasPrefix(trimmed, "#") {
+			hashes := 0
+			for hashes < len(trimmed) && trimmed[hashes] == '#' {
+				hashes++
+			}
+			if hashes >= 1 && hashes <= 6 && hashes < len(trimmed) && trimmed[hashes] == ' ' {
+				title := strings.TrimSpace(trimmed[hashes+1:])
+				if foundLevel > 0 {
+					if hashes <= foundLevel {
+						break
+					}
+				} else if strings.EqualFold(title, want) {
+					foundLevel = hashes
+					out = append(out, line)
+					continue
+				}
+			}
+		}
+		if foundLevel > 0 {
+			out = append(out, line)
+		}
+	}
+	if foundLevel == 0 {
+		return "", false
+	}
+	return strings.TrimSpace(strings.Join(out, "\n")), true
 }
 
 func (d *DocDetail) BacklinkPaths() []string {
@@ -1249,6 +1291,8 @@ type Summary struct {
 	SharedIndexPath string    `json:"shared_index_path"`
 	Entry           *EntryDoc `json:"entry,omitempty"`
 }
+
+type StartSummary = Summary
 
 func (h Home) Start(space string) (*Summary, error) {
 	if space == "" {

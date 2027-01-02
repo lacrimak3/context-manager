@@ -11,9 +11,10 @@ import (
 )
 
 type boundaryRule struct {
-	dir           string
-	forbiddenPkgs []string
-	forbidStdYAML bool
+	dir               string
+	forbiddenPkgs     []string
+	forbidStdYAML     bool
+	onlyCoreAndStdlib bool
 }
 
 func TestImportBoundaries(t *testing.T) {
@@ -27,19 +28,24 @@ func TestImportBoundaries(t *testing.T) {
 	rules := []boundaryRule{
 		{
 			dir:           "internal/store",
-			forbiddenPkgs: []string{"ctm/internal/okf", "ctm/internal/core", "ctm/internal/plugins", "ctm/internal/protocol", "ctm/internal/host", "ctm/internal/client", "ctm/internal/server"},
+			forbiddenPkgs: []string{"ctm/internal/okf", "ctm/internal/core", "ctm/internal/plugins", "ctm/internal/protocol", "ctm/internal/host", "ctm/internal/client", "ctm/internal/server", "ctm/internal/api"},
 		},
 		{
 			dir:           "internal/okf",
-			forbiddenPkgs: []string{"ctm/internal/store", "ctm/internal/core", "ctm/internal/plugins", "ctm/internal/protocol", "ctm/internal/host", "ctm/internal/client", "ctm/internal/server"},
+			forbiddenPkgs: []string{"ctm/internal/store", "ctm/internal/core", "ctm/internal/plugins", "ctm/internal/protocol", "ctm/internal/host", "ctm/internal/client", "ctm/internal/server", "ctm/internal/api"},
 		},
 		{
 			dir:           "internal/protocol",
-			forbiddenPkgs: []string{"ctm/internal/store", "ctm/internal/okf", "ctm/internal/core", "ctm/internal/plugins", "ctm/internal/host", "ctm/internal/client", "ctm/internal/server", "ctm/internal/cli", "ctm/internal/web"},
+			forbiddenPkgs: []string{"ctm/internal/store", "ctm/internal/okf", "ctm/internal/core", "ctm/internal/plugins", "ctm/internal/host", "ctm/internal/client", "ctm/internal/server", "ctm/internal/cli", "ctm/internal/web", "ctm/internal/api"},
 		},
 		{
 			dir:           "internal/core",
-			forbiddenPkgs: []string{"ctm/internal/plugins", "ctm/internal/cli", "ctm/internal/web", "ctm/internal/protocol", "ctm/internal/host", "ctm/internal/client", "ctm/internal/server"},
+			forbiddenPkgs: []string{"ctm/internal/plugins", "ctm/internal/cli", "ctm/internal/web", "ctm/internal/protocol", "ctm/internal/host", "ctm/internal/client", "ctm/internal/server", "ctm/internal/api"},
+		},
+		{
+			dir:               "internal/api",
+			forbiddenPkgs:     []string{"ctm/internal/store", "ctm/internal/okf", "ctm/internal/plugins", "ctm/internal/protocol", "ctm/internal/host", "ctm/internal/client", "ctm/internal/server", "ctm/internal/cli", "ctm/internal/web"},
+			onlyCoreAndStdlib: true,
 		},
 		{
 			dir:           "internal/cli",
@@ -140,6 +146,10 @@ func findForbiddenImports(filename, src string, rule boundaryRule) []string {
 			found = append(found, importPath)
 			continue
 		}
+		if rule.onlyCoreAndStdlib && !isCoreOrStdlibImport(importPath) {
+			found = append(found, importPath)
+			continue
+		}
 		for _, prefix := range rule.forbiddenPkgs {
 			if importPath == prefix || strings.HasPrefix(importPath, prefix+"/") {
 				found = append(found, importPath)
@@ -148,6 +158,17 @@ func findForbiddenImports(filename, src string, rule boundaryRule) []string {
 		}
 	}
 	return found
+}
+
+func isCoreOrStdlibImport(importPath string) bool {
+	if importPath == "ctm/internal/core" {
+		return true
+	}
+	if strings.HasPrefix(importPath, "ctm/") {
+		return false
+	}
+	first, _, _ := strings.Cut(importPath, "/")
+	return !strings.Contains(first, ".")
 }
 
 func isForbiddenAdapterImport(importPath string) bool {

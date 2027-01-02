@@ -25,3 +25,35 @@ func CorrectGuide(workspace string) string { return Guide("correct", workspace) 
 func Setup() string {
 	return strings.TrimSpace(SetupGlobal()) + "\n\n---\n\n" + strings.TrimSpace(SetupWorkspace()) + "\n"
 }
+
+type HelpPage struct {
+	Command string `json:"command"`
+	Title   string `json:"title,omitempty"`
+	Group   string `json:"group,omitempty"`
+	Parent  string `json:"parent,omitempty"`
+	Plugin  string `json:"plugin,omitempty"`
+	Guide   string `json:"-"`
+	Content string `json:"content"`
+}
+
+type BuiltinGuidesResult struct {
+	Setup          string `json:"setup"`
+	SetupGlobal    string `json:"setup_global"`
+	SetupWorkspace string `json:"setup_workspace"`
+	StartGuide     string `json:"start_guide"`
+	CorrectGuide   string `json:"correct_guide"`
+	DistillGuide   string `json:"distill_guide"`
+	CurateGuide    string `json:"curate_guide"`
+}
+
+func (h Home) BuiltinGuides(workspace string) BuiltinGuidesResult {
+	return BuiltinGuidesResult{
+		Setup:          Setup(),
+		SetupGlobal:    SetupGlobal(),
+		SetupWorkspace: SetupWorkspace(),
+		StartGuide:     Guide("start", workspace),
+		CorrectGuide:   CorrectGuide(workspace),
+		DistillGuide:   DistillGuide(workspace),
+		CurateGuide:    CurateGuide(workspace),
+	}
+}
