@@ -15,6 +15,7 @@ import (
 
 	"ctm/internal/api"
 	"ctm/internal/client"
+	"ctm/internal/updater"
 	"ctm/internal/web"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -217,7 +218,17 @@ func newCommand(out, stderr io.Writer, cfg Config) (*cobra.Command, *app) {
 		Version:       api.Version,
 		SilenceUsage:  true,
 		SilenceErrors: true,
-		RunE:          func(*cobra.Command, []string) error { return fmt.Errorf("실행할 명령을 지정하세요") },
+		PersistentPreRun: func(cmd *cobra.Command, _ []string) {
+			if !a.cfg.AutoUpdate || cmd == nil {
+				return
+			}
+			switch cmd.Name() {
+			case "ctm", "serve", "server", "update", "help", "completion":
+				return
+			}
+			updater.MaybeSpawnBackground(api.Version, updater.DefaultInterval)
+		},
+		RunE: func(*cobra.Command, []string) error { return fmt.Errorf("실행할 명령을 지정하세요") },
 	}
 	root.SetOut(out)
 	root.SetErr(stderr)
@@ -999,6 +1010,7 @@ func newCommand(out, stderr io.Writer, cfg Config) (*cobra.Command, *app) {
 	var sBasePath string
 	var sPair bool
 	var sTTL string
+	var sNoAutoUpdate bool
 	serveCmd := &cobra.Command{
 		Use:     "serve",
 		Aliases: []string{"server"},
@@ -1020,12 +1032,13 @@ func newCommand(out, stderr io.Writer, cfg Config) (*cobra.Command, *app) {
 				return err
 			}
 			return run(a.cfg.RunServer(cmd.Context(), ServeOptions{
-				HomeDir:  homeDir,
-				Host:     sHost,
-				Port:     sPort,
-				BasePath: normalizedBase,
-				Pair:     sPair,
-				TTL:      sTTL,
+				HomeDir:      homeDir,
+				Host:         sHost,
+				Port:         sPort,
+				BasePath:     normalizedBase,
+				Pair:         sPair,
+				TTL:          sTTL,
+				NoAutoUpdate: sNoAutoUpdate,
 				OnReady: func(webURL string, ticket *api.PairingTicket) {
 					a.line("%s", webURL)
 					if ticket != nil && ticket.Code != "" {
@@ -1040,6 +1053,47 @@ func newCommand(out, stderr io.Writer, cfg Config) (*cobra.Command, *app) {
 	serveCmd.Flags().StringVar(&sBasePath, "base-path", "", "웹 경로 접두사")
 	serveCmd.Flags().BoolVar(&sPair, "pair", false, "시작 시 1회용 페어링 코드 발급·출력")
 	serveCmd.Flags().StringVar(&sTTL, "ttl", "", "페어링 코드 유효 기간 (예: 10m, 1h)")
+	serveCmd.Flags().BoolVar(&sNoAutoUpdate, "no-auto-update", false, "자동 업데이트 비활성화")
+
+	var updateCheck bool
+	var updateBackground bool
+	updateCmd := &cobra.Command{
+		Use:   "update",
+		Short: "최신 릴리스 확인 및 자동 업데이트",
+		Args:  cobra.NoArgs,
+	}
+	updateJSON := withJSON(updateCmd)
+	updateCmd.Flags().BoolVar(&updateCheck, "check", false, "설치하지 않고 최신 버전만 확인")
+	updateCmd.Flags().BoolVar(&updateBackground, "background", false, "백그라운드 자동 업데이트")
+	_ = updateCmd.Flags().MarkHidden("background")
+	updateCmd.RunE = func(cmd *cobra.Command, _ []string) error {
+		res, err := updater.Apply(cmd.Context(), updater.Options{
+			CurrentVersion: api.Version,
+			CheckOnly:      updateCheck,
+			NonBlocking:    updateBackground,
+		})
+		if updateBackground {
+			return nil
+		}
+		if err != nil {
+			return run(err)
+		}
+		return a.print(*updateJSON, res, func() {
+			if res.LatestVersion == "" {
+				a.line("게시된 릴리스가 없습니다 (현재 v%s)", res.CurrentVersion)
+				return
+			}
+			if !res.UpdateNeeded {
+				a.line("이미 최신 버전입니다 (v%s)", res.CurrentVersion)
+				return
+			}
+			if updateCheck {
+				a.line("업데이트 가능: v%s -> v%s", res.CurrentVersion, res.LatestVersion)
+				return
+			}
+			a.line("업데이트 완료: v%s -> v%s", res.CurrentVersion, res.LatestVersion)
+		})
+	}
 
 	var pairTTL string
 	var pairJSON bool
@@ -1387,7 +1441,7 @@ func newCommand(out, stderr io.Writer, cfg Config) (*cobra.Command, *app) {
 	assign("docs", writeCmd, verifyCmd, deprecateCmd, rmCmd, correctCmd, dedupCmd, distillCmd, curateCmd)
 	assign("skill", a.skillCommand())
 	assign("audit", validateCmd, syncCmd, historyCmd, revertCmd)
-	assign("system", serveCmd, pairCmd, connectCmd, disconnectCmd, a.bindCommand(), setup, info)
+	assign("system", serveCmd, pairCmd, connectCmd, disconnectCmd, a.bindCommand(), setup, updateCmd, info)
 
 	pluginCtx := PluginContext{
 		Out:       out,

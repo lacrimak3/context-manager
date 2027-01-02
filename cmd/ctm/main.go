@@ -36,7 +36,8 @@ func buildCLIConfig() cli.Config {
 	helpPages := cli.HelpPages(cli.Config{Plugins: entries})
 
 	return cli.Config{
-		Plugins: entries,
+		Plugins:    entries,
+		AutoUpdate: true,
 		OpenLocal: func(homeDir string) (*api.Client, error) {
 			h, err := core.Discover(homeDir)
 			if err != nil {
@@ -55,14 +56,15 @@ func buildCLIConfig() cli.Config {
 		},
 		RunServer: func(ctx context.Context, opts cli.ServeOptions) error {
 			return server.Run(ctx, server.Options{
-				HomeDir:  opts.HomeDir,
-				Host:     opts.Host,
-				Port:     opts.Port,
-				BasePath: opts.BasePath,
-				Pair:     opts.Pair,
-				TTL:      opts.TTL,
-				Registry: reg,
-				Help:     helpPages,
+				HomeDir:    opts.HomeDir,
+				Host:       opts.Host,
+				Port:       opts.Port,
+				BasePath:   opts.BasePath,
+				Pair:       opts.Pair,
+				TTL:        opts.TTL,
+				AutoUpdate: !opts.NoAutoUpdate,
+				Registry:   reg,
+				Help:       helpPages,
 				OnReady: func(webURL string, ticket *api.PairingTicket) {
 					if opts.OnReady != nil {
 						opts.OnReady(webURL, ticket)

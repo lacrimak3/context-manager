@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	Version               = "0.3.0"
+	Version               = "0.5.0"
 	OKFVersion            = okf.Version
 	KnowledgeRoot         = store.KnowledgeRoot
 	DefaultSearchLimit    = store.DefaultSearchLimit

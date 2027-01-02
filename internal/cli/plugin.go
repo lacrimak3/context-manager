@@ -27,17 +27,19 @@ type PluginEntry struct {
 }
 
 type ServeOptions struct {
-	HomeDir  string
-	Host     string
-	Port     int
-	BasePath string
-	Pair     bool
-	TTL      string
-	OnReady  func(webURL string, ticket *api.PairingTicket)
+	HomeDir      string
+	Host         string
+	Port         int
+	BasePath     string
+	Pair         bool
+	TTL          string
+	NoAutoUpdate bool
+	OnReady      func(webURL string, ticket *api.PairingTicket)
 }
 
 type Config struct {
-	Plugins   []PluginEntry
-	OpenLocal func(homeDir string) (*api.Client, error)
-	RunServer func(ctx context.Context, opts ServeOptions) error
+	Plugins    []PluginEntry
+	OpenLocal  func(homeDir string) (*api.Client, error)
+	RunServer  func(ctx context.Context, opts ServeOptions) error
+	AutoUpdate bool
 }

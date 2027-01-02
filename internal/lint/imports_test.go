@@ -65,6 +65,10 @@ func TestImportBoundaries(t *testing.T) {
 			dir:           "internal/server",
 			forbiddenPkgs: []string{"ctm/internal/store", "ctm/internal/okf", "ctm/internal/plugins", "ctm/internal/client", "ctm/internal/cli"},
 		},
+		{
+			dir:           "internal/updater",
+			forbiddenPkgs: []string{"ctm/internal/store", "ctm/internal/okf", "ctm/internal/core", "ctm/internal/plugins", "ctm/internal/api", "ctm/internal/client", "ctm/internal/cli", "ctm/internal/web", "ctm/internal/server"},
+		},
 	}
 	violations := []string{}
 	for _, rule := range rules {
