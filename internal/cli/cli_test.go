@@ -4,15 +4,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"ctm/internal/api"
 	"ctm/internal/cli"
-	"ctm/internal/client"
+	"ctm/internal/core"
 	"ctm/internal/plugins/defaults"
-	"ctm/internal/protocol"
 	"ctm/internal/server"
 )
 
@@ -24,7 +25,7 @@ func testCLIConfig(t *testing.T) cli.Config {
 		g := p.Guide()
 		e := cli.PluginEntry{
 			Name:  p.Name(),
-			Guide: protocol.GuideDoc{Name: g.Name, Title: g.Title, Description: g.Description, Content: g.Content},
+			Guide: api.GuideDoc{Name: g.Name, Title: g.Title, Description: g.Description, Content: g.Content},
 		}
 		if cp, ok := p.(cli.CommandPlugin); ok {
 			e.Command = cp
@@ -33,36 +34,31 @@ func testCLIConfig(t *testing.T) cli.Config {
 	}
 	return cli.Config{
 		Plugins: entries,
-		StartServer: func(homeDir string) error {
-			ctx, cancel := context.WithCancel(context.Background())
-			done := make(chan struct{})
-			t.Cleanup(func() {
-				cancel()
-				<-done
+		OpenLocal: func(homeDir string) (*api.Client, error) {
+			h, err := core.Discover(homeDir)
+			if err != nil {
+				return nil, err
+			}
+			h = h.WithPlugins(reg)
+			if err := h.Open(); err != nil {
+				return nil, err
+			}
+			srv := api.NewServer(api.ServerOptions{
+				Home:             h,
+				AllowLocalUnauth: true,
 			})
-			go func() {
-				defer close(done)
-				_ = server.Run(ctx, server.Options{
-					HomeDir:   homeDir,
-					WebHost:   "127.0.0.1",
-					WebPort:   0,
-					Autostart: true,
-					Registry:  reg,
-				})
-			}()
-			return nil
+			return api.NewLocalClient(srv), nil
 		},
-		RunServer: func(ctx context.Context, opts cli.ServerRunOptions) error {
+		RunServer: func(ctx context.Context, opts cli.ServeOptions) error {
 			return server.Run(ctx, server.Options{
-				HomeDir:   opts.HomeDir,
-				WebHost:   opts.WebHost,
-				WebPort:   opts.WebPort,
-				BasePath:  opts.BasePath,
-				Autostart: opts.Autostart,
-				Pair:      opts.Pair,
-				Temp:      opts.Temp,
-				TTL:       opts.TTL,
-				Registry:  reg,
+				HomeDir:  opts.HomeDir,
+				Host:     opts.Host,
+				Port:     opts.Port,
+				BasePath: opts.BasePath,
+				Pair:     opts.Pair,
+				TTL:      opts.TTL,
+				Registry: reg,
+				OnReady:  opts.OnReady,
 			})
 		},
 	}
@@ -80,7 +76,9 @@ func setup(t *testing.T) string {
 	root := t.TempDir()
 	t.Setenv("CTM_HOME", filepath.Join(root, "home"))
 	t.Setenv("CTM_SCOPE", "demo")
-	t.Setenv("CTM_HOSTS", filepath.Join(root, "hosts.json"))
+	t.Setenv("CTM_CLIENT_CONFIG", filepath.Join(root, "client.json"))
+	t.Setenv("CTM_SERVER", "")
+	t.Setenv("CTM_TOKEN", "")
 	t.Setenv("CTM_BINDINGS", filepath.Join(root, "bindings.json"))
 	t.Setenv("CTM_SKILLS_STATE", filepath.Join(root, "skills-state.json"))
 	t.Setenv("CTM_SKILL_TARGETS", filepath.Join(root, "agents"))
@@ -259,7 +257,6 @@ func TestHelpPagesSeparatesSkillsAndPlugins(t *testing.T) {
 	if !strings.Contains(helpOut, "스킬:") || !strings.Contains(helpOut, "플러그인:") || !strings.Contains(helpOut, "spec") || !strings.Contains(helpOut, "task") || strings.Contains(helpOut, "플러그인 · 스킬:") {
 		t.Fatalf("root help groups mismatch:\n%s", helpOut)
 	}
-	_ = client.LocalHostID
 	pages := cli.HelpPages(testCLIConfig(t))
 	var sawSkill, sawSpec, sawTask, sawTaskNext bool
 	for _, p := range pages {
@@ -290,5 +287,107 @@ func TestHelpPagesSeparatesSkillsAndPlugins(t *testing.T) {
 	}
 	if !sawSkill || !sawSpec || !sawTask || !sawTaskNext {
 		t.Fatalf("missing expected help pages: skill=%v spec=%v task=%v taskNext=%v", sawSkill, sawSpec, sawTask, sawTaskNext)
+	}
+}
+
+func TestStandaloneLocalExecutionWithoutServer(t *testing.T) {
+	setup(t)
+	if out := ok(t, "connect"); !strings.Contains(out, "로컬 단독 모드") {
+		t.Fatalf("expected standalone mode output, got:\n%s", out)
+	}
+	ok(t, "write", "standalone.md", "--by", "agent:test", "--title", "Standalone Note", "--body", "No background server needed.")
+	if out := ok(t, "read", "standalone.md"); !strings.Contains(out, "No background server needed.") {
+		t.Fatalf("read standalone failed:\n%s", out)
+	}
+	if out := ok(t, "search", "background server"); !strings.Contains(out, "standalone.md") {
+		t.Fatalf("search standalone failed:\n%s", out)
+	}
+}
+
+func TestRemoteCLIEndToEndFlow(t *testing.T) {
+	root := t.TempDir()
+	serverHome := filepath.Join(root, "server-home")
+	localHome := filepath.Join(root, "local-home")
+	agentsDir := filepath.Join(root, ".agents", "skills")
+	claudeDir := filepath.Join(root, ".claude", "skills")
+
+	t.Setenv("CTM_HOME", localHome)
+	t.Setenv("CTM_SCOPE", "remote-ws")
+	t.Setenv("CTM_CLIENT_CONFIG", filepath.Join(root, "client.json"))
+	t.Setenv("CTM_BINDINGS", filepath.Join(root, "bindings.json"))
+	t.Setenv("CTM_SKILLS_STATE", filepath.Join(root, "skills-state.json"))
+	t.Setenv("CTM_SKILL_TARGETS", strings.Join([]string{agentsDir, claudeDir}, string(os.PathListSeparator)))
+	t.Setenv("CTM_SERVER", "")
+	t.Setenv("CTM_TOKEN", "")
+
+	h := core.Home{Dir: serverHome}.WithPlugins(defaults.Registry())
+	if err := h.Open(); err != nil {
+		t.Fatal(err)
+	}
+	srv := api.NewServer(api.ServerOptions{
+		Home:             h,
+		AllowLocalUnauth: false,
+	})
+	defer srv.Close()
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	pairJSON := ok(t, "--home", serverHome, "pair", "--json")
+	var ticket api.PairingTicket
+	if err := json.Unmarshal([]byte(pairJSON), &ticket); err != nil {
+		t.Fatalf("pair --json unmarshal failed: %v\n%s", err, pairJSON)
+	}
+	if ticket.Code == "" {
+		t.Fatalf("expected non-empty pairing code: %+v", ticket)
+	}
+
+	connOut := ok(t, "connect", ts.URL, "--pair", ticket.Code, "--name", "remote-box")
+	if !strings.Contains(connOut, ts.URL) {
+		t.Fatalf("unexpected connect output:\n%s", connOut)
+	}
+	statusOut := ok(t, "connect")
+	if !strings.Contains(statusOut, "연결됨:") || !strings.Contains(statusOut, ts.URL) {
+		t.Fatalf("unexpected connect status:\n%s", statusOut)
+	}
+
+	ok(t, "write", "remote.md", "--by", "agent:test", "--title", "Remote Doc", "--body", "Synced over single HTTP API.")
+	if out := ok(t, "read", "remote.md"); !strings.Contains(out, "Synced over single HTTP API.") {
+		t.Fatalf("remote read failed:\n%s", out)
+	}
+	if out := ok(t, "search", "single HTTP API"); !strings.Contains(out, "remote.md") {
+		t.Fatalf("remote search failed:\n%s", out)
+	}
+	if _, err := os.Stat(filepath.Join(localHome, "knowledge", "workspaces", "remote-ws", "remote.md")); !os.IsNotExist(err) {
+		t.Fatal("remote write must not write to localHome")
+	}
+
+	localSkillDir := filepath.Join(root, "pushed-skill")
+	if err := os.MkdirAll(localSkillDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(localSkillDir, "SKILL.md"), []byte("---\nname: pushed-skill\ndescription: 원격 업로드 스킬\n---\n# Remote Skill\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	pushOut := ok(t, "skill", "push", localSkillDir)
+	if !strings.Contains(pushOut, "own/pushed-skill") {
+		t.Fatalf("skill push failed:\n%s", pushOut)
+	}
+	ok(t, "skill", "on", "own/pushed-skill")
+	if _, err := os.Stat(filepath.Join(agentsDir, "pushed-skill", "SKILL.md")); err != nil {
+		t.Fatalf("expected pushed-skill deployed in agentsDir: %v", err)
+	}
+	ok(t, "skill", "sync")
+
+	peersOut := ok(t, "--home", serverHome, "pair", "ls")
+	if !strings.Contains(peersOut, "remote-box") {
+		t.Fatalf("expected remote-box in pair ls:\n%s", peersOut)
+	}
+
+	disOut := ok(t, "disconnect")
+	if !strings.Contains(disOut, "해제") {
+		t.Fatalf("unexpected disconnect output:\n%s", disOut)
+	}
+	if afterOut := ok(t, "connect"); !strings.Contains(afterOut, "로컬 단독 모드") {
+		t.Fatalf("expected local standalone mode after disconnect:\n%s", afterOut)
 	}
 }

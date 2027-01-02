@@ -4,14 +4,13 @@ import (
 	"context"
 	"io"
 
-	"ctm/internal/client"
-	"ctm/internal/protocol"
+	"ctm/internal/api"
 	"github.com/spf13/cobra"
 )
 
 type PluginContext struct {
 	Out       io.Writer
-	Client    func(ctx context.Context) (protocol.Backend, error)
+	Client    func(ctx context.Context) (*api.Client, error)
 	Workspace func(cmd *cobra.Command) (string, error)
 	Print     func(structured bool, value any, text func()) error
 	WrapErr   func(err error) error
@@ -23,24 +22,22 @@ type CommandPlugin interface {
 
 type PluginEntry struct {
 	Name    string
-	Guide   protocol.GuideDoc
+	Guide   api.GuideDoc
 	Command CommandPlugin
 }
 
-type ServerRunOptions struct {
-	HomeDir   string
-	WebHost   string
-	WebPort   int
-	BasePath  string
-	Autostart bool
-	Pair      bool
-	Temp      bool
-	TTL       string
-	OnReady   func(st client.ServerState, pairKey string)
+type ServeOptions struct {
+	HomeDir  string
+	Host     string
+	Port     int
+	BasePath string
+	Pair     bool
+	TTL      string
+	OnReady  func(webURL string, ticket *api.PairingTicket)
 }
 
 type Config struct {
-	Plugins     []PluginEntry
-	StartServer client.StartServerFunc
-	RunServer   func(ctx context.Context, opts ServerRunOptions) error
+	Plugins   []PluginEntry
+	OpenLocal func(homeDir string) (*api.Client, error)
+	RunServer func(ctx context.Context, opts ServeOptions) error
 }

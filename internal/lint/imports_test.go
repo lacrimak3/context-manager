@@ -48,8 +48,12 @@ func TestImportBoundaries(t *testing.T) {
 			onlyCoreAndStdlib: true,
 		},
 		{
+			dir:           "internal/client",
+			forbiddenPkgs: []string{"ctm/internal/plugins", "ctm/internal/core", "ctm/internal/store", "ctm/internal/okf", "ctm/internal/protocol", "ctm/internal/host", "ctm/internal/server", "ctm/internal/cli", "ctm/internal/web"},
+		},
+		{
 			dir:           "internal/cli",
-			forbiddenPkgs: []string{"ctm/internal/plugins", "ctm/internal/core", "ctm/internal/store", "ctm/internal/host", "ctm/internal/server"},
+			forbiddenPkgs: []string{"ctm/internal/plugins", "ctm/internal/core", "ctm/internal/store", "ctm/internal/okf", "ctm/internal/protocol", "ctm/internal/host", "ctm/internal/server"},
 		},
 		{
 			dir:           "internal/web",

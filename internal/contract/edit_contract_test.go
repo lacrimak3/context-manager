@@ -14,11 +14,8 @@ import (
 
 	"ctm/internal/api"
 	"ctm/internal/cli"
-	"ctm/internal/client"
 	"ctm/internal/core"
 	"ctm/internal/plugins/defaults"
-	"ctm/internal/protocol"
-	"ctm/internal/server"
 	"ctm/internal/web"
 )
 
@@ -30,7 +27,7 @@ func testCLIConfig(t *testing.T) cli.Config {
 		g := p.Guide()
 		e := cli.PluginEntry{
 			Name:  p.Name(),
-			Guide: protocol.GuideDoc{Name: g.Name, Title: g.Title, Description: g.Description, Content: g.Content},
+			Guide: api.GuideDoc{Name: g.Name, Title: g.Title, Description: g.Description, Content: g.Content},
 		}
 		if cp, ok := p.(cli.CommandPlugin); ok {
 			e.Command = cp
@@ -39,24 +36,20 @@ func testCLIConfig(t *testing.T) cli.Config {
 	}
 	return cli.Config{
 		Plugins: entries,
-		StartServer: func(homeDir string) error {
-			ctx, cancel := context.WithCancel(context.Background())
-			done := make(chan struct{})
-			t.Cleanup(func() {
-				cancel()
-				<-done
+		OpenLocal: func(homeDir string) (*api.Client, error) {
+			h, err := core.Discover(homeDir)
+			if err != nil {
+				return nil, err
+			}
+			h = h.WithPlugins(reg)
+			if err := h.Open(); err != nil {
+				return nil, err
+			}
+			srv := api.NewServer(api.ServerOptions{
+				Home:             h,
+				AllowLocalUnauth: true,
 			})
-			go func() {
-				defer close(done)
-				_ = server.Run(ctx, server.Options{
-					HomeDir:   homeDir,
-					WebHost:   "127.0.0.1",
-					WebPort:   0,
-					Autostart: true,
-					Registry:  reg,
-				})
-			}()
-			return nil
+			return api.NewLocalClient(srv), nil
 		},
 	}
 }
@@ -74,7 +67,9 @@ func seedEditHome(t *testing.T) editFixture {
 	homeDir := filepath.Join(root, "home")
 	t.Setenv("CTM_HOME", homeDir)
 	t.Setenv("CTM_SCOPE", "demo")
-	t.Setenv("CTM_HOSTS", filepath.Join(root, "hosts.json"))
+	t.Setenv("CTM_CLIENT_CONFIG", filepath.Join(root, "client.json"))
+	t.Setenv("CTM_SERVER", "")
+	t.Setenv("CTM_TOKEN", "")
 	t.Setenv("CTM_BINDINGS", filepath.Join(root, "bindings.json"))
 	t.Setenv("CTM_SKILLS_STATE", filepath.Join(root, "skills-state.json"))
 	t.Setenv("CTM_SKILL_TARGETS", filepath.Join(root, "agents"))
@@ -194,30 +189,6 @@ func dirSnapshot(t *testing.T, root string) map[string]string {
 
 func TestReadBaseAndReadOnlyAcrossInterfaces(t *testing.T) {
 	f := seedEditHome(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	ready := make(chan struct{})
-	done := make(chan error, 1)
-	go func() {
-		done <- server.Run(ctx, server.Options{
-			HomeDir:   f.home.Dir,
-			WebHost:   "127.0.0.1",
-			WebPort:   0,
-			Autostart: true,
-			Registry:  defaults.Registry(),
-			OnReady: func(client.ServerState, string) {
-				close(ready)
-			},
-		})
-	}()
-	t.Cleanup(func() {
-		cancel()
-		<-done
-	})
-	select {
-	case <-ready:
-	case err := <-done:
-		t.Fatalf("server exited before ready: %v", err)
-	}
 	before := dirSnapshot(t, f.home.Dir)
 
 	doc, err := f.home.Read(f.docPath, "")

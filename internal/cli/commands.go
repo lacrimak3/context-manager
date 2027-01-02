@@ -6,8 +6,8 @@ import (
 	"sort"
 	"strings"
 
+	"ctm/internal/api"
 	"ctm/internal/client"
-	"ctm/internal/protocol"
 	"github.com/spf13/cobra"
 )
 
@@ -15,30 +15,27 @@ func (a *app) skillCommand() *cobra.Command {
 	root := &cobra.Command{Use: "skill", Short: "스킬 보관소 관리 및 로컬 동기화", Args: cobra.NoArgs,
 		Long: "스킬은 문서 번들과 별개로 출처별 묶음으로 보관하고, 켠 스킬만 sync로 이 기기에 복사 배치합니다. 받아 온 묶음은 고치지 않고, 고쳐 쓸 스킬은 fork로 내 스킬에 복사합니다.",
 		RunE: func(*cobra.Command, []string) error {
-			return fmt.Errorf("skill ls, add, remove, on, off, sync, update, diff, new, fork 중 하나를 지정하세요")
+			return fmt.Errorf("skill ls, add, remove, on, off, sync, push, update, diff, new, fork 중 하나를 지정하세요")
 		}}
 	ls := &cobra.Command{Use: "ls", Short: "보관된 스킬과 현재 기기 선택 상태 목록", Args: cobra.NoArgs}
 	lsJSON := ls.Flags().Bool("json", false, "JSON 결과 출력")
 	ls.RunE = func(cmd *cobra.Command, _ []string) error {
-		b, resolved, err := a.open(cmd.Context(), cmd)
+		c, err := a.open(cmd.Context())
 		if err != nil {
 			return err
 		}
-		sources, err := b.Skills(cmd.Context())
+		sources, err := c.Skills(cmd.Context(), "")
 		if err != nil {
 			return run(err)
 		}
-		st, _ := b.ShareStatus(cmd.Context())
-		var devCfg protocol.DeviceSkillsConfig
-		deviceID := protocol.HostDeviceID
+		var devCfg api.DeviceSkillsConfig
+		deviceID := api.HostDeviceID
 		var syncMap map[string]bool
-		if st != nil && st.Role == "temporary" {
-			deviceID = st.DeviceID
-		} else if devInfo, derr := b.DeviceSkills(cmd.Context(), ""); derr == nil && devInfo != nil {
+		if devInfo, derr := c.DeviceSkills(cmd.Context(), ""); derr == nil && devInfo != nil {
 			deviceID = devInfo.ID
 			devCfg = devInfo.Skills
-			manifest, _ := b.SkillManifest(cmd.Context())
-			syncMap, _ = client.SkillSyncStatus(resolved, devCfg, manifest)
+			manifest, _ := c.SkillManifest(cmd.Context())
+			syncMap, _ = client.SkillSyncStatus(devCfg, manifest)
 		}
 
 		overrideNotes := func(skillID string) []string {
@@ -117,11 +114,11 @@ func (a *app) skillCommand() *cobra.Command {
 	syncReplace := syncCmd.Flags().Bool("replace", false, "기존 항목이나 직접 수정된 파일을 백업 후 덮어쓰기")
 	syncJSON := syncCmd.Flags().Bool("json", false, "JSON 결과 출력")
 	syncCmd.RunE = func(cmd *cobra.Command, _ []string) error {
-		b, resolved, err := a.open(cmd.Context(), cmd)
+		c, err := a.open(cmd.Context())
 		if err != nil {
 			return err
 		}
-		res, err := client.SyncSkills(cmd.Context(), resolved, b, *syncReplace)
+		res, err := client.SyncSkills(cmd.Context(), c, *syncReplace)
 		if err != nil {
 			return run(err)
 		}
@@ -146,16 +143,38 @@ func (a *app) skillCommand() *cobra.Command {
 			}
 		})
 	}
+	pushCmd := &cobra.Command{Use: "push [DIR]", Short: "로컬 스킬 폴더를 내 스킬 보관소로 업로드", Args: cobra.MaximumNArgs(1),
+		Long: "SKILL.md가 있는 로컬 폴더(생략 시 현재 폴더)를 skills/own/<이름>에 업로드합니다."}
+	pushName := pushCmd.Flags().String("name", "", "저장할 스킬 이름 (기본: 폴더 이름)")
+	pushReplace := pushCmd.Flags().Bool("replace", false, "같은 이름의 기존 스킬 덮어쓰기")
+	pushJSON := pushCmd.Flags().Bool("json", false, "JSON 결과 출력")
+	pushCmd.RunE = func(cmd *cobra.Command, args []string) error {
+		dir := ""
+		if len(args) == 1 {
+			dir = args[0]
+		}
+		c, err := a.open(cmd.Context())
+		if err != nil {
+			return err
+		}
+		sk, err := client.PushSkill(cmd.Context(), c, dir, *pushName, *pushReplace)
+		if err != nil {
+			return run(err)
+		}
+		return a.print(*pushJSON, sk, func() {
+			a.line("업로드했습니다: %s", sk.ID)
+		})
+	}
 	add := &cobra.Command{Use: "add URL", Short: "스킬 저장소 받아 오기", Args: cobra.ExactArgs(1),
 		Long:    "Git 저장소를 보관소에 받습니다. owner/repo로 쓰면 GitHub 저장소를 받습니다.",
 		Example: "  ctm skill add owner/repo\n  ctm skill on \"owner-repo/skill-name\""}
 	name := add.Flags().String("name", "", "보관소에서 쓸 묶음 이름")
 	add.RunE = func(cmd *cobra.Command, args []string) error {
-		b, _, err := a.open(cmd.Context(), cmd)
+		c, err := a.open(cmd.Context())
 		if err != nil {
 			return err
 		}
-		source, err := b.SkillAdd(cmd.Context(), args[0], *name)
+		source, err := c.SkillAdd(cmd.Context(), args[0], *name)
 		if err != nil {
 			return run(err)
 		}
@@ -164,14 +183,14 @@ func (a *app) skillCommand() *cobra.Command {
 	}
 	remove := &cobra.Command{Use: "remove SOURCE", Short: "받아 온 묶음 지우기", Args: cobra.ExactArgs(1)}
 	remove.RunE = func(cmd *cobra.Command, args []string) error {
-		b, resolved, err := a.open(cmd.Context(), cmd)
+		c, err := a.open(cmd.Context())
 		if err != nil {
 			return err
 		}
-		if err := b.SkillRemove(cmd.Context(), args[0]); err != nil {
+		if err := c.SkillRemove(cmd.Context(), args[0]); err != nil {
 			return run(err)
 		}
-		_, _ = client.SyncSkills(cmd.Context(), resolved, b, false)
+		_, _ = client.SyncSkills(cmd.Context(), c, false)
 		a.line("지웠습니다: %s", args[0])
 		return nil
 	}
@@ -182,35 +201,48 @@ func (a *app) skillCommand() *cobra.Command {
 		targetFlag := ""
 		cmd.Flags().StringVar(&targetFlag, "target", "", "특정 설치 위치만 포함·제외 (예: agents, claude, gemini 또는 경로)")
 		cmd.Flags().BoolVar(&replace, "replace", false, "기존 항목이나 직접 수정된 파일을 옮겨 두고 반영")
-		cmd.RunE = func(c *cobra.Command, args []string) error {
+		cmd.RunE = func(cCmd *cobra.Command, args []string) error {
 			for _, arg := range args {
 				if strings.TrimSpace(arg) == "" {
 					return fmt.Errorf("비어 있는 스킬 ID는 지정할 수 없습니다")
 				}
 			}
-			if c.Flags().Changed("target") && strings.TrimSpace(targetFlag) == "" {
+			if cCmd.Flags().Changed("target") && strings.TrimSpace(targetFlag) == "" {
 				return fmt.Errorf("설치 위치를 지정하세요 (예: agents, claude, gemini 또는 경로)")
 			}
 			targetKey, err := client.ResolveTargetKey(targetFlag)
 			if err != nil {
 				return err
 			}
-			b, _, err := a.open(c.Context(), c)
+			c, err := a.open(cCmd.Context())
 			if err != nil {
 				return err
 			}
-			res, err := b.ToggleDeviceSkills(c.Context(), protocol.DeviceSkillToggleRequest{
+			prevDev, err := c.DeviceSkills(cCmd.Context(), "")
+			if err != nil {
+				return run(err)
+			}
+			res, err := c.ToggleDeviceSkills(cCmd.Context(), api.DeviceSkillToggleRequest{
+				DeviceID: prevDev.ID,
 				Patterns: args,
 				Target:   targetKey,
 				On:       on,
-				Replace:  replace,
 			})
 			if err != nil {
-				var pe *protocol.Error
-				if errors.As(err, &pe) && len(pe.Conflicts) > 0 {
-					return run(fmt.Errorf("%s (--replace로 덮어쓰기): %s", pe.Message, strings.Join(pe.Conflicts, ", ")))
-				}
 				return run(err)
+			}
+			manifest, err := c.SkillManifest(cCmd.Context())
+			if err != nil {
+				_, _ = c.ApplyDeviceSkills(cCmd.Context(), prevDev.ID, prevDev.Skills)
+				return run(err)
+			}
+			if _, syncErr := client.SyncSkillsWithConfig(cCmd.Context(), c, res.Device.ID, res.Device.Skills, manifest, replace, true); syncErr != nil {
+				_, _ = c.ApplyDeviceSkills(cCmd.Context(), prevDev.ID, prevDev.Skills)
+				var ae *api.Error
+				if errors.As(syncErr, &ae) && len(ae.Conflicts) > 0 {
+					return run(fmt.Errorf("%s (--replace로 덮어쓰기): %s", ae.Message, strings.Join(ae.Conflicts, ", ")))
+				}
+				return run(syncErr)
 			}
 			prefix := map[bool]string{true: "켜짐", false: "꺼짐"}[on]
 			targetSuffix := ""
@@ -241,16 +273,16 @@ func (a *app) skillCommand() *cobra.Command {
 		if action != "" && len(args) == 0 {
 			return fmt.Errorf("처리할 묶음을 지정하세요")
 		}
-		b, resolved, err := a.open(cmd.Context(), cmd)
+		c, err := a.open(cmd.Context())
 		if err != nil {
 			return err
 		}
 		if action != "" {
-			if err := b.SkillResolve(cmd.Context(), args[0], action); err != nil {
+			if err := c.SkillResolve(cmd.Context(), args[0], action); err != nil {
 				return run(err)
 			}
 			if action == "apply" {
-				_, _ = client.SyncSkills(cmd.Context(), resolved, b, false)
+				_, _ = client.SyncSkills(cmd.Context(), c, false)
 			}
 			a.line("처리했습니다: %s", args[0])
 			return nil
@@ -259,7 +291,7 @@ func (a *app) skillCommand() *cobra.Command {
 		if len(args) == 1 {
 			source = args[0]
 		}
-		updates, err := b.SkillFetch(cmd.Context(), source)
+		updates, err := c.SkillFetch(cmd.Context(), source)
 		if err != nil {
 			return run(err)
 		}
@@ -277,11 +309,11 @@ func (a *app) skillCommand() *cobra.Command {
 	}
 	diffCmd := &cobra.Command{Use: "diff SOURCE", Short: "받아 온 묶음의 새 버전 변경 내용 보기", Args: cobra.ExactArgs(1)}
 	diffCmd.RunE = func(cmd *cobra.Command, args []string) error {
-		b, _, err := a.open(cmd.Context(), cmd)
+		c, err := a.open(cmd.Context())
 		if err != nil {
 			return err
 		}
-		diff, err := b.SkillDiff(cmd.Context(), args[0])
+		diff, err := c.SkillDiff(cmd.Context(), args[0])
 		if err != nil {
 			return run(err)
 		}
@@ -291,67 +323,71 @@ func (a *app) skillCommand() *cobra.Command {
 	create := &cobra.Command{Use: "new NAME", Short: "내 스킬 만들기", Args: cobra.ExactArgs(1)}
 	description := create.Flags().String("description", "", "무엇을 하는 스킬이고 언제 쓰는지")
 	create.RunE = func(cmd *cobra.Command, args []string) error {
-		b, _, err := a.open(cmd.Context(), cmd)
+		c, err := a.open(cmd.Context())
 		if err != nil {
 			return err
 		}
-		file, err := b.SkillNew(cmd.Context(), args[0], *description)
+		res, err := c.SkillNew(cmd.Context(), args[0], *description)
 		if err != nil {
 			return run(err)
 		}
-		a.line("%s\n본문을 작성한 뒤 ctm skill on own/%s로 켭니다.", file, args[0])
+		outPath := res.Absolute
+		if outPath == "" {
+			outPath = res.Path
+		}
+		a.line("%s\n본문을 작성한 뒤 ctm skill on own/%s로 켭니다.", outPath, args[0])
 		return nil
 	}
 	fork := &cobra.Command{Use: "fork SKILL", Short: "받아 온 스킬을 내 스킬로 복사", Args: cobra.ExactArgs(1)}
 	fork.RunE = func(cmd *cobra.Command, args []string) error {
-		b, _, err := a.open(cmd.Context(), cmd)
+		c, err := a.open(cmd.Context())
 		if err != nil {
 			return err
 		}
-		forked, err := b.SkillFork(cmd.Context(), args[0])
+		forked, err := c.SkillFork(cmd.Context(), args[0], "")
 		if err != nil {
 			return run(err)
 		}
 		a.line("%s", forked.Absolute)
 		return nil
 	}
-	root.AddCommand(ls, syncCmd, add, remove, toggle("on", "스킬 켜기", true), toggle("off", "스킬 끄기", false), update, diffCmd, create, fork)
+	root.AddCommand(ls, syncCmd, pushCmd, add, remove, toggle("on", "스킬 켜기", true), toggle("off", "스킬 끄기", false), update, diffCmd, create, fork)
 	return root
 }
 
 func (a *app) bindCommand() *cobra.Command {
-	root := &cobra.Command{Use: "bind", Short: "로컬 폴더와 홈·워크스페이스 바인딩 관리", Args: cobra.NoArgs,
-		Long: "이 기기의 작업 폴더를 홈(-S)과 워크스페이스에 연결합니다. 홈을 지정하지 않으면 기본 홈에 연결됩니다.",
+	root := &cobra.Command{Use: "bind", Short: "로컬 폴더와 워크스페이스 바인딩 관리", Args: cobra.NoArgs,
+		Long: "이 기기의 작업 폴더를 워크스페이스에 연결합니다.",
 		RunE: func(*cobra.Command, []string) error {
 			return fmt.Errorf("bind set, ls, rm, prune 중 하나를 지정하세요")
 		}}
 	set := &cobra.Command{Use: "set WORKSPACE [PATH]", Short: "폴더를 워크스페이스에 바인딩", Args: cobra.RangeArgs(1, 2),
-		Long: "지정 폴더(생략 시 현재 폴더)를 홈의 워크스페이스에 바인딩합니다. 같은 경로에 기존 바인딩이 있으면 갱신합니다."}
+		Long: "지정 폴더(생략 시 현재 폴더)를 워크스페이스에 바인딩합니다. 같은 경로에 기존 바인딩이 있으면 갱신합니다."}
 	set.RunE = func(cmd *cobra.Command, args []string) error {
 		dir := ""
 		if len(args) == 2 {
 			dir = args[1]
 		}
-		b, err := client.BindingSet(a.explicitHost(cmd), args[0], dir)
+		b, err := client.BindingSet(args[0], dir)
 		if err != nil {
 			return run(err)
 		}
-		a.line("[%s] %s -> %s", b.Host, b.Path, b.Workspace)
+		a.line("%s -> %s", b.Path, b.Workspace)
 		return nil
 	}
 	ls := &cobra.Command{Use: "ls", Short: "등록된 로컬 바인딩 목록", Args: cobra.NoArgs}
 	lsJSON := ls.Flags().Bool("json", false, "JSON 결과 출력")
 	ls.RunE = func(cmd *cobra.Command, _ []string) error {
-		items, err := client.BindingList(a.explicitHost(cmd))
+		items, err := client.BindingList()
 		if err != nil {
 			return run(err)
 		}
 		return a.print(*lsJSON, items, func() {
 			for _, item := range items {
 				if item.Exists {
-					a.line("[%s] %s -> %s", item.Host, item.Path, item.Workspace)
+					a.line("%s -> %s", item.Path, item.Workspace)
 				} else {
-					a.line("[%s] %s -> %s (경로 없음)", item.Host, item.Path, item.Workspace)
+					a.line("%s -> %s (경로 없음)", item.Path, item.Workspace)
 				}
 			}
 			if len(items) == 0 {
@@ -366,17 +402,17 @@ func (a *app) bindCommand() *cobra.Command {
 		if len(args) == 1 {
 			dir = args[0]
 		}
-		b, err := client.BindingRemove(a.explicitHost(cmd), dir)
+		b, err := client.BindingRemove(dir)
 		if err != nil {
 			return run(err)
 		}
-		a.line("해제했습니다: [%s] %s (%s)", b.Host, b.Path, b.Workspace)
+		a.line("해제했습니다: %s (%s)", b.Path, b.Workspace)
 		return nil
 	}
 	prune := &cobra.Command{Use: "prune", Short: "존재하지 않는 경로의 바인딩 정리", Args: cobra.NoArgs}
 	dryRun := prune.Flags().Bool("dry-run", false, "실제로 지우지 않고 제거할 대상만 표시")
 	prune.RunE = func(cmd *cobra.Command, _ []string) error {
-		removed, err := client.BindingPrune(a.explicitHost(cmd), *dryRun)
+		removed, err := client.BindingPrune(*dryRun)
 		if err != nil {
 			return run(err)
 		}
@@ -386,9 +422,9 @@ func (a *app) bindCommand() *cobra.Command {
 		}
 		for _, item := range removed {
 			if *dryRun {
-				a.line("[%s] %s -> %s (경로 없음)", item.Host, item.Path, item.Workspace)
+				a.line("%s -> %s (경로 없음)", item.Path, item.Workspace)
 			} else {
-				a.line("제거했습니다: [%s] %s (%s)", item.Host, item.Path, item.Workspace)
+				a.line("제거했습니다: %s (%s)", item.Path, item.Workspace)
 			}
 		}
 		return nil

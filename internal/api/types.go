@@ -2,7 +2,68 @@ package api
 
 import "ctm/internal/core"
 
-type HelpPage = core.HelpPage
+const (
+	HostDeviceID       = core.HostDeviceID
+	Version            = core.Version
+	OKFVersion         = core.OKFVersion
+	DefaultSearchLimit = core.DefaultSearchLimit
+)
+
+var (
+	DefaultSkillTargetKeys      = core.DefaultSkillTargetKeys
+	ParseScope                  = core.ParseScope
+	ParseSpace                  = core.ParseSpace
+	SpaceName                   = core.SpaceName
+	SpaceRoot                   = core.SpaceRoot
+	ValidateWorkspace           = core.ValidateWorkspace
+	TrustBadge                  = core.TrustBadge
+	NormalizeDeviceSkillsConfig = core.NormalizeDeviceSkillsConfig
+	EffectiveTargetSkills       = core.EffectiveTargetSkills
+	FormatStart                 = core.FormatStart
+)
+
+func Some[T any](v T) Optional[T] { return core.Some(v) }
+
+type (
+	Doc                  = core.Doc
+	DocDetail            = core.DocDetail
+	DocInput             = core.DocInput
+	Scope                = core.Scope
+	ActorTime            = core.ActorTime
+	SourceRef            = core.SourceRef
+	GuideDoc             = core.GuideDoc
+	HelpPage             = core.HelpPage
+	Skill                = core.Skill
+	SkillSource          = core.SkillSource
+	SkillUpdate          = core.SkillUpdate
+	SkillFolder          = core.SkillFolder
+	SkillFile            = core.SkillFile
+	SkillForkResult      = core.SkillForkResult
+	DeviceSkillsConfig   = core.DeviceSkillsConfig
+	SkillTargetOverride  = core.SkillTargetOverride
+	SkillManifestEntry   = core.SkillManifestEntry
+	SkillBundleItem      = core.SkillBundleItem
+	SkillUploadRequest   = core.SkillUploadRequest
+	SearchOptions        = core.SearchOptions
+	EnrichedSearchResult = core.EnrichedSearchResult
+	EnrichedHit          = core.EnrichedHit
+	SuggestOptions       = core.SuggestOptions
+	SuggestItem          = core.SuggestItem
+	ListOptions          = core.ListOptions
+	DocList              = core.DocList
+	TreeNode             = core.TreeNode
+	FolderEntry          = core.FolderEntry
+	CommitEntry          = core.CommitEntry
+	ValidationIssue      = core.ValidationIssue
+	CorrectRequest       = core.CorrectRequest
+	CorrectPlan          = core.CorrectPlan
+	DedupPlan            = core.DedupPlan
+	BuiltinGuidesResult  = core.BuiltinGuidesResult
+	Summary              = core.Summary
+	NeighborsResult      = core.NeighborsResult
+	Overview             = core.Overview
+	Optional[T any]      = core.Optional[T]
+)
 
 type WorkspacesResult struct {
 	Workspaces []string `json:"workspaces"`

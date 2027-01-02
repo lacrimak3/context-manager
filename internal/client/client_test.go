@@ -1,143 +1,153 @@
-package client
+package client_test
 
 import (
 	"context"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"ctm/internal/api"
+	"ctm/internal/client"
 	"ctm/internal/core"
-	"ctm/internal/host"
-	"ctm/internal/protocol"
 )
 
-func TestTwoTierHostAndBindingResolution(t *testing.T) {
-	tmp := t.TempDir()
-	t.Setenv("CTM_HOSTS", filepath.Join(tmp, "hosts.json"))
-	t.Setenv("CTM_BINDINGS", filepath.Join(tmp, "bindings.json"))
+func TestConnectionConfigAndEnvOverride(t *testing.T) {
+	root := t.TempDir()
+	cfgPath := filepath.Join(root, "client.json")
+	t.Setenv("CTM_CLIENT_CONFIG", cfgPath)
+	t.Setenv("CTM_SERVER", "")
+	t.Setenv("CTM_TOKEN", "")
 
-	projA := filepath.Join(tmp, "projA")
-	projB := filepath.Join(tmp, "projB")
-	projConflict := filepath.Join(tmp, "projConflict")
-	for _, d := range []string{projA, projB, projConflict} {
-		if err := os.MkdirAll(d, 0755); err != nil {
-			t.Fatal(err)
-		}
+	_, ok, err := client.LoadConnection()
+	if err != nil || ok {
+		t.Fatalf("expected empty connection, got ok=%v err=%v", ok, err)
 	}
 
-	if err := os.WriteFile(filepath.Join(tmp, "bindings.json"), []byte(`{"`+filepath.ToSlash(projA)+`":"alpha"}`), 0644); err != nil {
-		t.Fatal(err)
-	}
-	hID, b, ok, err := ResolveHostAndBinding("", projA)
-	if err != nil || !ok || hID != "local" || b.Workspace != "alpha" {
-		t.Fatalf("legacy flat binding failed: host=%s b=%+v ok=%v err=%v", hID, b, ok, err)
-	}
-
-	hf, err := LoadHosts()
-	if err != nil {
-		t.Fatal(err)
-	}
-	hf = hf.Upsert(HostConfig{ID: "nas", Name: "nas", Kind: "ssh", SSHHost: "user@nas"})
-	hf = hf.Upsert(HostConfig{ID: "devbox", Name: "devbox", Kind: "tailcat", Addr: "tc123"})
-	if err := SaveHosts(hf); err != nil {
+	if err := client.SaveConnection(client.ConnectionConfig{
+		ServerURL: "http://127.0.0.1:7420/",
+		DeviceID:  "dev-abc",
+		Name:      "laptop",
+		Token:     "ctmt_test",
+	}); err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := BindingSet("nas", "nas-ws", projB); err != nil {
-		t.Fatal(err)
+	loaded, ok, err := client.LoadConnection()
+	if err != nil || !ok {
+		t.Fatalf("LoadConnection failed: ok=%v err=%v", ok, err)
 	}
-	hID, b, ok, err = ResolveHostAndBinding("", projB)
-	if err != nil || !ok || hID != "nas" || b.Workspace != "nas-ws" {
-		t.Fatalf("unique non-default binding failed: host=%s b=%+v ok=%v err=%v", hID, b, ok, err)
-	}
-
-	if _, err := BindingSet("nas", "ws1", projConflict); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := BindingSet("devbox", "ws2", projConflict); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, _, err := ResolveHostAndBinding("", projConflict); err == nil {
-		t.Fatal("expected conflict error when bound to two non-default hosts")
+	if loaded.ServerURL != "http://127.0.0.1:7420" || loaded.DeviceID != "dev-abc" || loaded.Token != "ctmt_test" {
+		t.Fatalf("unexpected loaded config: %+v", loaded)
 	}
 
-	hID, b, ok, err = ResolveHostAndBinding("devbox", projConflict)
-	if err != nil || !ok || hID != "devbox" || b.Workspace != "ws2" {
-		t.Fatalf("explicit host override failed: host=%s b=%+v ok=%v err=%v", hID, b, ok, err)
+	t.Setenv("CTM_SERVER", "https://ctm.example.com/sub/")
+	t.Setenv("CTM_TOKEN", "ctmt_env")
+	envCfg, ok, err := client.LoadConnection()
+	if err != nil || !ok {
+		t.Fatalf("env LoadConnection failed: ok=%v err=%v", ok, err)
+	}
+	if envCfg.ServerURL != "https://ctm.example.com/sub" || envCfg.Token != "ctmt_env" {
+		t.Fatalf("unexpected env config: %+v", envCfg)
+	}
+
+	t.Setenv("CTM_SERVER", "")
+	t.Setenv("CTM_TOKEN", "")
+	if err := client.ClearConnection(); err != nil {
+		t.Fatal(err)
+	}
+	_, ok, err = client.LoadConnection()
+	if err != nil || ok {
+		t.Fatalf("expected cleared connection, got ok=%v err=%v", ok, err)
 	}
 }
 
-func TestSkillCopySyncIsolationAndConflictProtection(t *testing.T) {
-	tmp := t.TempDir()
-	target := filepath.Join(tmp, "agent-skills")
-	t.Setenv("CTM_SKILL_TARGETS", target)
-	t.Setenv("CTM_SKILLS_STATE", filepath.Join(tmp, "skills-state.json"))
+func TestConnectWithPairCodeAndSkillPushSync(t *testing.T) {
+	root := t.TempDir()
+	homeDir := filepath.Join(root, "home")
+	t.Setenv("CTM_CLIENT_CONFIG", filepath.Join(root, "client.json"))
+	t.Setenv("CTM_SKILLS_STATE", filepath.Join(root, "skills-state.json"))
+	t.Setenv("CTM_SERVER", "")
+	t.Setenv("CTM_TOKEN", "")
 
-	newSvc := func(name string) *host.Service {
-		reg := core.NewRegistry()
-		h := core.Home{Dir: filepath.Join(tmp, name)}.WithPlugins(reg)
-		if err := h.Open(); err != nil {
-			t.Fatal(err)
-		}
-		return host.NewService(h)
+	agentsDir := filepath.Join(root, ".agents", "skills")
+	claudeDir := filepath.Join(root, ".claude", "skills")
+	t.Setenv("CTM_SKILL_TARGETS", strings.Join([]string{agentsDir, claudeDir}, string(os.PathListSeparator)))
+
+	h := core.Home{Dir: homeDir}.WithPlugins(core.NewRegistry())
+	if err := h.Open(); err != nil {
+		t.Fatal(err)
 	}
-	svcA := newSvc("homeA")
-	svcB := newSvc("homeB")
+	srv := api.NewServer(api.ServerOptions{
+		Home:             h,
+		AllowLocalUnauth: false,
+	})
+	defer srv.Close()
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	ticket, err := srv.Peers().IssueTicket(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	ctx := context.Background()
-
-	if _, err := svcA.SkillNew(ctx, "alpha", "Alpha skill"); err != nil {
+	conn, err := client.ConnectWithPairCode(ctx, ts.URL, ticket.Code, "my-laptop")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svcA.SkillSet(ctx, []string{"alpha"}, true, false); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svcB.SkillNew(ctx, "beta", "Beta skill"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svcB.SkillSet(ctx, []string{"beta"}, true, false); err != nil {
-		t.Fatal(err)
+	if conn.DeviceID == "" || conn.Token == "" || conn.Name != "my-laptop" {
+		t.Fatalf("unexpected conn: %+v", conn)
 	}
 
-	resA, err := SyncSkills(ctx, "homeA", svcA, false)
-	if err != nil || len(resA.Added) != 1 || resA.Added[0] != "own/alpha" {
-		t.Fatalf("sync A: %+v err=%v", resA, err)
-	}
-	resB, err := SyncSkills(ctx, "homeB", svcB, false)
-	if err != nil || len(resB.Added) != 1 || resB.Added[0] != "own/beta" {
-		t.Fatalf("sync B: %+v err=%v", resB, err)
-	}
+	remote := api.NewRemoteClient(conn.ServerURL, conn.Token)
 
-	if _, err := os.Stat(filepath.Join(target, "alpha", "SKILL.md")); err != nil {
-		t.Fatalf("alpha skill not copied: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(target, "beta", "SKILL.md")); err != nil {
-		t.Fatalf("beta skill not copied: %v", err)
-	}
-	if entries, _ := os.ReadDir(filepath.Join(target, "alpha")); len(entries) != 1 || entries[0].Name() != "SKILL.md" {
-		t.Fatalf("alpha dir must have no marker files: %+v", entries)
-	}
-
-	localSkillMD := filepath.Join(target, "alpha", "SKILL.md")
-	if err := os.WriteFile(localSkillMD, []byte("user edit"), 0644); err != nil {
+	localSkill := filepath.Join(root, "my-skill")
+	if err := os.MkdirAll(filepath.Join(localSkill, ".git"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svcA.SkillSet(ctx, []string{"alpha"}, false, false); err != nil {
+	if err := os.WriteFile(filepath.Join(localSkill, "SKILL.md"), []byte("---\nname: my-skill\ndescription: 테스트 스킬\n---\n# Body\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	resConflict, err := SyncSkills(ctx, "homeA", svcA, false)
-	if err != nil || len(resConflict.Conflicts) != 1 {
-		t.Fatalf("expected conflict on locally modified skill removal: %+v err=%v", resConflict, err)
-	}
-	if _, err := os.Stat(localSkillMD); err != nil {
-		t.Fatal("locally modified skill must not be deleted without replace")
+	if err := os.WriteFile(filepath.Join(localSkill, ".git", "ignored"), []byte("x"), 0644); err != nil {
+		t.Fatal(err)
 	}
 
-	resReplace, err := SyncSkills(ctx, "homeA", svcA, true)
-	if err != nil || len(resReplace.Removed) != 1 {
-		t.Fatalf("expected removal with replace: %+v err=%v", resReplace, err)
+	pushed, err := client.PushSkill(ctx, remote, localSkill, "", false)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(target, "beta", "SKILL.md")); err != nil {
-		t.Fatal("syncing homeA must not remove homeB skill")
+	if pushed.ID != "own/my-skill" {
+		t.Fatalf("unexpected pushed skill: %+v", pushed)
 	}
-	_ = protocol.ErrConflict
+
+	if _, err := remote.ToggleDeviceSkills(ctx, api.DeviceSkillToggleRequest{
+		Patterns: []string{"own/my-skill"},
+		On:       true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	syncRes, err := client.SyncSkills(ctx, remote, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(syncRes.Added) != 1 || syncRes.Added[0] != "own/my-skill" {
+		t.Fatalf("unexpected syncRes: %+v", syncRes)
+	}
+	if _, err := os.Stat(filepath.Join(agentsDir, "my-skill", "SKILL.md")); err != nil {
+		t.Fatalf("expected deployed skill in agentsDir: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(claudeDir, "my-skill", "SKILL.md")); err != nil {
+		t.Fatalf("expected deployed skill in claudeDir: %v", err)
+	}
+
+	dev, err := remote.DeviceSkills(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dev.LastSyncedAt == "" {
+		t.Fatal("expected LastSyncedAt to be updated after clean sync")
+	}
 }

@@ -7,10 +7,10 @@ import (
 	"os/signal"
 	"syscall"
 
+	"ctm/internal/api"
 	"ctm/internal/cli"
-	"ctm/internal/client"
+	"ctm/internal/core"
 	"ctm/internal/plugins/defaults"
-	"ctm/internal/protocol"
 	"ctm/internal/server"
 )
 
@@ -21,7 +21,7 @@ func buildCLIConfig() cli.Config {
 		g := p.Guide()
 		entry := cli.PluginEntry{
 			Name: p.Name(),
-			Guide: protocol.GuideDoc{
+			Guide: api.GuideDoc{
 				Name:        g.Name,
 				Title:       g.Title,
 				Description: g.Description,
@@ -33,32 +33,44 @@ func buildCLIConfig() cli.Config {
 		}
 		entries = append(entries, entry)
 	}
+	helpPages := cli.HelpPages(cli.Config{Plugins: entries})
 
 	return cli.Config{
-		Plugins:     entries,
-		StartServer: client.SpawnDetachedServer,
-		RunServer: func(ctx context.Context, opts cli.ServerRunOptions) error {
+		Plugins: entries,
+		OpenLocal: func(homeDir string) (*api.Client, error) {
+			h, err := core.Discover(homeDir)
+			if err != nil {
+				return nil, err
+			}
+			h = h.WithPlugins(reg)
+			if err := h.Open(); err != nil {
+				return nil, err
+			}
+			srv := api.NewServer(api.ServerOptions{
+				Home:             h,
+				Help:             helpPages,
+				AllowLocalUnauth: true,
+			})
+			return api.NewLocalClient(srv), nil
+		},
+		RunServer: func(ctx context.Context, opts cli.ServeOptions) error {
 			return server.Run(ctx, server.Options{
-				HomeDir:   opts.HomeDir,
-				WebHost:   opts.WebHost,
-				WebPort:   opts.WebPort,
-				BasePath:  opts.BasePath,
-				Autostart: opts.Autostart,
-				Pair:      opts.Pair,
-				Temp:      opts.Temp,
-				TTL:       opts.TTL,
-				Registry:  reg,
-				Help:      cli.HelpPages(cli.Config{Plugins: entries}),
-				OnReady: func(st client.ServerState, pairKey string) {
+				HomeDir:  opts.HomeDir,
+				Host:     opts.Host,
+				Port:     opts.Port,
+				BasePath: opts.BasePath,
+				Pair:     opts.Pair,
+				TTL:      opts.TTL,
+				Registry: reg,
+				Help:     helpPages,
+				OnReady: func(webURL string, ticket *api.PairingTicket) {
 					if opts.OnReady != nil {
-						opts.OnReady(st, pairKey)
+						opts.OnReady(webURL, ticket)
 						return
 					}
-					if !opts.Autostart {
-						fmt.Fprintf(os.Stdout, "%s\n", st.WebURL)
-						if pairKey != "" {
-							fmt.Fprintf(os.Stdout, "%s\n", pairKey)
-						}
+					fmt.Fprintf(os.Stdout, "%s\n", webURL)
+					if ticket != nil && ticket.Code != "" {
+						fmt.Fprintf(os.Stdout, "%s\n", ticket.Code)
 					}
 				},
 			})

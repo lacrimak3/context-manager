@@ -14,20 +14,26 @@ import (
 	"sync"
 	"time"
 
-	"ctm/internal/protocol"
+	"ctm/internal/api"
 	"github.com/gofrs/flock"
 )
 
 var syncSkillsMu sync.Mutex
 
 type DeployedSkillState struct {
-	HostID    string            `json:"host_id"`
 	SkillID   string            `json:"skill_id"`
 	SkillName string            `json:"skill_name"`
 	Files     map[string]string `json:"files"`
 }
 
-type SkillSyncResult = protocol.SkillSyncResult
+type SkillSyncResult struct {
+	Added          []string `json:"added"`
+	Updated        []string `json:"updated"`
+	Removed        []string `json:"removed"`
+	Unchanged      []string `json:"unchanged,omitempty"`
+	Conflicts      []string `json:"conflicts"`
+	SkippedTargets []string `json:"skipped_targets,omitempty"`
+}
 
 type SkillTarget struct {
 	Key    string `json:"key"`
@@ -127,77 +133,6 @@ func ResolveTargetKey(input string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("등록되지 않은 스킬 설치 위치입니다: %s", trimmed)
-}
-
-func normalizeDeviceSkills(cfg protocol.DeviceSkillsConfig) protocol.DeviceSkillsConfig {
-	selSet := map[string]bool{}
-	selected := []string{}
-	for _, id := range cfg.Selected {
-		id = strings.TrimSpace(id)
-		if id == "" || selSet[id] {
-			continue
-		}
-		selSet[id] = true
-		selected = append(selected, id)
-	}
-	sort.Strings(selected)
-
-	targets := map[string]protocol.SkillTargetOverride{}
-	for rawKey, ov := range cfg.Targets {
-		key := strings.TrimSpace(rawKey)
-		if key == "" {
-			continue
-		}
-		incSet := map[string]bool{}
-		inc := []string{}
-		for _, id := range ov.Include {
-			id = strings.TrimSpace(id)
-			if id == "" || selSet[id] || incSet[id] {
-				continue
-			}
-			incSet[id] = true
-			inc = append(inc, id)
-		}
-		sort.Strings(inc)
-
-		excSet := map[string]bool{}
-		exc := []string{}
-		for _, id := range ov.Exclude {
-			id = strings.TrimSpace(id)
-			if id == "" || !selSet[id] || excSet[id] {
-				continue
-			}
-			excSet[id] = true
-			exc = append(exc, id)
-		}
-		sort.Strings(exc)
-
-		if len(inc) > 0 || len(exc) > 0 {
-			targets[key] = protocol.SkillTargetOverride{Include: inc, Exclude: exc}
-		}
-	}
-	return protocol.DeviceSkillsConfig{Selected: selected, Targets: targets}
-}
-
-func effectiveTargetSkillIDs(cfg protocol.DeviceSkillsConfig, targetKey string) []string {
-	set := map[string]bool{}
-	for _, id := range cfg.Selected {
-		set[id] = true
-	}
-	if ov, ok := cfg.Targets[targetKey]; ok {
-		for _, id := range ov.Include {
-			set[id] = true
-		}
-		for _, id := range ov.Exclude {
-			delete(set, id)
-		}
-	}
-	out := make([]string, 0, len(set))
-	for id := range set {
-		out = append(out, id)
-	}
-	sort.Strings(out)
-	return out
 }
 
 func loadSkillsState() (string, map[string]DeployedSkillState, error) {
@@ -313,34 +248,23 @@ func writeSkillBundle(dest string, files map[string][]byte) error {
 	return os.Rename(tmpDir, dest)
 }
 
-func SyncSkills(ctx context.Context, hostID string, backend protocol.Backend, replace bool) (*SkillSyncResult, error) {
-	if hostID == "" {
-		hostID = LocalHostID
-	}
-	st, stErr := backend.ShareStatus(ctx)
-	if stErr == nil && st != nil && st.Role == "temporary" {
-		return nil, &protocol.Error{Code: protocol.CodeForbidden, Message: "임시 연결에서는 스킬 동기화를 지원하지 않습니다"}
-	}
-	dev, err := backend.DeviceSkills(ctx, "")
+func SyncSkills(ctx context.Context, c *api.Client, replace bool) (*SkillSyncResult, error) {
+	dev, err := c.DeviceSkills(ctx, "")
 	if err != nil {
 		return nil, err
 	}
-	return SyncSkillsWithConfig(ctx, hostID, backend, dev.Skills, nil, replace, false)
+	return SyncSkillsWithConfig(ctx, c, dev.ID, dev.Skills, nil, replace, false)
 }
 
 func SyncSkillsWithConfig(
 	ctx context.Context,
-	hostID string,
-	backend protocol.Backend,
-	cfg protocol.DeviceSkillsConfig,
-	catalog []protocol.SkillManifestEntry,
+	c *api.Client,
+	devID string,
+	cfg api.DeviceSkillsConfig,
+	manifest []api.SkillManifestEntry,
 	replace bool,
-	abortOnConflict bool,
-	requiredTargets ...string,
+	strictConflicts bool,
 ) (*SkillSyncResult, error) {
-	if hostID == "" {
-		hostID = LocalHostID
-	}
 	syncSkillsMu.Lock()
 	defer syncSkillsMu.Unlock()
 
@@ -357,9 +281,8 @@ func SyncSkillsWithConfig(
 	}
 	defer func() { _ = fileLock.Unlock() }()
 
-	if catalog == nil {
-		var err error
-		catalog, err = backend.SkillManifest(ctx)
+	if manifest == nil {
+		manifest, err = c.SkillManifest(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -373,29 +296,15 @@ func SyncSkillsWithConfig(
 		return nil, err
 	}
 
-	normCfg := normalizeDeviceSkills(cfg)
-	catalogByID := make(map[string]protocol.SkillManifestEntry, len(catalog))
-	for _, entry := range catalog {
+	normCfg := api.NormalizeDeviceSkillsConfig(cfg)
+	catalogByID := make(map[string]api.SkillManifestEntry, len(manifest))
+	for _, entry := range manifest {
 		catalogByID[entry.ID] = entry
 	}
 
 	targetKeys := make(map[string]bool, len(targets))
 	for _, t := range targets {
 		targetKeys[t.Key] = true
-	}
-	missingRequired := []string{}
-	for _, reqKey := range requiredTargets {
-		trimmed := strings.TrimSpace(reqKey)
-		if trimmed != "" && !targetKeys[trimmed] {
-			missingRequired = append(missingRequired, trimmed)
-		}
-	}
-	if len(missingRequired) > 0 {
-		sort.Strings(missingRequired)
-		return nil, &protocol.Error{
-			Code:    protocol.CodeFailed,
-			Message: "대상 기기에 등록되지 않은 스킬 설치 위치입니다: " + strings.Join(missingRequired, ", "),
-		}
 	}
 	skippedSet := map[string]bool{}
 	for k := range normCfg.Targets {
@@ -404,20 +313,20 @@ func SyncSkillsWithConfig(
 		}
 	}
 
-	wantedByTarget := make(map[string][]protocol.SkillManifestEntry, len(targets))
-	wantedNameByTarget := make(map[string]map[string]protocol.SkillManifestEntry, len(targets))
+	wantedByTarget := make(map[string][]api.SkillManifestEntry, len(targets))
+	wantedNameByTarget := make(map[string]map[string]api.SkillManifestEntry, len(targets))
 	for _, t := range targets {
-		effIDs := effectiveTargetSkillIDs(normCfg, t.Key)
-		entries := make([]protocol.SkillManifestEntry, 0, len(effIDs))
-		byName := make(map[string]protocol.SkillManifestEntry, len(effIDs))
+		effIDs := api.EffectiveTargetSkills(normCfg, t.Key)
+		entries := make([]api.SkillManifestEntry, 0, len(effIDs))
+		byName := make(map[string]api.SkillManifestEntry, len(effIDs))
 		for _, id := range effIDs {
 			entry, ok := catalogByID[id]
 			if !ok {
 				continue
 			}
 			if other, dup := byName[entry.Name]; dup && other.ID != entry.ID {
-				return nil, &protocol.Error{
-					Code:    protocol.CodeSkillConflict,
+				return nil, &api.Error{
+					Code:    api.CodeSkillConflict,
 					Message: fmt.Sprintf("같은 위치(%s)에 같은 이름의 스킬이 둘 켜져 있습니다: %s (%s, %s)", t.Key, entry.Name, other.ID, entry.ID),
 				}
 			}
@@ -447,7 +356,7 @@ func SyncSkillsWithConfig(
 	type pendingWrite struct {
 		target string
 		dest   string
-		entry  protocol.SkillManifestEntry
+		entry  api.SkillManifestEntry
 		isNew  bool
 		backup bool
 	}
@@ -469,7 +378,7 @@ func SyncSkillsWithConfig(
 		wantedByName := wantedNameByTarget[t.Key]
 
 		for dest, st := range state {
-			if st.HostID != hostID || !strings.HasPrefix(filepath.Clean(dest), prefix) {
+			if !strings.HasPrefix(filepath.Clean(dest), prefix) {
 				continue
 			}
 			if _, stillWanted := wantedByName[st.SkillName]; stillWanted {
@@ -508,7 +417,7 @@ func SyncSkillsWithConfig(
 				continue
 			}
 
-			if !managed || st.HostID != hostID {
+			if !managed {
 				if !replace {
 					conflictSet[dest] = true
 					continue
@@ -529,11 +438,7 @@ func SyncSkillsWithConfig(
 				continue
 			}
 			modified := !hashMapsEqual(localHashes, st.Files)
-			if st.SkillID != entry.ID && !replace && modified {
-				conflictSet[dest] = true
-				continue
-			}
-			if st.SkillID == entry.ID && modified && !replace {
+			if modified && !replace {
 				conflictSet[dest] = true
 				continue
 			}
@@ -548,19 +453,23 @@ func SyncSkillsWithConfig(
 		}
 	}
 
-	if abortOnConflict && !replace && len(conflictSet) > 0 {
+	if strictConflicts && !replace && len(conflictSet) > 0 {
 		res.Conflicts = sortedKeys(conflictSet)
-		return res, nil
+		return res, &api.Error{
+			Code:      api.CodeConflict,
+			Message:   "로컬에 수정되었거나 관리되지 않는 스킬이 있어 반영할 수 없습니다",
+			Conflicts: res.Conflicts,
+		}
 	}
 
-	var byID map[string]protocol.SkillBundleItem
+	var byID map[string]api.SkillBundleItem
 	if len(needFetch) > 0 {
 		ids := sortedKeys(needFetch)
-		bundles, err := backend.SkillBundle(ctx, ids)
+		bundles, err := c.SkillBundle(ctx, ids)
 		if err != nil {
 			return nil, err
 		}
-		byID = make(map[string]protocol.SkillBundleItem, len(bundles))
+		byID = make(map[string]api.SkillBundleItem, len(bundles))
 		for _, b := range bundles {
 			byID[b.ID] = b
 		}
@@ -604,7 +513,6 @@ func SyncSkillsWithConfig(
 			return nil, err
 		}
 		state[pw.dest] = DeployedSkillState{
-			HostID:    hostID,
 			SkillID:   pw.entry.ID,
 			SkillName: pw.entry.Name,
 			Files:     pw.entry.Files,
@@ -626,13 +534,13 @@ func SyncSkillsWithConfig(
 	res.Removed = sortedKeys(removedSet)
 	res.Unchanged = sortedKeys(unchangedSet)
 	res.Conflicts = sortedKeys(conflictSet)
+	if len(res.Conflicts) == 0 {
+		_, _ = c.MarkDeviceSynced(ctx, devID, time.Now().UTC())
+	}
 	return res, nil
 }
 
-func SkillSyncStatus(hostID string, cfg protocol.DeviceSkillsConfig, catalog []protocol.SkillManifestEntry) (map[string]bool, error) {
-	if hostID == "" {
-		hostID = LocalHostID
-	}
+func SkillSyncStatus(cfg api.DeviceSkillsConfig, manifest []api.SkillManifestEntry) (map[string]bool, error) {
 	targets, err := SkillTargetList()
 	if err != nil {
 		return nil, err
@@ -641,12 +549,12 @@ func SkillSyncStatus(hostID string, cfg protocol.DeviceSkillsConfig, catalog []p
 	if err != nil {
 		return nil, err
 	}
-	norm := normalizeDeviceSkills(cfg)
-	synced := make(map[string]bool, len(catalog))
-	for _, entry := range catalog {
+	norm := api.NormalizeDeviceSkillsConfig(cfg)
+	synced := make(map[string]bool, len(manifest))
+	for _, entry := range manifest {
 		inSync := true
 		for _, t := range targets {
-			eff := effectiveTargetSkillIDs(norm, t.Key)
+			eff := api.EffectiveTargetSkills(norm, t.Key)
 			wantHere := false
 			for _, id := range eff {
 				if id == entry.ID {
@@ -657,7 +565,7 @@ func SkillSyncStatus(hostID string, cfg protocol.DeviceSkillsConfig, catalog []p
 			dest := filepath.Join(filepath.Clean(t.Path), entry.Name)
 			st, managed := state[dest]
 			if wantHere {
-				if !managed || st.HostID != hostID || st.SkillID != entry.ID {
+				if !managed || st.SkillID != entry.ID {
 					inSync = false
 					break
 				}
@@ -666,7 +574,7 @@ func SkillSyncStatus(hostID string, cfg protocol.DeviceSkillsConfig, catalog []p
 					inSync = false
 					break
 				}
-			} else if managed && st.HostID == hostID && st.SkillID == entry.ID {
+			} else if managed && st.SkillID == entry.ID {
 				if _, err := os.Lstat(dest); err == nil {
 					inSync = false
 					break
@@ -676,6 +584,69 @@ func SkillSyncStatus(hostID string, cfg protocol.DeviceSkillsConfig, catalog []p
 		synced[entry.ID] = inSync
 	}
 	return synced, nil
+}
+
+func PushSkill(ctx context.Context, c *api.Client, dir, explicitName string, replace bool) (*api.Skill, error) {
+	absDir, err := absBindingPath(dir)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(absDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, fmt.Errorf("경로가 존재하지 않습니다: %s", absDir)
+		}
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("디렉터리가 아닙니다: %s", absDir)
+	}
+	skillMD := filepath.Join(absDir, "SKILL.md")
+	mdInfo, err := os.Stat(skillMD)
+	if err != nil || mdInfo.IsDir() {
+		return nil, fmt.Errorf("SKILL.md를 찾을 수 없습니다: %s", absDir)
+	}
+	files := map[string][]byte{}
+	err = filepath.WalkDir(absDir, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if p != absDir && (strings.HasPrefix(d.Name(), ".") || d.Name() == "node_modules") {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		rel, err := filepath.Rel(absDir, p)
+		if err != nil {
+			return err
+		}
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		files[filepath.ToSlash(rel)] = raw
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	name := strings.TrimSpace(explicitName)
+	if name == "" {
+		name = filepath.Base(absDir)
+	}
+	sk, err := c.SkillUpload(ctx, api.SkillUploadRequest{
+		Name:    name,
+		Files:   files,
+		Replace: replace,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &sk, nil
 }
 
 func sortedKeys(m map[string]bool) []string {

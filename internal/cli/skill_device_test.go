@@ -7,13 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
+	"ctm/internal/api"
 	"ctm/internal/cli"
 	"ctm/internal/core"
-	"ctm/internal/server"
 )
 
 func TestCLISkillTargetOverridesAndValidation(t *testing.T) {
@@ -23,41 +21,33 @@ func TestCLISkillTargetOverridesAndValidation(t *testing.T) {
 	claudeDir := filepath.Join(tmp, ".claude", "skills")
 	geminiDir := filepath.Join(tmp, ".gemini", "config", "skills")
 
-	t.Setenv("CTM_HOSTS", filepath.Join(tmp, "hosts.json"))
+	t.Setenv("CTM_CLIENT_CONFIG", filepath.Join(tmp, "client.json"))
+	t.Setenv("CTM_SERVER", "")
+	t.Setenv("CTM_TOKEN", "")
 	t.Setenv("CTM_BINDINGS", filepath.Join(tmp, "bindings.json"))
 	t.Setenv("CTM_SKILLS_STATE", filepath.Join(tmp, "skills-state.json"))
 	t.Setenv("CTM_SKILL_TARGETS", strings.Join([]string{agentsDir, claudeDir, geminiDir}, string(os.PathListSeparator)))
 
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	var startOnce sync.Once
-	starter := func(dir string) error {
-		startOnce.Do(func() {
-			go func() {
-				defer close(done)
-				_ = server.Run(ctx, server.Options{
-					HomeDir:   dir,
-					WebHost:   "127.0.0.1",
-					WebPort:   0,
-					Autostart: true,
-					Registry:  core.NewRegistry(),
-				})
-			}()
-		})
-		return nil
-	}
-	defer func() {
-		cancel()
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
+	openLocal := func(dir string) (*api.Client, error) {
+		h, err := core.Discover(dir)
+		if err != nil {
+			return nil, err
 		}
-	}()
+		h = h.WithPlugins(core.NewRegistry())
+		if err := h.Open(); err != nil {
+			return nil, err
+		}
+		srv := api.NewServer(api.ServerOptions{
+			Home:             h,
+			AllowLocalUnauth: true,
+		})
+		return api.NewLocalClient(srv), nil
+	}
 
 	runCLI := func(args ...string) (string, string, int) {
 		var out, errBuf bytes.Buffer
 		full := append([]string{"--home", homeDir}, args...)
-		code := cli.Run(context.Background(), full, &out, &errBuf, cli.Config{StartServer: starter})
+		code := cli.Run(context.Background(), full, &out, &errBuf, cli.Config{OpenLocal: openLocal})
 		return out.String(), errBuf.String(), code
 	}
 

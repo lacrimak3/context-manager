@@ -1,116 +1,81 @@
 package server
 
 import (
-	"bufio"
 	"context"
-	"encoding/json"
-	"net"
-	"net/http"
 	"path/filepath"
-	"strings"
-	"sync"
 	"testing"
 	"time"
 
-	"ctm/internal/client"
+	"ctm/internal/api"
 	"ctm/internal/core"
-	"ctm/internal/protocol"
 )
 
-func TestServerAutoStartSecretAndLiveSSE(t *testing.T) {
+func TestServerRunHTTPPairAndLiveSSE(t *testing.T) {
 	root := t.TempDir()
 	homeDir := filepath.Join(root, "home")
-	t.Setenv("CTM_HOSTS", filepath.Join(root, "hosts.json"))
-	t.Setenv("CTM_BINDINGS", filepath.Join(root, "bindings.json"))
-	t.Setenv("CTM_SKILLS_STATE", filepath.Join(root, "skills-state.json"))
-	t.Setenv("CTM_SKILL_TARGETS", filepath.Join(root, "agents"))
 
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	var startOnce sync.Once
-	starter := func(dir string) error {
-		startOnce.Do(func() {
-			go func() {
-				defer close(done)
-				_ = Run(ctx, Options{
-					HomeDir:   dir,
-					WebHost:   "127.0.0.1",
-					WebPort:   0,
-					Autostart: true,
-					Registry:  core.NewRegistry(),
-				})
-			}()
+	readyCh := make(chan struct {
+		url    string
+		ticket *api.PairingTicket
+	}, 1)
+	doneCh := make(chan error, 1)
+
+	go func() {
+		doneCh <- Run(ctx, Options{
+			HomeDir:  homeDir,
+			Host:     "127.0.0.1",
+			Port:     0,
+			Pair:     true,
+			TTL:      "5m",
+			Registry: core.NewRegistry(),
+			OnReady: func(webURL string, ticket *api.PairingTicket) {
+				readyCh <- struct {
+					url    string
+					ticket *api.PairingTicket
+				}{url: webURL, ticket: ticket}
+			},
 		})
-		return nil
-	}
+	}()
+
 	defer func() {
 		cancel()
 		select {
-		case <-done:
+		case err := <-doneCh:
+			if err != nil {
+				t.Errorf("server exited with error: %v", err)
+			}
 		case <-time.After(5 * time.Second):
+			t.Error("timed out waiting for server shutdown")
 		}
 	}()
 
-	var wg sync.WaitGroup
-	errs := make(chan error, 4)
-	for i := 0; i < 4; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if _, err := client.EnsureServer(ctx, homeDir, starter); err != nil {
-				errs <- err
-			}
-		}()
+	var webURL string
+	var ticket *api.PairingTicket
+	select {
+	case ready := <-readyCh:
+		webURL = ready.url
+		ticket = ready.ticket
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for server ready")
 	}
-	wg.Wait()
-	close(errs)
-	for err := range errs {
-		t.Fatalf("concurrent EnsureServer failed: %v", err)
+	if webURL == "" || ticket == nil || ticket.Code == "" {
+		t.Fatalf("expected webURL and pairing ticket, got url=%q ticket=%+v", webURL, ticket)
 	}
 
-	st, err := client.LoadServerState(homeDir)
+	c := api.NewRemoteClient(webURL, "")
+	exch, err := c.ExchangePairingTicket(ctx, ticket.Code, "test-client")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("ExchangePairingTicket failed: %v", err)
 	}
-
-	badConn, err := net.DialTimeout("tcp", st.Addr, 2*time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = badConn.Write([]byte(`{"secret":"wrong","mode":"status"}` + "\n"))
-	line, _ := bufio.NewReader(badConn).ReadBytes('\n')
-	_ = badConn.Close()
-	var badResp client.BridgeResponse
-	if json.Unmarshal(line, &badResp) != nil || badResp.OK {
-		t.Fatalf("expected invalid secret rejection, got %q", string(line))
-	}
-
-	info, err := client.QueryServerStatus(ctx, homeDir)
-	if err != nil || !info.Running || info.WebURL == "" {
-		t.Fatalf("status: %+v err=%v", info, err)
-	}
+	authed := api.NewRemoteClient(webURL, exch.Token)
 
 	sseCtx, sseCancel := context.WithTimeout(ctx, 5*time.Second)
 	defer sseCancel()
-	req, err := http.NewRequestWithContext(sseCtx, http.MethodGet, info.WebURL+"/api/events", nil)
+	revs, err := authed.SubscribeEvents(sseCtx)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("SubscribeEvents failed: %v", err)
 	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-
-	revs := make(chan string, 4)
-	go func() {
-		sc := bufio.NewScanner(resp.Body)
-		for sc.Scan() {
-			if d, ok := strings.CutPrefix(sc.Text(), "data: "); ok {
-				revs <- d
-			}
-		}
-	}()
 
 	var first string
 	select {
@@ -119,37 +84,30 @@ func TestServerAutoStartSecretAndLiveSSE(t *testing.T) {
 		t.Fatal("timed out waiting for initial SSE revision")
 	}
 
-	b, err := client.DialServerRPC(ctx, homeDir, "local", starter)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer b.Close()
-
-	if _, err := b.WriteDoc(ctx, protocol.WriteDocRequest{
-		Space: "demo",
-		Path:  "bridge.md",
-		Input: protocol.DocInput{
-			Type:   protocol.Some("concept"),
-			Title:  protocol.Some("브리지 테스트"),
-			Status: protocol.Some("active"),
-			Body:   protocol.Some("bridge write"),
-			By:     "agent:test",
-		},
+	if _, err := authed.WriteDoc(ctx, "demo", "hello.md", api.DocInput{
+		Type:   api.Some("concept"),
+		Title:  api.Some("서버 테스트"),
+		Status: api.Some("active"),
+		Body:   api.Some("hello over http"),
+		By:     "agent:test",
 	}); err != nil {
-		t.Fatal(err)
+		t.Fatalf("WriteDoc failed: %v", err)
 	}
 
 	select {
 	case next := <-revs:
 		if next == "" || next == first {
-			t.Fatalf("expected SSE revision update after bridge write, first=%q next=%q", first, next)
+			t.Fatalf("expected SSE revision update, first=%q next=%q", first, next)
 		}
 	case <-sseCtx.Done():
-		t.Fatal("timed out waiting for SSE revision after bridge write")
+		t.Fatal("timed out waiting for SSE revision update")
 	}
 
-	if err := client.StopServer(context.Background(), homeDir); err != nil {
-		t.Fatalf("StopServer failed: %v", err)
+	doc, err := authed.ReadDetail(ctx, "hello.md", "demo")
+	if err != nil {
+		t.Fatalf("ReadDetail failed: %v", err)
 	}
-	<-done
+	if doc.Doc.Title != "서버 테스트" {
+		t.Fatalf("unexpected doc title: %q", doc.Doc.Title)
+	}
 }

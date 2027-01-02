@@ -3,10 +3,10 @@ package task
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 
 	"ctm/internal/cli"
-	"ctm/internal/protocol"
 	"github.com/spf13/cobra"
 )
 
@@ -52,20 +52,15 @@ func (p *Plugin) RegisterCommands(root *cobra.Command, ctx cli.PluginContext) {
 		if err != nil {
 			return err
 		}
-		b, err := ctx.Client(cmd.Context())
+		c, err := ctx.Client(cmd.Context())
 		if err != nil {
 			return err
 		}
-		query := map[string][]string{"space": {id}}
+		query := url.Values{"space": {id}}
 		if *nextOwner != "" {
-			query["owner"] = []string{*nextOwner}
+			query.Set("owner", *nextOwner)
 		}
-		raw, err := b.PluginCall(cmd.Context(), protocol.PluginCallRequest{
-			Plugin: "task",
-			Method: "GET",
-			Action: "next",
-			Query:  query,
-		})
+		raw, err := c.PluginCall(cmd.Context(), "task", "GET", "next", query, nil)
 		if err != nil {
 			return ctx.WrapErr(err)
 		}
