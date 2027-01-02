@@ -574,11 +574,6 @@ func (s *Server) dispatch(_ context.Context, caller callerInfo, method, operatio
 		if err != nil {
 			return nil, err
 		}
-		if rawDepth := strings.TrimSpace(get("depth")); rawDepth != "" {
-			if n, err := strconv.Atoi(rawDepth); err != nil || n < 1 {
-				return nil, errors.New("depth는 1 이상의 숫자여야 합니다")
-			}
-		}
 		return s.home.Neighbors(firstNonEmpty(get("target"), get("path")), space)
 
 	case operation == "doc/write" && post:

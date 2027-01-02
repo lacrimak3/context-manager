@@ -769,7 +769,6 @@ func newCommand(out, stderr io.Writer, cfg Config) (*cobra.Command, *app) {
 	rmReason := rmCmd.Flags().String("reason", "", "삭제 이유")
 	rmRecursive := rmCmd.Flags().BoolP("recursive", "r", false, "폴더와 하위 문서 함께 삭제")
 	rmFolder := rmCmd.Flags().Bool("folder", false, "폴더와 하위 문서 함께 삭제")
-	_ = rmReason
 	rmCmd.RunE = func(cmd *cobra.Command, args []string) error {
 		id, err := a.optionalSpace(cmd)
 		if err != nil {
@@ -781,9 +780,9 @@ func newCommand(out, stderr io.Writer, cfg Config) (*cobra.Command, *app) {
 		}
 		var rel string
 		if *rmRecursive || *rmFolder {
-			rel, err = c.DeleteFolder(cmd.Context(), id, args[0])
+			rel, err = c.DeleteFolder(cmd.Context(), id, args[0], *rmReason)
 		} else {
-			rel, err = c.DeleteDoc(cmd.Context(), id, args[0])
+			rel, err = c.DeleteDoc(cmd.Context(), id, args[0], *rmReason)
 		}
 		if err != nil {
 			return run(err)
@@ -803,7 +802,7 @@ func newCommand(out, stderr io.Writer, cfg Config) (*cobra.Command, *app) {
 		if err != nil {
 			return err
 		}
-		res, err := c.Neighbors(cmd.Context(), args[0], id, 0)
+		res, err := c.Neighbors(cmd.Context(), args[0], id)
 		if err != nil {
 			return run(err)
 		}

@@ -145,7 +145,7 @@ func NewRemoteClient(serverURL, token string) *Client {
 	return &Client{
 		baseURL:    normalizeServerURL(serverURL),
 		token:      strings.TrimSpace(token),
-		httpClient: &http.Client{},
+		httpClient: &http.Client{Timeout: 60 * time.Second},
 	}
 }
 
@@ -348,12 +348,8 @@ func (c *Client) ReadDoc(ctx context.Context, target, space, section string) (*c
 	return getJSONPtr[core.Doc](ctx, c, "doc/read", queryValues("target", target, "space", space, "section", section))
 }
 
-func (c *Client) Neighbors(ctx context.Context, target, space string, depth int) (*core.NeighborsResult, error) {
-	q := queryValues("target", target, "space", space)
-	if depth > 0 {
-		q.Set("depth", strconv.Itoa(depth))
-	}
-	return getJSONPtr[core.NeighborsResult](ctx, c, "neighbors", q)
+func (c *Client) Neighbors(ctx context.Context, target, space string) (*core.NeighborsResult, error) {
+	return getJSONPtr[core.NeighborsResult](ctx, c, "neighbors", queryValues("target", target, "space", space))
 }
 
 func (c *Client) WriteDoc(ctx context.Context, space, path string, input core.DocInput) (*core.Doc, error) {
@@ -380,13 +376,13 @@ func (c *Client) RestoreDoc(ctx context.Context, req TargetReasonRequest) (*core
 	return postJSONPtr[core.Doc](ctx, c, "doc/restore", req)
 }
 
-func (c *Client) DeleteDoc(ctx context.Context, space, path string) (string, error) {
-	out, err := postJSONVal[PathResult](ctx, c, "doc/delete", SpacePathRequest{Space: space, Path: path})
+func (c *Client) DeleteDoc(ctx context.Context, space, path, reason string) (string, error) {
+	out, err := postJSONVal[PathResult](ctx, c, "doc/delete", SpacePathRequest{Space: space, Path: path, Reason: reason})
 	return out.Path, err
 }
 
-func (c *Client) DeleteFolder(ctx context.Context, space, path string) (string, error) {
-	out, err := postJSONVal[PathResult](ctx, c, "folder/delete", SpacePathRequest{Space: space, Path: path})
+func (c *Client) DeleteFolder(ctx context.Context, space, path, reason string) (string, error) {
+	out, err := postJSONVal[PathResult](ctx, c, "folder/delete", SpacePathRequest{Space: space, Path: path, Reason: reason})
 	return out.Path, err
 }
 

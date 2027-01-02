@@ -117,6 +117,9 @@ func ClearConnection() error {
 	if err := os.Remove(file); err != nil && !os.IsNotExist(err) {
 		return err
 	}
+	if strings.TrimSpace(os.Getenv("CTM_SERVER")) != "" {
+		return fmt.Errorf("설정 파일 연결 정보는 지웠지만 CTM_SERVER 환경 변수가 설정되어 있어 계속 원격 서버로 연결됩니다 (환경 변수를 해제하세요)")
+	}
 	return nil
 }
 

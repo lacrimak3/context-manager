@@ -436,12 +436,20 @@ export const SkillsView: React.FC<{
   const toggleSkill = async (id: string, on: boolean) => {
     try {
       await apiPost("devices/skills/toggle", { patterns: [id], on });
-      onToast(on ? "스킬을 켰습니다" : "스킬을 껐습니다");
       await load(browsePath);
     } catch (err) {
       onToast(err instanceof Error ? err.message : "변경에 실패했습니다", "error");
     }
   };
+
+  useEffect(() => {
+    if (!showAdd) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowAdd(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [showAdd]);
 
   const handleAddBundle = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -493,7 +501,7 @@ export const SkillsView: React.FC<{
           )}
           <button
             type="button"
-            onClick={() => setShowAdd((v) => !v)}
+            onClick={() => setShowAdd(true)}
             className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[13px] font-semibold bg-[var(--blue)] text-white hover:opacity-90"
           >
             <Plus className="w-3.5 h-3.5" />
@@ -503,18 +511,47 @@ export const SkillsView: React.FC<{
       </div>
 
       {showAdd && (
-        <form onSubmit={handleAddBundle} className="mb-4 flex gap-2">
-          <input
-            type="text"
-            value={addUrl}
-            onChange={(e) => setAddUrl(e.target.value)}
-            placeholder="Git 저장소 URL"
-            className="flex-1 px-3 py-1.5 text-xs rounded-lg bg-[var(--surface-soft)] border border-[var(--border)] focus:outline-none"
-          />
-          <button type="submit" className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--blue)] text-white">
-            받기
-          </button>
-        </form>
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+          onClick={() => setShowAdd(false)}
+        >
+          <form
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="skill-add-title"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={handleAddBundle}
+            className="w-full max-w-md rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 shadow-2xl p-5 space-y-3"
+          >
+            <h2 id="skill-add-title" className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+              스킬 묶음 받기
+            </h2>
+            <input
+              type="text"
+              autoFocus
+              value={addUrl}
+              onChange={(e) => setAddUrl(e.target.value)}
+              placeholder="owner/repo 또는 Git 저장소 URL"
+              className="w-full px-3 py-2 text-xs rounded-lg bg-zinc-50 dark:bg-zinc-950 border border-[var(--border)] focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+            />
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowAdd(false)}
+                className="px-3 py-1.5 rounded-lg text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+              >
+                취소
+              </button>
+              <button
+                type="submit"
+                disabled={!addUrl.trim()}
+                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--blue)] text-white hover:opacity-90 disabled:opacity-50"
+              >
+                받기
+              </button>
+            </div>
+          </form>
+        </div>
       )}
 
       {filePath && fileView ? (
