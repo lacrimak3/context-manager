@@ -186,11 +186,13 @@ export const DevicesView: React.FC<{
   const [activeTargetTab, setActiveTargetTab] = useState<string>("");
   const [skillFolderKey, setSkillFolderKey] = useState<string>("");
   const [copySourceId, setCopySourceId] = useState<string>("");
-  const [deviceError, setDeviceError] = useState<string>("");
+  const [loadError, setLoadError] = useState<string>("");
   const [confirmRevokePeer, setConfirmRevokePeer] = useState<{ id: string; name: string } | null>(null);
   const [confirmCopy, setConfirmCopy] = useState<{ from: DeviceInfo; to: DeviceInfo } | null>(null);
+  const closeTicketRef = useRef<HTMLButtonElement>(null);
   const cancelCopyRef = useRef<HTMLButtonElement>(null);
   const cancelRevokeRef = useRef<HTMLButtonElement>(null);
+  const triggerTicketRef = useRef<HTMLButtonElement>(null);
   const loadSeqRef = useRef(0);
 
   const loadAll = useCallback(async () => {
@@ -199,10 +201,10 @@ export const DevicesView: React.FC<{
       const data = await apiGet<DevicesResponse>("devices");
       if (seq !== loadSeqRef.current) return;
       setDevicesData(data);
-      setDeviceError("");
+      setLoadError("");
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
-      setDeviceError(err instanceof Error ? err.message : "기기 정보를 불러오지 못했습니다");
+      setLoadError(err instanceof Error ? err.message : "기기 정보를 불러오지 못했습니다");
     }
   }, []);
 
@@ -272,6 +274,19 @@ export const DevicesView: React.FC<{
   }, [targetTabs, activeTargetTab]);
 
   useEffect(() => {
+    if (!issuedTicket) return;
+    setTimeout(() => closeTicketRef.current?.focus(), 0);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !busy) {
+        setIssuedTicket(null);
+        setTimeout(() => triggerTicketRef.current?.focus(), 0);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [issuedTicket, busy]);
+
+  useEffect(() => {
     if (!confirmCopy) return;
     setTimeout(() => cancelCopyRef.current?.focus(), 0);
     const onKey = (e: KeyboardEvent) => {
@@ -294,7 +309,6 @@ export const DevicesView: React.FC<{
   const selectDevice = (id: string) => {
     setActiveDeviceId(id);
     setActiveTargetTab("");
-    setDeviceError("");
     onSelectDevice?.(id);
   };
 
@@ -340,7 +354,6 @@ export const DevicesView: React.FC<{
 
   const handleToggleDeviceSkill = async (device: DeviceInfo, skillId: string, on: boolean, target: string) => {
     setBusy(true);
-    setDeviceError("");
     try {
       await apiPost<DeviceSkillApplyResult>("devices/skills/toggle", {
         device_id: device.id,
@@ -350,7 +363,7 @@ export const DevicesView: React.FC<{
       });
       await loadAll();
     } catch (err) {
-      setDeviceError(err instanceof Error ? err.message : "스킬 설정 저장 실패");
+      onToast(err instanceof Error ? err.message : "스킬 설정 저장 실패", "error");
     } finally {
       setBusy(false);
     }
@@ -358,7 +371,6 @@ export const DevicesView: React.FC<{
 
   const handleCopyDeviceSkills = async (from: DeviceInfo, to: DeviceInfo) => {
     setBusy(true);
-    setDeviceError("");
     try {
       await apiPost<DeviceSkillApplyResult>("devices/skills/copy", {
         from_device_id: from.id,
@@ -366,13 +378,18 @@ export const DevicesView: React.FC<{
       });
       setConfirmCopy(null);
       await loadAll();
-      onToast(`${from.name} 설정을 ${to.name}에 복사했습니다`);
     } catch (err) {
       setConfirmCopy(null);
-      setDeviceError(err instanceof Error ? err.message : "스킬 설정 복사 실패");
+      onToast(err instanceof Error ? err.message : "스킬 설정 복사 실패", "error");
     } finally {
       setBusy(false);
     }
+  };
+
+  const closeTicketModal = () => {
+    if (busy) return;
+    setIssuedTicket(null);
+    setTimeout(() => triggerTicketRef.current?.focus(), 0);
   };
 
   const catalogSources = devicesData?.catalog || [];
@@ -386,6 +403,7 @@ export const DevicesView: React.FC<{
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-bold tracking-tight">기기 관리</h1>
         <button
+          ref={triggerTicketRef}
           type="button"
           disabled={busy}
           onClick={handleIssueTicket}
@@ -396,53 +414,16 @@ export const DevicesView: React.FC<{
         </button>
       </div>
 
-      {issuedTicket && (
-        <section className="p-4 rounded-xl bg-zinc-50 dark:bg-zinc-800/70 border border-[var(--border)] space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="font-semibold text-zinc-900 dark:text-zinc-100">일회용 페어링 코드</span>
-            <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
-              만료: {formatTimestamp(issuedTicket.expires_at)}
-            </span>
-          </div>
-          <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white dark:bg-zinc-900 border border-[var(--border)]">
-            <code className="text-xs font-mono break-all select-all text-zinc-900 dark:text-zinc-100">
-              {issuedTicket.code}
-            </code>
-            <button
-              type="button"
-              onClick={() => copyText(issuedTicket.code, "code")}
-              className="inline-flex items-center gap-1 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:underline shrink-0"
-            >
-              {copiedField === "code" ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
-              <span>{copiedField === "code" ? "복사됨" : "코드 복사"}</span>
-            </button>
-          </div>
-          <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white dark:bg-zinc-900 border border-[var(--border)]">
-            <code className="text-[11px] font-mono break-all select-all text-zinc-700 dark:text-zinc-300">
-              {connectCommand}
-            </code>
-            <button
-              type="button"
-              onClick={() => copyText(connectCommand, "cmd")}
-              className="inline-flex items-center gap-1 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:underline shrink-0"
-            >
-              {copiedField === "cmd" ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
-              <span>{copiedField === "cmd" ? "복사됨" : "명령 복사"}</span>
-            </button>
-          </div>
-        </section>
-      )}
-
       <section className="space-y-3">
         <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">연결된 기기</h2>
         {!devicesData ? (
-          deviceError ? (
+          loadError ? (
             <div
               role="alert"
               className="flex items-start gap-2 px-3 py-2.5 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300"
             >
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span className="break-words">{deviceError}</span>
+              <span className="break-words">{loadError}</span>
             </div>
           ) : (
             <div className="text-xs text-zinc-400">불러오는 중</div>
@@ -540,16 +521,6 @@ export const DevicesView: React.FC<{
               </button>
             )}
           </div>
-
-          {deviceError && (
-            <div
-              role="alert"
-              className="flex items-start gap-2 px-3 py-2.5 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300"
-            >
-              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span className="break-words">{deviceError}</span>
-            </div>
-          )}
 
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -773,6 +744,75 @@ export const DevicesView: React.FC<{
             )}
           </div>
         </section>
+      )}
+
+      {issuedTicket && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+          onClick={closeTicketModal}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="pair-ticket-title"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 shadow-2xl p-5 space-y-3.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 id="pair-ticket-title" className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                일회용 페어링 코드
+              </h2>
+              <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                만료 {formatTimestamp(issuedTicket.expires_at)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-zinc-50 dark:bg-zinc-950 border border-[var(--border)]">
+              <code className="text-xs font-mono break-all select-all text-zinc-900 dark:text-zinc-100">
+                {issuedTicket.code}
+              </code>
+              <button
+                type="button"
+                onClick={() => copyText(issuedTicket.code, "code")}
+                className="inline-flex items-center gap-1 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:underline shrink-0"
+              >
+                {copiedField === "code" ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copiedField === "code" ? "복사됨" : "코드 복사"}</span>
+              </button>
+            </div>
+            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-zinc-50 dark:bg-zinc-950 border border-[var(--border)]">
+              <code className="text-[11px] font-mono break-all select-all text-zinc-700 dark:text-zinc-300">
+                {connectCommand}
+              </code>
+              <button
+                type="button"
+                onClick={() => copyText(connectCommand, "cmd")}
+                className="inline-flex items-center gap-1 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:underline shrink-0"
+              >
+                {copiedField === "cmd" ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copiedField === "cmd" ? "복사됨" : "명령 복사"}</span>
+              </button>
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleIssueTicket}
+                className="px-3 py-1.5 rounded-lg text-xs font-medium border border-[var(--border)] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-50"
+              >
+                재발급
+              </button>
+              <button
+                ref={closeTicketRef}
+                type="button"
+                disabled={busy}
+                onClick={closeTicketModal}
+                className="px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--blue)] text-white hover:opacity-90 disabled:opacity-50"
+              >
+                닫기
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {confirmCopy && (
