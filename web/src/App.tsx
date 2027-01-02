@@ -1,16 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Menu, PanelLeftOpen, X } from "lucide-react";
-import { apiGet, apiPost, eventsUrl, getDefaultHost, setActiveHost, setDefaultHost } from "./api";
+import { AlertTriangle, KeyRound, Menu, PanelLeftOpen, X } from "lucide-react";
+import { apiGet, apiPost, eventsUrl, setUnauthorizedHandler } from "./api";
 import { appPath } from "./base";
 import { DocView } from "./components/DocView";
-import { ConnectHostModal, HostsView } from "./components/HostViews";
+import { DevicesView } from "./components/HostViews";
 import { CommandPalette, CreateModal } from "./components/Modals";
 import { AttentionView, HelpView, OverviewView, SkillsView } from "./components/OtherViews";
 import { Sidebar } from "./components/Sidebar";
 import { inferSpaceFromPath, spaceHref, spaClick, viewHref } from "./nav";
 import { findPluginView } from "./plugins/registry";
 import type { PluginHostActions } from "./plugins/types";
-import type { DocTab, HostStatus, HostsResponse, OverviewData, ThemeChoice, ToastTone, TreeNode, WorkspaceTree } from "./types";
+import type { DocTab, OverviewData, SessionInfo, ThemeChoice, ToastTone, TreeNode, WorkspaceTree } from "./types";
 
 function applyTheme(choice: ThemeChoice) {
   try {
@@ -43,7 +43,6 @@ function pickDefaultDoc(nodes: TreeNode[]): string {
 }
 
 interface RouteState {
-  host: string;
   view: string;
   ws: string;
   doc: string;
@@ -55,8 +54,6 @@ interface RouteState {
 
 function readUrlState(): RouteState {
   const p = new URLSearchParams(window.location.search);
-  const host = (p.get("host") || "").trim();
-  setActiveHost(host);
   const viewParam = p.get("view") || "";
   const doc = p.get("doc") || (viewParam === "skills" ? "" : p.get("path") || "");
   const ws = p.get("ws") || p.get("id") || (doc ? inferSpaceFromPath(doc) || "" : "");
@@ -67,27 +64,28 @@ function readUrlState(): RouteState {
     const rawSkill = p.get("skill") || p.get("path") || "";
     const skillPath = rawSkill === "skills" ? "" : rawSkill;
     const skillFile = p.get("file") || "";
-    return { host, view: "skills", ws, doc: "", docTab: "read", skillPath, skillFile, device: "" };
+    return { view: "skills", ws, doc: "", docTab: "read", skillPath, skillFile, device: "" };
   }
-  if (doc) return { host, view: "doc", ws, doc, docTab, skillPath: "", skillFile: "", device: "" };
+  if (doc) return { view: "doc", ws, doc, docTab, skillPath: "", skillFile: "", device: "" };
+  if (viewParam === "devices" || viewParam === "hosts") {
+    return { view: "devices", ws, doc: "", docTab: "read", skillPath: "", skillFile: "", device };
+  }
   if (
     viewParam === "attention" ||
     viewParam === "help" ||
     viewParam === "overview" ||
-    viewParam === "hosts" ||
     (viewParam && findPluginView(viewParam))
   ) {
-    return { host, view: viewParam, ws, doc: "", docTab: "read", skillPath: "", skillFile: "", device: viewParam === "hosts" ? device : "" };
+    return { view: viewParam, ws, doc: "", docTab: "read", skillPath: "", skillFile: "", device: "" };
   }
-  if (ws) return { host, view: "doc", ws, doc: "", docTab: "read", skillPath: "", skillFile: "", device: "" };
-  return { host, view: "overview", ws: "", doc: "", docTab: "read", skillPath: "", skillFile: "", device: "" };
+  if (ws) return { view: "doc", ws, doc: "", docTab: "read", skillPath: "", skillFile: "", device: "" };
+  return { view: "overview", ws: "", doc: "", docTab: "read", skillPath: "", skillFile: "", device: "" };
 }
 
 function buildUrl(state: RouteState): string {
   const url = new URL(window.location.href);
   url.pathname = appPath();
   url.search = "";
-  if (state.host && state.host !== getDefaultHost()) url.searchParams.set("host", state.host);
   if (state.ws) url.searchParams.set("ws", state.ws);
   if (state.view === "doc" && state.doc) {
     url.searchParams.set("doc", state.doc);
@@ -104,21 +102,81 @@ function buildUrl(state: RouteState): string {
     }
   } else if (state.view !== "overview") {
     url.searchParams.set("view", state.view);
-    if (state.view === "hosts" && state.device) {
+    if (state.view === "devices" && state.device) {
       url.searchParams.set("device", state.device);
     }
   }
   return url.toString();
 }
 
+const LoginView: React.FC<{ onAuthenticated: (info: SessionInfo) => void }> = ({ onAuthenticated }) => {
+  const [token, setToken] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = token.trim();
+    if (!trimmed || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const info = await apiPost<SessionInfo>("auth/login", { token: trimmed });
+      setToken("");
+      onAuthenticated(info);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "인증에 실패했습니다");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="h-full flex items-center justify-center bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 p-4">
+      <form
+        onSubmit={handleSubmit}
+        className="w-full max-w-sm rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-lg p-6 space-y-4"
+      >
+        <div className="flex items-center gap-2">
+          <KeyRound className="w-5 h-5 text-[var(--blue)] shrink-0" />
+          <h1 className="text-lg font-bold tracking-tight">CTM 로그인</h1>
+        </div>
+        <div className="space-y-1.5">
+          <label htmlFor="ctm-auth-token" className="block text-xs font-medium text-zinc-600 dark:text-zinc-300">
+            인증 토큰
+          </label>
+          <input
+            id="ctm-auth-token"
+            type="password"
+            autoFocus
+            autoComplete="current-password"
+            value={token}
+            onChange={(e) => {
+              setToken(e.target.value);
+              if (error) setError("");
+            }}
+            placeholder="ctmt_..."
+            className="w-full px-3 py-2 rounded-lg text-sm font-mono bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+          />
+          <div role="alert" aria-live="polite" className="min-h-[1.25rem] text-xs text-red-600 dark:text-red-400">
+            {error}
+          </div>
+        </div>
+        <button
+          type="submit"
+          disabled={busy || !token.trim()}
+          className="w-full py-2 rounded-lg text-sm font-semibold bg-[var(--blue)] text-white hover:opacity-90 disabled:opacity-50 transition-opacity"
+        >
+          {busy ? "확인 중" : "로그인"}
+        </button>
+      </form>
+    </div>
+  );
+};
+
 export const App: React.FC = () => {
+  const [session, setSession] = useState<SessionInfo | null>(null);
   const [route, setRoute] = useState<RouteState>(readUrlState);
-  setActiveHost(route.host);
-  const [hosts, setHosts] = useState<HostStatus[]>([{ id: "local", name: "로컬", kind: "local", default: true, online: true }]);
-  const [defaultHost, setDefaultHostState] = useState<string>("");
-  const effectiveHost = route.host || defaultHost || "local";
-  const prevDefaultRef = useRef("");
-  const [connectHostOpen, setConnectHostOpen] = useState(false);
   const [overview, setOverview] = useState<OverviewData>({ spaces: [], attention: 0 });
   const [tree, setTree] = useState<WorkspaceTree | null>(null);
   const [loadingTree, setLoadingTree] = useState(false);
@@ -167,6 +225,29 @@ export const App: React.FC = () => {
   });
   const draggingRef = useRef(false);
 
+  const isAuthenticated = Boolean(session?.authenticated);
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setSession({ authenticated: false, require_auth: true });
+    });
+    return () => setUnauthorizedHandler(null);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    apiGet<SessionInfo>("auth/session")
+      .then((info) => {
+        if (!cancelled) setSession(info);
+      })
+      .catch(() => {
+        if (!cancelled) setSession({ authenticated: false, require_auth: true });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   useEffect(() => {
     try {
       localStorage.setItem("ctm-sidebar-open", sidebarOpen ? "1" : "0");
@@ -190,7 +271,6 @@ export const App: React.FC = () => {
   }, [deleteTarget, deleteBusy]);
 
   const navigate = useCallback((next: RouteState, replace = false) => {
-    setActiveHost(next.host);
     setRoute(next);
     const targetUrl = buildUrl(next);
     if (replace) {
@@ -251,7 +331,7 @@ export const App: React.FC = () => {
     }
     setLoadingTree(true);
     try {
-      const data = await apiGet<WorkspaceTree>("tree", { id: space });
+      const data = await apiGet<WorkspaceTree>("tree", { space });
       setTree(data);
     } catch {
       setTree(null);
@@ -260,45 +340,25 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  const routeRef = useRef(route);
-  routeRef.current = route;
-
-  const loadHosts = useCallback(async () => {
-    try {
-      const data = await apiGet<HostsResponse>("hosts");
-      if (data.hosts && data.hosts.length > 0) {
-        setHosts(data.hosts);
-      }
-      const nextDefault = (data.default || "local").trim() || "local";
-      const prev = prevDefaultRef.current;
-      prevDefaultRef.current = nextDefault;
-      setDefaultHost(nextDefault);
-      setDefaultHostState(nextDefault);
-      if (prev && prev !== nextDefault && !routeRef.current.host) {
-        void loadOverview();
-        if (routeRef.current.ws) void loadTree(routeRef.current.ws);
-      }
-    } catch {}
-  }, [loadOverview, loadTree]);
-
   useEffect(() => {
-    setActiveHost(route.host);
-    void loadHosts();
+    if (!isAuthenticated) return;
     void loadOverview();
-  }, [route.host, loadHosts, loadOverview]);
+  }, [isAuthenticated, loadOverview]);
 
   useEffect(() => {
+    if (!isAuthenticated) return;
     void loadTree(route.ws);
-  }, [route.host, route.ws, loadTree]);
+  }, [isAuthenticated, route.ws, loadTree]);
 
   useEffect(() => {
+    if (!isAuthenticated) return;
     if (route.view === "doc" && !route.doc && route.ws && tree && tree.id === route.ws) {
       const first = pickDefaultDoc(tree.nodes || []);
       if (first) {
-        navigate({ host: route.host, view: "doc", ws: route.ws, doc: first, docTab: "read", skillPath: "", skillFile: "", device: "" }, true);
+        navigate({ view: "doc", ws: route.ws, doc: first, docTab: "read", skillPath: "", skillFile: "", device: "" }, true);
       }
     }
-  }, [route, tree, navigate]);
+  }, [isAuthenticated, route, tree, navigate]);
 
   useEffect(() => {
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
@@ -310,6 +370,7 @@ export const App: React.FC = () => {
   }, [theme]);
 
   useEffect(() => {
+    if (!isAuthenticated) return;
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
@@ -324,7 +385,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [isAuthenticated]);
 
   useEffect(() => {
     const stopDrag = () => {
@@ -349,48 +410,32 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  const handleSelectHost = useCallback((hostId: string) => {
-    lastRevRef.current = "";
-    const nextHost = hostId === getDefaultHost() ? "" : hostId;
-    setActiveHost(nextHost);
-    navigate({
-      host: nextHost,
-      view: route.view === "hosts" ? "hosts" : "overview",
-      ws: "",
-      doc: "",
-      docTab: "read",
-      skillPath: "",
-      skillFile: "",
-      device: "",
-    });
-  }, [navigate, route.view]);
-
   const handleSelectSpace = useCallback((space: string) => {
     const defaultDoc = tree && tree.id === space ? pickDefaultDoc(tree.nodes || []) : "";
-    navigate({ host: route.host, view: "doc", ws: space, doc: defaultDoc, docTab: "read", skillPath: "", skillFile: "", device: "" });
-  }, [navigate, route.host, tree]);
+    navigate({ view: "doc", ws: space, doc: defaultDoc, docTab: "read", skillPath: "", skillFile: "", device: "" });
+  }, [navigate, tree]);
 
   const handleSelectDoc = useCallback((path: string) => {
     const inferred = inferSpaceFromPath(path);
-    navigate({ host: route.host, view: "doc", ws: inferred ?? route.ws, doc: path, docTab: "read", skillPath: "", skillFile: "", device: "" });
-  }, [navigate, route.host, route.ws]);
+    navigate({ view: "doc", ws: inferred ?? route.ws, doc: path, docTab: "read", skillPath: "", skillFile: "", device: "" });
+  }, [navigate, route.ws]);
 
   const handleSelectView = useCallback((view: string) => {
     if (view === "overview") {
-      navigate({ host: route.host, view: "overview", ws: "", doc: "", docTab: "read", skillPath: "", skillFile: "", device: "" });
+      navigate({ view: "overview", ws: "", doc: "", docTab: "read", skillPath: "", skillFile: "", device: "" });
     } else {
-      navigate({ host: route.host, view, ws: route.ws, doc: "", docTab: "read", skillPath: "", skillFile: "", device: "" });
+      navigate({ view, ws: route.ws, doc: "", docTab: "read", skillPath: "", skillFile: "", device: "" });
     }
-  }, [navigate, route.host, route.ws]);
+  }, [navigate, route.ws]);
 
   const handleNavigateSkill = useCallback((skillPath: string, skillFile = "") => {
     const cleanPath = skillPath === "skills" ? "" : skillPath;
-    navigate({ host: route.host, view: "skills", ws: route.ws, doc: "", docTab: "read", skillPath: cleanPath, skillFile, device: "" });
-  }, [navigate, route.host, route.ws]);
+    navigate({ view: "skills", ws: route.ws, doc: "", docTab: "read", skillPath: cleanPath, skillFile, device: "" });
+  }, [navigate, route.ws]);
 
   const handleOpenDeviceSettings = useCallback((deviceId = "") => {
-    navigate({ host: route.host, view: "hosts", ws: route.ws, doc: "", docTab: "read", skillPath: "", skillFile: "", device: deviceId });
-  }, [navigate, route.host, route.ws]);
+    navigate({ view: "devices", ws: route.ws, doc: "", docTab: "read", skillPath: "", skillFile: "", device: deviceId });
+  }, [navigate, route.ws]);
 
   const handleCycleTheme = () => {
     const order: ThemeChoice[] = ["system", "light", "dark"];
@@ -398,6 +443,15 @@ export const App: React.FC = () => {
     setTheme(next);
     applyTheme(next);
   };
+
+  const handleLogout = useCallback(async () => {
+    try {
+      const info = await apiPost<SessionInfo>("auth/logout", {});
+      setSession(info);
+    } catch {
+      setSession({ authenticated: false, require_auth: true });
+    }
+  }, []);
 
   const refreshAll = useCallback(() => {
     void loadOverview();
@@ -408,9 +462,9 @@ export const App: React.FC = () => {
   refreshAllRef.current = refreshAll;
 
   useEffect(() => {
-    if (typeof EventSource === "undefined") return;
+    if (!isAuthenticated || typeof EventSource === "undefined") return;
     lastRevRef.current = "";
-    const es = new EventSource(eventsUrl(route.host));
+    const es = new EventSource(eventsUrl());
     const onRevision = (e: MessageEvent) => {
       const rev = typeof e.data === "string" ? e.data.trim() : "";
       if (!rev) return;
@@ -429,7 +483,7 @@ export const App: React.FC = () => {
       es.removeEventListener("revision", onRevision as EventListener);
       es.close();
     };
-  }, [route.host]);
+  }, [isAuthenticated]);
 
   const openCreate = useCallback((kind: string, opts?: { folder?: string; meta?: Record<string, string> }) => {
     setCreateState({ open: true, kind, folder: opts?.folder, meta: opts?.meta });
@@ -446,9 +500,19 @@ export const App: React.FC = () => {
 
   const activePluginView = findPluginView(route.view);
 
+  if (session === null) {
+    return (
+      <div className="h-full flex items-center justify-center bg-white dark:bg-zinc-900 text-xs text-zinc-400">
+        불러오는 중
+      </div>
+    );
+  }
+
+  if (!session.authenticated && session.require_auth) {
+    return <LoginView onAuthenticated={(info) => setSession(info)} />;
+  }
+
   const sidebarProps = {
-    hosts,
-    activeHost: effectiveHost,
     spaces: overview.spaces,
     activeSpace: route.ws,
     tree,
@@ -459,8 +523,6 @@ export const App: React.FC = () => {
     refreshTick: revTick,
     theme,
     host: hostActions,
-    onSelectHost: handleSelectHost,
-    onOpenConnectHost: () => setConnectHostOpen(true),
     onSelectSpace: handleSelectSpace,
     onSelectDoc: handleSelectDoc,
     onSelectView: handleSelectView,
@@ -473,6 +535,7 @@ export const App: React.FC = () => {
       setDeleteTarget({ kind: "folder", path, label: name, docCount });
     },
     onCycleTheme: handleCycleTheme,
+    onLogout: session.require_auth ? handleLogout : undefined,
   };
 
   return (
@@ -537,7 +600,7 @@ export const App: React.FC = () => {
             <Menu className="w-4 h-4" />
           </button>
           <a
-            href={route.ws ? spaceHref(route.ws, route.host) : viewHref("overview", undefined, route.host)}
+            href={route.ws ? spaceHref(route.ws) : viewHref("overview")}
             onClick={spaClick(() => {
               if (route.ws) {
                 handleSelectSpace(route.ws);
@@ -562,7 +625,7 @@ export const App: React.FC = () => {
               onSelectDoc={handleSelectDoc}
               onRefreshTree={refreshAll}
               onDeleted={() => {
-                navigate({ host: route.host, view: route.ws ? "doc" : "overview", ws: route.ws, doc: "", docTab: "read", skillPath: "", skillFile: "", device: "" }, true);
+                navigate({ view: route.ws ? "doc" : "overview", ws: route.ws, doc: "", docTab: "read", skillPath: "", skillFile: "", device: "" }, true);
               }}
               onToast={showToast}
             />
@@ -572,22 +635,17 @@ export const App: React.FC = () => {
               refreshTick: revTick,
               host: hostActions,
             })
-          ) : route.view === "hosts" ? (
-            <HostsView
-              activeHost={effectiveHost}
+          ) : route.view === "devices" ? (
+            <DevicesView
               selectedDeviceId={route.device}
               refreshTick={revTick}
-              onSelectHost={handleSelectHost}
               onSelectDevice={handleOpenDeviceSettings}
-              onOpenConnect={() => setConnectHostOpen(true)}
-              onHostsChanged={() => void loadHosts()}
               onToast={showToast}
             />
           ) : route.view === "attention" ? (
             <AttentionView refreshTick={revTick} onSelectDoc={handleSelectDoc} onRefresh={refreshAll} onToast={showToast} />
           ) : route.view === "skills" ? (
             <SkillsView
-              activeHost={effectiveHost}
               activeSpace={route.ws}
               browsePath={route.skillPath}
               filePath={route.skillFile}
@@ -611,16 +669,6 @@ export const App: React.FC = () => {
           )}
         </main>
       </div>
-
-      <ConnectHostModal
-        open={connectHostOpen}
-        onClose={() => setConnectHostOpen(false)}
-        onConnected={(hostId) => {
-          void loadHosts();
-          handleSelectHost(hostId);
-        }}
-        onToast={showToast}
-      />
 
       <CommandPalette
         open={searchOpen}
@@ -691,7 +739,7 @@ export const App: React.FC = () => {
                   const target = deleteTarget;
                   setDeleteBusy(true);
                   try {
-                    const op = target.kind === "folder" ? "folder-delete" : "doc-delete";
+                    const op = target.kind === "folder" ? "folder/delete" : "doc/delete";
                     await apiPost(op, { path: target.path });
                     setDeleteTarget(null);
                     if (
@@ -699,7 +747,7 @@ export const App: React.FC = () => {
                       (route.doc === target.path ||
                         (target.kind === "folder" && route.doc.startsWith(target.path + "/")))
                     ) {
-                      navigate({ host: route.host, view: route.ws ? "doc" : "overview", ws: route.ws, doc: "", docTab: "read", skillPath: "", skillFile: "", device: "" }, true);
+                      navigate({ view: route.ws ? "doc" : "overview", ws: route.ws, doc: "", docTab: "read", skillPath: "", skillFile: "", device: "" }, true);
                     }
                     refreshAll();
                     showToast(target.kind === "folder" ? "폴더를 삭제했습니다" : "문서를 삭제했습니다");

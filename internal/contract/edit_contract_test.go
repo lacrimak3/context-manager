@@ -12,10 +12,10 @@ import (
 	"strings"
 	"testing"
 
+	"ctm/internal/api"
 	"ctm/internal/cli"
 	"ctm/internal/client"
 	"ctm/internal/core"
-	"ctm/internal/host"
 	"ctm/internal/plugins/defaults"
 	"ctm/internal/protocol"
 	"ctm/internal/server"
@@ -59,16 +59,6 @@ func testCLIConfig(t *testing.T) cli.Config {
 			return nil
 		},
 	}
-}
-
-func testManager(h core.Home) *client.Manager {
-	return client.NewManager(h.Dir, func(homeDir string) (protocol.Backend, error) {
-		hh := core.Home{Dir: homeDir}.WithPlugins(h.Plugins)
-		if err := hh.Open(); err != nil {
-			return nil, err
-		}
-		return host.NewService(hh), nil
-	})
 }
 
 type editFixture struct {
@@ -152,7 +142,12 @@ func runCLIJSON(t *testing.T, homeDir string, args ...string) map[string]any {
 
 func runWebReq(t *testing.T, h core.Home, method, target string, payload any) (int, map[string]any) {
 	t.Helper()
-	srv := &web.Web{Manager: testManager(h)}
+	apiSrv := api.NewServer(api.ServerOptions{Home: h, AllowLocalUnauth: true})
+	defer apiSrv.Close()
+	srv, err := web.NewHandler("", apiSrv)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var raw []byte
 	if payload != nil {
 		raw, _ = json.Marshal(payload)
@@ -252,8 +247,9 @@ func TestReadBaseAndReadOnlyAcrossInterfaces(t *testing.T) {
 
 	for _, p := range []string{f.docPath, f.specPath, f.taskPath} {
 		st, res := runWebReq(t, f.home, http.MethodGet, "/api/doc?path="+p, nil)
-		if st != http.StatusOK || res["base"] != wantBase {
-			t.Fatalf("web GET /api/doc %s: status=%d base=%v want=%s", p, st, res["base"], wantBase)
+		docObj, _ := res["doc"].(map[string]any)
+		if st != http.StatusOK || docObj["base"] != wantBase {
+			t.Fatalf("web GET /api/doc %s: status=%d base=%v want=%s", p, st, docObj["base"], wantBase)
 		}
 	}
 
@@ -280,7 +276,7 @@ func TestBaseMergeContractEquivalence(t *testing.T) {
 				if st != http.StatusOK {
 					t.Fatalf("web read %s: %d %+v", p, st, res)
 				}
-				return res["base"].(string)
+				return res["doc"].(map[string]any)["base"].(string)
 			}
 			updateDoc := func(p, base, title, body string, verify bool) (bool, string) {
 				if iface == "cli" {
@@ -297,7 +293,7 @@ func TestBaseMergeContractEquivalence(t *testing.T) {
 					code, _, stderr := runCLI(t, f.home.Dir, args...)
 					return code == 0, stderr
 				}
-				payload := map[string]any{"path": p, "base": base}
+				payload := map[string]any{"path": p, "base": base, "by": "human"}
 				if title != "" {
 					payload["title"] = title
 				}
@@ -307,12 +303,12 @@ func TestBaseMergeContractEquivalence(t *testing.T) {
 				if verify {
 					payload["verify"] = true
 				}
-				st, res := runWebReq(t, f.home, http.MethodPost, "/api/doc-update", payload)
+				st, res := runWebReq(t, f.home, http.MethodPost, "/api/doc/update", payload)
 				if st == http.StatusOK {
 					return true, ""
 				}
 				if st != http.StatusConflict {
-					t.Fatalf("web doc-update expected 409, got %d %+v", st, res)
+					t.Fatalf("web doc/update expected 409, got %d %+v", st, res)
 				}
 				msg, _ := res["error"].(string)
 				return false, msg

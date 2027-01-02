@@ -53,7 +53,7 @@ func TestImportBoundaries(t *testing.T) {
 		},
 		{
 			dir:           "internal/web",
-			forbiddenPkgs: []string{"ctm/internal/plugins", "ctm/internal/core", "ctm/internal/store", "ctm/internal/host", "ctm/internal/server"},
+			forbiddenPkgs: []string{"ctm/internal/store", "ctm/internal/okf", "ctm/internal/core", "ctm/internal/plugins", "ctm/internal/protocol", "ctm/internal/host", "ctm/internal/client", "ctm/internal/server", "ctm/internal/cli", "ctm/internal/api"},
 			forbidStdYAML: true,
 		},
 	}

@@ -1,5 +1,12 @@
 export type ThemeChoice = "system" | "light" | "dark";
 
+export interface SessionInfo {
+  authenticated: boolean;
+  require_auth: boolean;
+  device_id?: string;
+  device_name?: string;
+}
+
 export interface OverviewSpace {
   id: string;
   docs: number;
@@ -53,6 +60,48 @@ export interface InspectResult<T = unknown> {
   data?: T;
 }
 
+export interface DocSourceRef {
+  id?: string;
+  title?: string;
+  resource?: string;
+  last_modified?: string;
+  author?: string;
+}
+
+export interface RawDoc {
+  path: string;
+  is_index?: boolean;
+  type?: string;
+  title?: string;
+  description?: string;
+  resource?: string;
+  status?: string;
+  trust?: string;
+  demoted?: boolean;
+  stale?: boolean;
+  stale_after?: string;
+  superseded_by?: string;
+  tags?: string[];
+  generated?: ActorTime;
+  verified?: ActorTime[];
+  sources?: DocSourceRef[];
+  meta?: Record<string, unknown>;
+  body?: string;
+  source?: string;
+  base?: string;
+}
+
+export interface RawDocDetail {
+  doc: RawDoc;
+  space: string;
+  superseded_target?: string;
+  outgoing?: Neighbor[];
+  backlinks?: Neighbor[];
+  inspect?: InspectResult[];
+  editable: boolean;
+  edit_reason?: string;
+}
+
 export interface DocDetail {
   path: string;
   is_index?: boolean;
@@ -71,17 +120,49 @@ export interface DocDetail {
   tags?: string[];
   generated?: ActorTime;
   verified?: ActorTime[];
-  sources?: { id?: string; title?: string; resource?: string; last_modified?: string; author?: string }[];
+  sources?: DocSourceRef[];
   outgoing?: Neighbor[];
   backlinks?: Neighbor[];
   meta?: Record<string, unknown>;
   inspect?: InspectResult[];
   body: string;
-  html: string;
   source: string;
   base: string;
   editable: boolean;
   edit_reason?: string;
+}
+
+export function normalizeDocDetail(raw: RawDocDetail): DocDetail {
+  const d = raw.doc;
+  return {
+    path: d.path,
+    is_index: d.is_index,
+    space: raw.space,
+    type: d.type || "",
+    title: d.title || "",
+    description: d.description,
+    resource: d.resource,
+    status: d.status || "",
+    trust: d.trust || "",
+    demoted: d.demoted,
+    stale: d.stale,
+    stale_after: d.stale_after,
+    superseded_by: d.superseded_by,
+    superseded_target: raw.superseded_target,
+    tags: d.tags,
+    generated: d.generated,
+    verified: d.verified,
+    sources: d.sources || [],
+    outgoing: raw.outgoing || [],
+    backlinks: raw.backlinks || [],
+    meta: d.meta,
+    inspect: raw.inspect,
+    body: (d.body || "").replace(/\r\n/g, "\n").trim(),
+    source: d.source || "",
+    base: d.base || "",
+    editable: raw.editable,
+    edit_reason: raw.edit_reason,
+  };
 }
 
 export interface CommitEntry {
@@ -119,8 +200,8 @@ export interface SkillUpdate {
 export interface AttentionData {
   items: AttentionItem[];
   skills: SkillUpdate[];
-  history: CommitEntry[];
-  issues: ValidationIssue[];
+  history?: CommitEntry[];
+  issues?: ValidationIssue[];
 }
 
 export interface ViaEdge {
@@ -194,6 +275,17 @@ export interface SkillBrowseData {
   skills?: SkillInfo[];
 }
 
+export interface SkillFileResponse {
+  path: string;
+  name: string;
+  source: string;
+  content?: string;
+  binary?: boolean;
+  markdown?: boolean;
+  meta?: Record<string, unknown>;
+  body?: string;
+}
+
 export interface HelpPage {
   command: string;
   title?: string;
@@ -201,38 +293,6 @@ export interface HelpPage {
   parent?: string;
   plugin?: string;
   content: string;
-}
-
-export interface HostStatus {
-  id: string;
-  name: string;
-  kind: "local" | "tailcat" | "ssh" | string;
-  addr?: string;
-  ssh_host?: string;
-  role?: string;
-  default: boolean;
-  online: boolean;
-  error?: string;
-}
-
-export interface HostsResponse {
-  hosts: HostStatus[];
-  default: string;
-  active: string;
-}
-
-export interface SSHHostEntry {
-  alias: string;
-  hostname?: string;
-  user?: string;
-  port?: string;
-}
-
-export interface ShareStatus {
-  sharing: boolean;
-  addr?: string;
-  role: string;
-  device_id?: string;
 }
 
 export interface SkillTargetOverride {
@@ -248,17 +308,12 @@ export interface DeviceSkillsConfig {
 export interface DeviceInfo {
   id: string;
   name: string;
-  kind: "host" | "peer" | "temporary" | string;
-  online: boolean;
+  kind: "host" | "peer" | string;
   self?: boolean;
+  created_at?: string;
   last_seen_at?: string;
+  last_synced_at?: string;
   skills: DeviceSkillsConfig;
-}
-
-export interface SkillTargetInfo {
-  key: string;
-  path: string;
-  custom?: boolean;
 }
 
 export interface SkillSource {
@@ -270,52 +325,31 @@ export interface SkillSource {
 }
 
 export interface DevicesResponse {
-  host: string;
-  role: string;
-  device_id?: string;
+  caller_device_id: string;
   devices: DeviceInfo[];
   catalog: SkillSource[];
-  targets?: SkillTargetInfo[];
+  default_targets: string[];
 }
 
 export interface DeviceSkillApplyResult {
   device: DeviceInfo;
-  sync: SkillSyncResult;
   skills?: SkillInfo[];
 }
 
 export interface PeerInfo {
   id: string;
   name: string;
-  role: "permanent" | "temporary" | string;
-  online: boolean;
-  active_conn?: number;
-  created_at?: string;
+  created_at: string;
   last_seen_at?: string;
-  expires_at?: string;
 }
 
-export interface HostPeersResponse {
-  host: string;
-  share: ShareStatus;
+export interface PeersResponse {
   peers: PeerInfo[];
 }
 
-export interface PairingKeyResult {
-  key: string;
-  kind: "permanent" | "temporary" | string;
-  addr: string;
+export interface PairingTicket {
+  code: string;
   expires_at: string;
-  ttl?: string;
-}
-
-export interface SkillSyncResult {
-  added: string[];
-  updated: string[];
-  removed: string[];
-  unchanged: string[];
-  conflicts: string[];
-  skipped_targets?: string[];
 }
 
 export interface GuideDoc {

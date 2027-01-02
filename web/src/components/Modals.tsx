@@ -119,7 +119,7 @@ export const CommandPalette: React.FC<{
     let cancelled = false;
     const timer = setTimeout(async () => {
       try {
-        const res = await apiGet<{ items: SuggestItem[] }>("search-suggest", {
+        const res = await apiGet<{ items: SuggestItem[] }>("search/suggest", {
           scope: scopeAll ? "all" : activeSpace || "all",
           field: activeFilter.kind,
           key: activeFilter.key || "",
@@ -602,7 +602,7 @@ export const CreateModal: React.FC<{
     setSubmitting(true);
     try {
       if (kind === "folder") {
-        const res = await apiPost<{ path: string }>("folder-create", {
+        const res = await apiPost<{ path: string }>("folder/create", {
           space,
           path: relPath.trim(),
         });
@@ -624,7 +624,7 @@ export const CreateModal: React.FC<{
       if (force) {
         reqBody.force = true;
       }
-      const res = await apiPost<{ path: string; warnings?: { message: string }[] }>("doc-create", reqBody);
+      const res = await apiPost<{ path: string; warnings?: { message: string }[] }>("doc/create", reqBody);
       onCreated(res.path, false);
       if (res.warnings && res.warnings.length > 0) {
         onToast("생성했습니다 (경고: " + res.warnings.map((w) => w.message).join(", ") + ")");

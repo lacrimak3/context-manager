@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"testing"
 
+	"ctm/internal/api"
 	"ctm/internal/cli"
 	"ctm/internal/core"
 	"ctm/internal/plugins/defaults"
@@ -149,7 +150,12 @@ func runCLISearch(t *testing.T, args ...string) (int, core.EnrichedSearchResult,
 
 func runWebSearch(t *testing.T, h core.Home, params url.Values) (int, core.EnrichedSearchResult, string) {
 	t.Helper()
-	srv := &web.Web{Manager: testManager(h)}
+	apiSrv := api.NewServer(api.ServerOptions{Home: h, AllowLocalUnauth: true})
+	defer apiSrv.Close()
+	srv, err := web.NewHandler("", apiSrv)
+	if err != nil {
+		t.Fatal(err)
+	}
 	req := httptest.NewRequest(http.MethodGet, "/api/search?"+params.Encode(), nil)
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, req)

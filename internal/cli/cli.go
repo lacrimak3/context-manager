@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"ctm/internal/api"
 	"ctm/internal/client"
 	"ctm/internal/protocol"
 	"ctm/internal/web"
@@ -1571,9 +1572,9 @@ func (a *app) listScope(cmd *cobra.Command) (protocol.Scope, error) {
 	return scope, nil
 }
 
-func HelpPages(cfg Config) []web.HelpPage {
+func HelpPages(cfg Config) []api.HelpPage {
 	root := NewCommand(io.Discard, io.Discard, cfg)
-	pages := []web.HelpPage{}
+	pages := []api.HelpPage{}
 	render := func(cmd *cobra.Command) string {
 		cmd.InitDefaultHelpFlag()
 		var text bytes.Buffer
@@ -1587,7 +1588,7 @@ func HelpPages(cfg Config) []web.HelpPage {
 			if child.Hidden || child.Name() == "help" || child.Annotations["ctm-plugin-guide"] != "" {
 				continue
 			}
-			pages = append(pages, web.HelpPage{
+			pages = append(pages, api.HelpPage{
 				Command: child.CommandPath(),
 				Title:   child.Short,
 				Group:   group,
@@ -1606,7 +1607,7 @@ func HelpPages(cfg Config) []web.HelpPage {
 				continue
 			}
 			pluginName := child.Annotations["ctm-plugin"]
-			pages = append(pages, web.HelpPage{
+			pages = append(pages, api.HelpPage{
 				Command: child.CommandPath(),
 				Title:   child.Short,
 				Group:   title,

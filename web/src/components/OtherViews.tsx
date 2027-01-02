@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { marked } from "marked";
 import {
   ArrowLeft,
   Check,
@@ -9,9 +10,20 @@ import {
   Plus,
   RotateCcw,
 } from "lucide-react";
-import { ApiError, apiGet, apiPost } from "../api";
-import type { AttentionData, DeviceInfo, DevicesResponse, GuideDoc, HelpData, HelpPage, OverviewSpace, SkillBrowseData, SkillSyncResult, ToastTone } from "../types";
-import { formatSyncSummary, isSkillActiveAnywhere, skillTargetSummary } from "./HostViews";
+import { apiGet, apiPost } from "../api";
+import type {
+  AttentionData,
+  DeviceInfo,
+  DevicesResponse,
+  GuideDoc,
+  HelpData,
+  HelpPage,
+  OverviewSpace,
+  SkillBrowseData,
+  SkillFileResponse,
+  ToastTone,
+} from "../types";
+import { isSkillActiveAnywhere, skillTargetSummary } from "./HostViews";
 import { deviceHref, docHref, skillHref, spaceHref, spaClick } from "../nav";
 import { DiffView } from "./DiffView";
 import { useMermaid } from "../mermaid";
@@ -90,7 +102,7 @@ export const AttentionView: React.FC<{
   const load = async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const res = await apiGet<AttentionData>("attention");
+      const res = await apiGet<AttentionData>("attention", { include_validation: "1" });
       setData(res);
     } catch (err) {
       onToast(err instanceof Error ? err.message : "확인 목록을 불러올 수 없습니다", "error");
@@ -105,7 +117,7 @@ export const AttentionView: React.FC<{
 
   const verifyOne = async (path: string) => {
     try {
-      await apiPost("doc-verify", { path, by: "human" });
+      await apiPost("doc/verify", { path, by: "human" });
       onToast("확인 표시했습니다");
       await load();
       onRefresh();
@@ -122,7 +134,7 @@ export const AttentionView: React.FC<{
     }
     try {
       setSelectedCommit(id);
-      const res = await apiGet<{ diff: string }>("history-diff", { id });
+      const res = await apiGet<{ diff: string }>("diff", { id });
       setCommitDiff(res.diff || "");
     } catch (err) {
       onToast(err instanceof Error ? err.message : "변경 내용을 불러올 수 없습니다", "error");
@@ -132,7 +144,7 @@ export const AttentionView: React.FC<{
   const revert = async (id: string) => {
     if (!window.confirm("이 커밋을 되돌릴까요?")) return;
     try {
-      await apiPost("history-revert", { id });
+      await apiPost("history/revert", { id });
       onToast("되돌렸습니다");
       setSelectedCommit("");
       await load();
@@ -204,11 +216,11 @@ export const AttentionView: React.FC<{
         </section>
       )}
 
-      {data && data.issues.length > 0 && (
+      {data && (data.issues || []).length > 0 && (
         <section>
-          <h2 className="text-sm font-semibold mb-2">문서 검사 ({data.issues.length})</h2>
+          <h2 className="text-sm font-semibold mb-2">문서 검사 ({(data.issues || []).length})</h2>
           <div className="border-t border-[var(--border)] divide-y divide-[var(--border)]">
-            {data.issues.map((iss, idx) => (
+            {(data.issues || []).map((iss, idx) => (
               <a
                 key={`${iss.path}-${iss.code}-${idx}`}
                 href={docHref(iss.path)}
@@ -232,11 +244,11 @@ export const AttentionView: React.FC<{
         </section>
       )}
 
-      {data && data.history.length > 0 && (
+      {data && (data.history || []).length > 0 && (
         <section>
           <h2 className="text-sm font-semibold mb-2">최근 변경</h2>
           <div className="border-t border-[var(--border)] divide-y divide-[var(--border)]">
-            {data.history.map((entry) => (
+            {(data.history || []).map((entry) => (
               <div key={entry.id} className="py-2.5 px-1">
                 <div className="flex items-center justify-between gap-3">
                   <button type="button" onClick={() => openDiff(entry.id)} className="text-left min-w-0 flex-1">
@@ -318,8 +330,35 @@ function selfSkillStatus(devices: DeviceInfo[], skillId: string, fallbackEnabled
   return { label: "켜짐", active: true, partial: false, included, excluded };
 }
 
+function formatSkillMetaValue(val: unknown): string {
+  if (val === null || val === undefined) return "";
+  if (typeof val === "string" || typeof val === "number" || typeof val === "boolean") {
+    return String(val);
+  }
+  if (Array.isArray(val)) {
+    return val.map((item) => formatSkillMetaValue(item)).filter(Boolean).join(", ");
+  }
+  return JSON.stringify(val);
+}
+
+function orderedSkillMeta(meta?: Record<string, unknown>): { key: string; value: string }[] {
+  if (!meta) return [];
+  const entries = Object.entries(meta)
+    .map(([key, val]) => ({ key, value: formatSkillMetaValue(val) }))
+    .filter((row) => row.value !== "");
+  const priority = ["name", "description"];
+  entries.sort((a, b) => {
+    const ia = priority.indexOf(a.key);
+    const ib = priority.indexOf(b.key);
+    if (ia !== -1 || ib !== -1) {
+      return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
+    }
+    return a.key.localeCompare(b.key);
+  });
+  return entries;
+}
+
 export const SkillsView: React.FC<{
-  activeHost?: string;
   activeSpace: string;
   browsePath: string;
   filePath: string;
@@ -327,38 +366,23 @@ export const SkillsView: React.FC<{
   onNavigate: (skillPath: string, filePath?: string) => void;
   onOpenDeviceSettings?: (deviceId?: string) => void;
   onToast: (msg: string, tone?: ToastTone) => void;
-}> = ({ activeHost = "", activeSpace, browsePath, filePath, refreshTick, onNavigate, onOpenDeviceSettings, onToast }) => {
+}> = ({ activeSpace, browsePath, filePath, refreshTick, onNavigate, onOpenDeviceSettings, onToast }) => {
   const [data, setData] = useState<SkillBrowseData | null>(null);
   const [devices, setDevices] = useState<DeviceInfo[]>([]);
-  const [isTemp, setIsTemp] = useState(false);
-  const [fileView, setFileView] = useState<{ path: string; name: string; html?: string; content: string } | null>(null);
+  const [fileView, setFileView] = useState<SkillFileResponse | null>(null);
   const [addUrl, setAddUrl] = useState("");
   const [showAdd, setShowAdd] = useState(false);
-  const [syncing, setSyncing] = useState(false);
-  const [syncConflicts, setSyncConflicts] = useState<string[] | null>(null);
-  const [toggleConflict, setToggleConflict] = useState<{ id: string; on: boolean; conflicts: string[] } | null>(null);
   const skillProseRef = useRef<HTMLDivElement>(null);
 
   const load = async (p: string) => {
     try {
-      const devRes = await apiGet<DevicesResponse>("devices").catch(() => null);
-      if (devRes?.role === "temporary") {
-        setIsTemp(true);
-        setDevices([]);
-        setData(null);
-        return;
-      }
-      const res = await apiGet<SkillBrowseData>("skill-browse", { path: p });
+      const [devRes, res] = await Promise.all([
+        apiGet<DevicesResponse>("devices").catch(() => null),
+        apiGet<SkillBrowseData>("skills/browse", { path: p }),
+      ]);
       setData(res);
       setDevices(devRes?.devices || []);
-      setIsTemp(false);
     } catch (err) {
-      if (err instanceof ApiError && err.code === "forbidden") {
-        setIsTemp(true);
-        setDevices([]);
-        setData(null);
-        return;
-      }
       onToast(err instanceof Error ? err.message : "스킬을 불러올 수 없습니다", "error");
     }
   };
@@ -366,20 +390,14 @@ export const SkillsView: React.FC<{
   useEffect(() => {
     let cancelled = false;
     if (filePath) {
-      apiGet<{ path: string; name: string; html?: string; content: string }>("skill-file", { path: filePath })
+      apiGet<SkillFileResponse>("skills/file", { path: filePath })
         .then((res) => {
           if (!cancelled) {
-            setIsTemp(false);
             setFileView(res);
           }
         })
         .catch((err) => {
           if (cancelled) return;
-          if (err instanceof ApiError && err.code === "forbidden") {
-            setIsTemp(true);
-            setFileView(null);
-            return;
-          }
           onToast(err instanceof Error ? err.message : "파일을 열 수 없습니다", "error");
         });
       return () => {
@@ -387,51 +405,40 @@ export const SkillsView: React.FC<{
       };
     }
     setFileView(null);
-    apiGet<DevicesResponse>("devices")
-      .catch(() => null)
-      .then(async (devRes) => {
-        if (cancelled) return;
-        if (devRes?.role === "temporary") {
-          setIsTemp(true);
-          setDevices([]);
-          setData(null);
-          return;
-        }
-        const res = await apiGet<SkillBrowseData>("skill-browse", { path: browsePath });
+    Promise.all([
+      apiGet<DevicesResponse>("devices").catch(() => null),
+      apiGet<SkillBrowseData>("skills/browse", { path: browsePath }),
+    ])
+      .then(([devRes, res]) => {
         if (!cancelled) {
           setData(res);
           setDevices(devRes?.devices || []);
-          setIsTemp(false);
         }
       })
       .catch((err) => {
         if (cancelled) return;
-        if (err instanceof ApiError && err.code === "forbidden") {
-          setIsTemp(true);
-          setDevices([]);
-          setData(null);
-          return;
-        }
         onToast(err instanceof Error ? err.message : "스킬을 불러올 수 없습니다", "error");
       });
     return () => {
       cancelled = true;
     };
-  }, [activeHost, browsePath, filePath, refreshTick, onToast]);
+  }, [browsePath, filePath, refreshTick, onToast]);
 
-  useMermaid(skillProseRef, [fileView?.html, filePath]);
+  const skillFileHtml = useMemo(() => {
+    if (!fileView?.markdown) return "";
+    return marked.parse(fileView.body || "", { async: false, breaks: true }) as string;
+  }, [fileView?.markdown, fileView?.body]);
 
-  const toggleSkill = async (id: string, on: boolean, replace = false) => {
+  const skillMetaRows = useMemo(() => orderedSkillMeta(fileView?.meta), [fileView?.meta]);
+
+  useMermaid(skillProseRef, [skillFileHtml, filePath]);
+
+  const toggleSkill = async (id: string, on: boolean) => {
     try {
-      await apiPost("skill-set", { ids: [id], on, replace });
-      setToggleConflict(null);
+      await apiPost("devices/skills/toggle", { patterns: [id], on });
       onToast(on ? "스킬을 켰습니다" : "스킬을 껐습니다");
       await load(browsePath);
     } catch (err) {
-      if (err instanceof ApiError && err.code === "conflict" && err.conflicts && err.conflicts.length > 0 && !replace) {
-        setToggleConflict({ id, on, conflicts: err.conflicts });
-        return;
-      }
       onToast(err instanceof Error ? err.message : "변경에 실패했습니다", "error");
     }
   };
@@ -440,30 +447,13 @@ export const SkillsView: React.FC<{
     e.preventDefault();
     if (!addUrl.trim()) return;
     try {
-      await apiPost("skill-add", { url: addUrl.trim() });
+      await apiPost("skills/add", { url: addUrl.trim() });
       setAddUrl("");
       setShowAdd(false);
       onToast("스킬 묶음을 받았습니다");
       await load(browsePath);
     } catch (err) {
       onToast(err instanceof Error ? err.message : "스킬 추가 실패", "error");
-    }
-  };
-
-  const handleSync = async (replace: boolean) => {
-    setSyncing(true);
-    try {
-      const res = await apiPost<SkillSyncResult>("skill-sync", { replace });
-      setSyncConflicts(null);
-      if (res.conflicts.length > 0 && !replace) {
-        setSyncConflicts(res.conflicts);
-        return;
-      }
-      onToast(`스킬 동기화: ${formatSyncSummary(res)}`);
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : "스킬 동기화 실패", "error");
-    } finally {
-      setSyncing(false);
     }
   };
 
@@ -501,86 +491,16 @@ export const SkillsView: React.FC<{
               <span>기기별 관리</span>
             </a>
           )}
-          {!isTemp && (
-            <button
-              type="button"
-              disabled={syncing}
-              onClick={() => handleSync(false)}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[13px] font-medium border border-[var(--border)] hover:bg-[var(--hover)] disabled:opacity-50"
-            >
-              <span>{syncing ? "동기화 중" : "이 기기에 동기화"}</span>
-            </button>
-          )}
-          {!isTemp && (
-            <button
-              type="button"
-              onClick={() => setShowAdd((v) => !v)}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[13px] font-semibold bg-[var(--blue)] text-white hover:opacity-90"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>묶음 받기</span>
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => setShowAdd((v) => !v)}
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[13px] font-semibold bg-[var(--blue)] text-white hover:opacity-90"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>묶음 받기</span>
+          </button>
         </div>
       </div>
-
-      {syncConflicts && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setSyncConflicts(null)}>
-          <div
-            role="dialog"
-            aria-modal="true"
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 shadow-2xl p-5 space-y-3"
-          >
-            <h2 className="text-sm font-semibold">스킬 덮어쓰기</h2>
-            <p className="text-xs text-zinc-600 dark:text-zinc-300">기존 또는 수정된 항목을 백업한 뒤 동기화합니다.</p>
-            <div className="max-h-32 overflow-y-auto text-[11px] font-mono text-zinc-500 space-y-1 break-all">
-              {syncConflicts.map((c) => (
-                <div key={c}>{c}</div>
-              ))}
-            </div>
-            <div className="flex justify-end gap-2 pt-1">
-              <button type="button" onClick={() => setSyncConflicts(null)} className="px-3 py-1.5 rounded-lg text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800">
-                취소
-              </button>
-              <button type="button" disabled={syncing} onClick={() => handleSync(true)} className="px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--blue)] text-white disabled:opacity-50">
-                덮어쓰기
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {toggleConflict && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setToggleConflict(null)}>
-          <div
-            role="dialog"
-            aria-modal="true"
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 shadow-2xl p-5 space-y-3"
-          >
-            <h2 className="text-sm font-semibold">로컬 파일 충돌</h2>
-            <p className="text-xs text-zinc-600 dark:text-zinc-300">기존 항목을 백업한 뒤 덮어쓸까요?</p>
-            <div className="max-h-32 overflow-y-auto text-[11px] font-mono text-zinc-500 space-y-1 break-all">
-              {toggleConflict.conflicts.map((c) => (
-                <div key={c}>{c}</div>
-              ))}
-            </div>
-            <div className="flex justify-end gap-2 pt-1">
-              <button type="button" onClick={() => setToggleConflict(null)} className="px-3 py-1.5 rounded-lg text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800">
-                취소
-              </button>
-              <button
-                type="button"
-                onClick={() => toggleSkill(toggleConflict.id, toggleConflict.on, true)}
-                className="px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--blue)] text-white"
-              >
-                백업 후 덮어쓰기
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
 
       {showAdd && (
         <form onSubmit={handleAddBundle} className="mb-4 flex gap-2">
@@ -597,16 +517,26 @@ export const SkillsView: React.FC<{
         </form>
       )}
 
-      {isTemp ? (
-        <div className="py-10 text-center text-sm text-[var(--secondary)] border-t border-[var(--border)]">
-          임시 연결에서 스킬 사용 불가
-        </div>
-      ) : filePath && fileView ? (
-        <div className="pt-4 border-t border-[var(--border)]">
-          {fileView.html ? (
-            <div ref={skillProseRef} className="ctm-prose" dangerouslySetInnerHTML={{ __html: fileView.html }} />
+      {filePath && fileView ? (
+        <div className="pt-4 border-t border-[var(--border)] space-y-4">
+          {fileView.binary ? (
+            <div className="py-8 text-center text-sm text-[var(--secondary)]">바이너리 파일</div>
+          ) : fileView.markdown ? (
+            <>
+              {skillMetaRows.length > 0 && (
+                <dl className="pb-4 border-b border-[var(--border)] grid grid-cols-[110px_1fr] gap-y-1.5 gap-x-3 text-xs">
+                  {skillMetaRows.map((row) => (
+                    <React.Fragment key={row.key}>
+                      <dt className="font-mono text-[var(--tertiary)] truncate">{row.key}</dt>
+                      <dd className="text-[var(--secondary)] break-words whitespace-pre-line">{row.value}</dd>
+                    </React.Fragment>
+                  ))}
+                </dl>
+              )}
+              <div ref={skillProseRef} className="ctm-prose" dangerouslySetInnerHTML={{ __html: skillFileHtml }} />
+            </>
           ) : (
-            <pre className="text-xs font-mono overflow-x-auto whitespace-pre-wrap">{fileView.content}</pre>
+            <pre className="text-xs font-mono overflow-x-auto whitespace-pre-wrap">{fileView.content || ""}</pre>
           )}
         </div>
       ) : (
@@ -644,18 +574,16 @@ export const SkillsView: React.FC<{
                       </div>
                     )}
                   </div>
-                  {!isTemp && (
-                    <button
-                      type="button"
-                      disabled={Boolean(data.skill.problem) && !data.skill.enabled}
-                      onClick={() => toggleSkill(data.skill!.id, !data.skill!.enabled)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold shrink-0 disabled:opacity-50 ${
-                        data.skill.enabled ? "bg-emerald-600 text-white" : "bg-[var(--hover)] text-[var(--secondary)]"
-                      }`}
-                    >
-                      {toggleLabel}
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    disabled={Boolean(data.skill.problem) && !data.skill.enabled}
+                    onClick={() => toggleSkill(data.skill!.id, !data.skill!.enabled)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold shrink-0 disabled:opacity-50 ${
+                      data.skill.enabled ? "bg-emerald-600 text-white" : "bg-[var(--hover)] text-[var(--secondary)]"
+                    }`}
+                  >
+                    {toggleLabel}
+                  </button>
                 </div>
                 {devices.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1.5 text-xs">

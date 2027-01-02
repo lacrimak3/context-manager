@@ -14,7 +14,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { ApiError, apiGet, apiPost } from "../api";
-import type { CommitEntry, DocDetail, DocTab, ToastTone } from "../types";
+import { normalizeDocDetail, type CommitEntry, type DocDetail, type DocTab, type RawDocDetail, type ToastTone } from "../types";
 import { DiffView } from "./DiffView";
 import { docHref, isPlainLeftClick, spaClick } from "../nav";
 import { useMermaid } from "../mermaid";
@@ -138,7 +138,8 @@ export const DocView: React.FC<DocViewProps> = ({
       setLoadError("");
     }
     try {
-      const data = await apiGet<DocDetail>("doc", { path });
+      const raw = await apiGet<RawDocDetail>("doc", { path });
+      const data = normalizeDocDetail(raw);
       if (seq !== loadSeqRef.current) return;
       setDoc(data);
       if (!silent || !isDirtyRef.current) {
@@ -193,7 +194,7 @@ export const DocView: React.FC<DocViewProps> = ({
     if (tab !== "history" || !doc) return;
     let cancelled = false;
     if (historyEntries.length === 0) setLoadingHistory(true);
-    apiGet<{ entries: CommitEntry[] }>("doc-history", { path: doc.path })
+    apiGet<{ entries: CommitEntry[] }>("history", { path: doc.path, limit: "50" })
       .then((res) => {
         if (cancelled) return;
         const list = res.entries || [];
@@ -223,7 +224,7 @@ export const DocView: React.FC<DocViewProps> = ({
     const params: Record<string, string> = useParent
       ? { path: doc.path, id: selectedCommit }
       : { path: doc.path, from: selectedCommit, to: targetId };
-    apiGet<{ diff: string }>("doc-diff", params)
+    apiGet<{ diff: string }>("diff", params)
       .then((res) => {
         if (!cancelled) setDiffText(res.diff || "");
       })
@@ -257,7 +258,7 @@ export const DocView: React.FC<DocViewProps> = ({
     if (!doc || saving) return;
     setSaving(true);
     try {
-      const res = await apiPost<{ warnings?: { message: string }[] }>("doc-save", {
+      const res = await apiPost<{ warnings?: { message: string }[] }>("doc/save", {
         path: doc.path,
         content: draft,
         base: doc.base,
@@ -298,14 +299,15 @@ export const DocView: React.FC<DocViewProps> = ({
   }, [draft, splitPreview]);
 
   const renderedHtml = useMemo(() => {
-    if (!doc?.html) return "";
-    return doc.html.replace(/<a\s+([^>]*?)href="([^"]+)"([^>]*)>/gi, (full, before, href, after) => {
+    if (!doc?.body) return "";
+    const parsed = marked.parse(doc.body, { async: false, breaks: true }) as string;
+    return parsed.replace(/<a\s+([^>]*?)href="([^"]+)"([^>]*)>/gi, (full, before, href, after) => {
       const resolved = resolveRelativeLink(doc.path, href);
       if (!resolved) return full;
       const url = docHref(resolved).replace(/&/g, "&amp;");
       return `<a ${before}href="${url}" data-ctm-doc="${resolved.replace(/"/g, "&quot;")}"${after}>`;
     });
-  }, [doc?.html, doc?.path]);
+  }, [doc?.body, doc?.path]);
 
   useMermaid(proseRef, [renderedHtml, tab]);
   useMermaid(previewRef, [previewHtml, tab, splitPreview]);
@@ -367,11 +369,11 @@ export const DocView: React.FC<DocViewProps> = ({
     if (!doc) return;
     try {
       if (nextStatus === "deprecated") {
-        await apiPost("doc-deprecate", { path: doc.path });
+        await apiPost("doc/deprecate", { path: doc.path });
       } else if (doc.status === "deprecated" && nextStatus === "active") {
-        await apiPost("doc-restore", { path: doc.path });
+        await apiPost("doc/restore", { path: doc.path });
       } else {
-        await apiPost("doc-update", { path: doc.path, status: nextStatus, base: doc.base, by: "human" });
+        await apiPost("doc/update", { path: doc.path, status: nextStatus, base: doc.base, by: "human" });
       }
       await loadDoc();
       onRefreshTree();
@@ -410,7 +412,7 @@ export const DocView: React.FC<DocViewProps> = ({
   const handleVerify = async () => {
     if (!doc) return;
     try {
-      await apiPost("doc-verify", { path: doc.path, by: "human" });
+      await apiPost("doc/verify", { path: doc.path, by: "human" });
       onToast("확인 표시했습니다");
       await loadDoc();
       onRefreshTree();
@@ -425,13 +427,13 @@ export const DocView: React.FC<DocViewProps> = ({
     try {
       if (doc.status === "deprecated") {
         if (!statusOptions.includes("active")) {
-          await apiPost("doc-update", { path: doc.path, status: statusOptions[0], by: "human" });
+          await apiPost("doc/update", { path: doc.path, status: statusOptions[0], by: "human" });
         } else {
-          await apiPost("doc-restore", { path: doc.path });
+          await apiPost("doc/restore", { path: doc.path });
         }
         onToast("복구했습니다");
       } else {
-        await apiPost("doc-deprecate", { path: doc.path });
+        await apiPost("doc/deprecate", { path: doc.path });
         onToast("폐기했습니다");
       }
       await loadDoc();
@@ -446,7 +448,7 @@ export const DocView: React.FC<DocViewProps> = ({
     setMenuOpen(false);
     if (!window.confirm(`"${doc.title}" 문서를 삭제할까요? (변경 이력에는 남습니다)`)) return;
     try {
-      await apiPost("doc-delete", { path: doc.path });
+      await apiPost("doc/delete", { path: doc.path });
       onToast("문서를 삭제했습니다");
       onRefreshTree();
       onDeleted();
@@ -458,7 +460,7 @@ export const DocView: React.FC<DocViewProps> = ({
   const handleRevert = async (commitId: string) => {
     if (!window.confirm("이 변경을 되돌릴까요?")) return;
     try {
-      await apiPost("history-revert", { id: commitId });
+      await apiPost("history/revert", { id: commitId });
       onToast("변경 이력을 되돌렸습니다");
       await loadDoc();
       onRefreshTree();
@@ -466,7 +468,7 @@ export const DocView: React.FC<DocViewProps> = ({
       if (err instanceof ApiError && err.code === "conflict") {
         if (window.confirm("이 변경 뒤에 같은 문서가 다시 수정되어 충돌했습니다.\n이 커밋 직전 상태로 강제 되돌릴까요?")) {
           try {
-            await apiPost("history-revert", { id: commitId, force: true });
+            await apiPost("history/revert", { id: commitId, force: true });
             onToast("변경 이력을 강제로 되돌렸습니다");
             await loadDoc();
             onRefreshTree();

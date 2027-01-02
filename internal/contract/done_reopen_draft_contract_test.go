@@ -79,7 +79,7 @@ func TestWriteBlockedAndPluginActionsAcrossInterfaces(t *testing.T) {
 	if code, _, stderr := runCLI(t, f.home.Dir, "write", "--scope", "demo", "--by", "agent:test", "tasks/ship-task.md", "--status", "done"); code == 0 || !strings.Contains(stderr, "체크 하나") || !strings.Contains(stderr, "체크 둘") {
 		t.Fatalf("cli task done blocked mismatch: code=%d stderr=%q", code, stderr)
 	}
-	st, res := runWebReq(t, f.home, http.MethodPost, "/api/doc-update", map[string]any{"path": f.taskPath, "status": "done"})
+	st, res := runWebReq(t, f.home, http.MethodPost, "/api/doc/update", map[string]any{"path": f.taskPath, "status": "done", "by": "human"})
 	if st != http.StatusConflict || res["code"] != "write_blocked" || len(res["issues"].([]any)) != 2 {
 		t.Fatalf("web task done blocked mismatch: st=%d res=%+v", st, res)
 	}
@@ -87,7 +87,7 @@ func TestWriteBlockedAndPluginActionsAcrossInterfaces(t *testing.T) {
 	if code, _, stderr := runCLI(t, f.home.Dir, "write", "--scope", "demo", "--by", "agent:test", "specs/ship/spec.md", "--status", "done"); code == 0 || !strings.Contains(stderr, "Q1") || !strings.Contains(stderr, "ship-task") {
 		t.Fatalf("cli spec done blocked mismatch: code=%d stderr=%q", code, stderr)
 	}
-	st, res = runWebReq(t, f.home, http.MethodPost, "/api/doc-update", map[string]any{"path": f.specPath, "status": "done"})
+	st, res = runWebReq(t, f.home, http.MethodPost, "/api/doc/update", map[string]any{"path": f.specPath, "status": "done", "by": "human"})
 	if st != http.StatusConflict || res["code"] != "write_blocked" || len(res["issues"].([]any)) != 2 {
 		t.Fatalf("web spec done blocked mismatch: st=%d res=%+v", st, res)
 	}
@@ -100,7 +100,7 @@ func TestWriteBlockedAndPluginActionsAcrossInterfaces(t *testing.T) {
 	if st != http.StatusOK || int(res["check_done"].(float64)) != 2 {
 		t.Fatalf("web task check failed: st=%d res=%+v", st, res)
 	}
-	if st, res = runWebReq(t, f.home, http.MethodPost, "/api/doc-update", map[string]any{"path": f.taskPath, "status": "done"}); st != http.StatusOK {
+	if st, res = runWebReq(t, f.home, http.MethodPost, "/api/doc/update", map[string]any{"path": f.taskPath, "status": "done", "by": "human"}); st != http.StatusOK {
 		t.Fatalf("web task done failed: st=%d res=%+v", st, res)
 	}
 	st, res = runWebReq(t, f.home, http.MethodPost, "/api/plugins/spec/resolve", map[string]any{
@@ -111,10 +111,10 @@ func TestWriteBlockedAndPluginActionsAcrossInterfaces(t *testing.T) {
 	if st != http.StatusOK {
 		t.Fatalf("web spec resolve failed: st=%d res=%+v", st, res)
 	}
-	if st, res = runWebReq(t, f.home, http.MethodPost, "/api/doc-update", map[string]any{"path": f.specPath, "status": "done"}); st != http.StatusOK {
+	if st, res = runWebReq(t, f.home, http.MethodPost, "/api/doc/update", map[string]any{"path": f.specPath, "status": "done", "by": "human"}); st != http.StatusOK {
 		t.Fatalf("web spec done failed: st=%d res=%+v", st, res)
 	}
-	if st, res = runWebReq(t, f.home, http.MethodPost, "/api/doc-update", map[string]any{"path": f.specPath, "status": "active"}); st != http.StatusOK {
+	if st, res = runWebReq(t, f.home, http.MethodPost, "/api/doc/update", map[string]any{"path": f.specPath, "status": "active", "by": "human"}); st != http.StatusOK {
 		t.Fatalf("web spec reopen failed: st=%d res=%+v", st, res)
 	}
 }
@@ -139,13 +139,13 @@ func TestDraftVisibilityAcrossInterfaces(t *testing.T) {
 	if len(runCLIJSON(t, f.home.Dir, "search", "--json", "초안")["items"].([]any)) != 2 {
 		t.Fatal("cli default search should include draft doc")
 	}
-	if st, res := runWebReq(t, f.home, http.MethodGet, "/api/start-preview?scope=demo", nil); st != http.StatusOK || !strings.Contains(res["content"].(string), "진입 초안 본문") {
-		t.Fatalf("web start-preview mismatch: st=%d res=%+v", st, res)
+	if st, res := runWebReq(t, f.home, http.MethodGet, "/api/start?workspace=demo&preview=1", nil); st != http.StatusOK || !strings.Contains(res["content"].(string), "진입 초안 본문") {
+		t.Fatalf("web start preview mismatch: st=%d res=%+v", st, res)
 	}
 	if st, res := runWebReq(t, f.home, http.MethodGet, "/api/search?q=%EC%B4%88%EC%95%88", nil); st != http.StatusOK || len(res["items"].([]any)) != 2 {
 		t.Fatalf("web default search should include draft doc: st=%d res=%+v", st, res)
 	}
-	if st, res := runWebReq(t, f.home, http.MethodGet, "/api/attention-count", nil); st != http.StatusOK || int(res["count"].(float64)) != 0 {
+	if st, res := runWebReq(t, f.home, http.MethodGet, "/api/attention/count", nil); st != http.StatusOK || int(res["count"].(float64)) != 0 {
 		t.Fatalf("web attention-count should exclude draft doc: st=%d res=%+v", st, res)
 	}
 }

@@ -2,6 +2,8 @@ package api
 
 import "ctm/internal/core"
 
+type HelpPage = core.HelpPage
+
 type WorkspacesResult struct {
 	Workspaces []string `json:"workspaces"`
 }

@@ -15,9 +15,11 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
+	"ctm/internal/api"
 	"ctm/internal/client"
 	"ctm/internal/core"
 	"ctm/internal/host"
@@ -35,7 +37,7 @@ type Options struct {
 	Temp      bool
 	TTL       string
 	Registry  *core.Registry
-	Help      []web.HelpPage
+	Help      []api.HelpPage
 	OnReady   func(st client.ServerState, pairKey string)
 }
 
@@ -119,6 +121,15 @@ func (p *persistentShareController) Addr() string {
 
 func (p *persistentShareController) Running() bool {
 	return p.inner.Running()
+}
+
+func isLoopbackHost(host string) bool {
+	h := strings.TrimSpace(host)
+	if h == "" || strings.EqualFold(h, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
 }
 
 func randomSecret() (string, error) {
@@ -243,8 +254,20 @@ func Run(ctx context.Context, opts Options) error {
 	}
 	defer client.RemoveServerStateIfSecret(h.Dir, secret)
 
+	apiSrv := api.NewServer(api.ServerOptions{
+		Home:             h,
+		Help:             opts.Help,
+		AllowLocalUnauth: isLoopbackHost(opts.WebHost),
+	})
+	defer apiSrv.Close()
+
+	webHandler, err := web.NewHandler(base, apiSrv)
+	if err != nil {
+		return err
+	}
+
 	httpServer := &http.Server{
-		Handler:           &web.Web{Manager: mgr, Help: opts.Help, BasePath: base},
+		Handler:           webHandler,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 

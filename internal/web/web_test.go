@@ -13,12 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"ctm/internal/client"
+	"ctm/internal/api"
 	"ctm/internal/core"
-	"ctm/internal/host"
 	"ctm/internal/plugins/spec"
 	"ctm/internal/plugins/task"
-	"ctm/internal/protocol"
 	"ctm/internal/web"
 	git "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
@@ -28,28 +26,25 @@ import (
 func testHome(t *testing.T) core.Home {
 	t.Helper()
 	root := t.TempDir()
-	t.Setenv("CTM_HOSTS", filepath.Join(root, "hosts.json"))
-	t.Setenv("CTM_BINDINGS", filepath.Join(root, "bindings.json"))
-	t.Setenv("CTM_SKILLS_STATE", filepath.Join(root, "skills-state.json"))
-	t.Setenv("CTM_SKILL_TARGETS", strings.Join([]string{
-		filepath.Join(root, ".agents", "skills"),
-		filepath.Join(root, ".claude", "skills"),
-		filepath.Join(root, ".gemini", "config", "skills"),
-	}, string(os.PathListSeparator)))
 	reg := core.NewRegistry(spec.New(), task.New())
 	h := core.Home{Dir: filepath.Join(root, "home")}.WithPlugins(reg)
 	check(t, h.Open())
 	return h
 }
 
-func testManager(h core.Home) *client.Manager {
-	return client.NewManager(h.Dir, func(homeDir string) (protocol.Backend, error) {
-		hh := core.Home{Dir: homeDir}.WithPlugins(h.Plugins)
-		if err := hh.Open(); err != nil {
-			return nil, err
-		}
-		return host.NewService(hh), nil
+func newTestWebServer(t *testing.T, h core.Home, basePath string, help []api.HelpPage) *httptest.Server {
+	t.Helper()
+	apiSrv := api.NewServer(api.ServerOptions{
+		Home:             h,
+		Help:             help,
+		AllowLocalUnauth: true,
 	})
+	t.Cleanup(func() { _ = apiSrv.Close() })
+	handler, err := web.NewHandler(basePath, apiSrv)
+	check(t, err)
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+	return srv
 }
 
 func check(t *testing.T, err error) {
@@ -116,18 +111,17 @@ func apiCaller(t *testing.T, server *httptest.Server) func(method, target, body 
 
 func TestWebGenericAndPluginAPIs(t *testing.T) {
 	h := testHome(t)
-	server := httptest.NewServer(&web.Web{Manager: testManager(h)})
-	defer server.Close()
+	server := newTestWebServer(t, h, "", nil)
 	call := apiCaller(t, server)
 
-	status, _ := call("POST", "/api/doc-create", `{"space":"demo","title":"No Header"}`, false)
+	status, _ := call("POST", "/api/doc/create", `{"space":"demo","title":"No Header"}`, false)
 	equal(t, status, http.StatusForbidden)
 
-	status, createdSpec := call("POST", "/api/doc-create", `{"space":"demo","path":"specs/auth/spec.md","type":"spec","title":"Auth Spec","status":"active","meta":{"x-id":"auth"},"body":"# Auth\n\n## 요구사항\n- **R1**: login\n\n## 미정 사항\n- [ ] **Q1**: TTL?\n","by":"human"}`, true)
+	status, createdSpec := call("POST", "/api/doc/create", `{"space":"demo","path":"specs/auth/spec.md","type":"spec","title":"Auth Spec","status":"active","meta":{"x-id":"auth"},"body":"# Auth\n\n## 요구사항\n- **R1**: login\n\n## 미정 사항\n- [ ] **Q1**: TTL?\n","by":"human"}`, true)
 	equal(t, status, http.StatusOK)
 	specPath := createdSpec["path"].(string)
 
-	status, createdTask := call("POST", "/api/doc-create", `{"space":"demo","path":"tasks/t1.md","type":"task","title":"Login","status":"todo","meta":{"x-id":"t1","x-spec":"auth","x-covers":["R1"]},"body":"# Login\n\n## 완료 조건\n- [ ] pass tests\n","by":"human"}`, true)
+	status, createdTask := call("POST", "/api/doc/create", `{"space":"demo","path":"tasks/t1.md","type":"task","title":"Login","status":"todo","meta":{"x-id":"t1","x-spec":"auth","x-covers":["R1"]},"body":"# Login\n\n## 완료 조건\n- [ ] pass tests\n","by":"human"}`, true)
 	equal(t, status, http.StatusOK)
 	taskPath := createdTask["path"].(string)
 
@@ -136,8 +130,11 @@ func TestWebGenericAndPluginAPIs(t *testing.T) {
 	if len(docRes["inspect"].([]any)) != 1 {
 		t.Fatalf("expected spec inspect payload, got %+v", docRes["inspect"])
 	}
+	if _, hasDoc := docRes["doc"].(map[string]any); !hasDoc {
+		t.Fatalf("expected nested doc in detail response: %+v", docRes)
+	}
 
-	status, treeRes := call("GET", "/api/tree?id=demo", "", false)
+	status, treeRes := call("GET", "/api/tree?space=demo", "", false)
 	equal(t, status, http.StatusOK)
 	if len(treeRes["nodes"].([]any)) < 2 {
 		t.Fatalf("expected at least 2 top-level nodes in tree, got %+v", treeRes["nodes"])
@@ -152,7 +149,7 @@ func TestWebGenericAndPluginAPIs(t *testing.T) {
 		t.Fatalf("expected 1 filtered task, got %+v", docsRes)
 	}
 
-	status, blocked := call("POST", "/api/doc-update", `{"path":"`+taskPath+`","status":"done"}`, true)
+	status, blocked := call("POST", "/api/doc/update", `{"path":"`+taskPath+`","status":"done","by":"human"}`, true)
 	equal(t, status, http.StatusConflict)
 	equal(t, blocked["code"].(string), "write_blocked")
 
@@ -160,13 +157,13 @@ func TestWebGenericAndPluginAPIs(t *testing.T) {
 	equal(t, status, http.StatusOK)
 	equal(t, int(checkRes["check_done"].(float64)), 1)
 
-	status, _ = call("POST", "/api/doc-update", `{"path":"`+taskPath+`","status":"done"}`, true)
+	status, _ = call("POST", "/api/doc/update", `{"path":"`+taskPath+`","status":"done","by":"human"}`, true)
 	equal(t, status, http.StatusOK)
 
 	status, _ = call("POST", "/api/plugins/spec/resolve", `{"path":"`+specPath+`","qid":"Q1","answer":"7d"}`, true)
 	equal(t, status, http.StatusOK)
 
-	status, _ = call("POST", "/api/doc-update", `{"path":"`+specPath+`","status":"done"}`, true)
+	status, _ = call("POST", "/api/doc/update", `{"path":"`+specPath+`","status":"done","by":"human"}`, true)
 	equal(t, status, http.StatusOK)
 
 	status, boardRes := call("GET", "/api/plugins/spec/board?space=demo", "", false)
@@ -195,24 +192,26 @@ func TestWebSkillAPIs(t *testing.T) {
 	_, err := h.SkillAdd(origin, "pack")
 	check(t, err)
 
-	server := httptest.NewServer(&web.Web{Manager: testManager(h)})
-	defer server.Close()
+	server := newTestWebServer(t, h, "", nil)
 	call := apiCaller(t, server)
 
-	status, browsed := call("GET", "/api/skill-browse", "", false)
+	status, browsed := call("GET", "/api/skills/browse", "", false)
 	equal(t, status, 200)
 	equal(t, browsed["path"].(string), "skills")
 
-	status, skillFileRes := call("GET", "/api/skill-file?path=skills/vendor/pack/skills/tdd/SKILL.md", "", false)
+	status, skillFileRes := call("GET", "/api/skills/file?path=skills/vendor/pack/skills/tdd/SKILL.md", "", false)
 	equal(t, status, 200)
-	if !strings.Contains(skillFileRes["html"].(string), "<p>본문</p>") {
-		t.Fatalf("expected skill markdown html: %+v", skillFileRes)
+	if !skillFileRes["markdown"].(bool) {
+		t.Fatalf("expected skill markdown=true: %+v", skillFileRes)
 	}
-	if len(skillFileRes["meta"].([]any)) < 2 {
-		t.Fatalf("expected skill meta fields: %+v", skillFileRes)
+	if !strings.Contains(skillFileRes["body"].(string), "본문") {
+		t.Fatalf("expected skill body: %+v", skillFileRes)
 	}
+	meta := skillFileRes["meta"].(map[string]any)
+	equal(t, meta["name"].(string), "tdd")
+	equal(t, meta["description"].(string), "테스트 우선")
 
-	status, forkRes := call("POST", "/api/skill-fork", `{"id":"pack/tdd"}`, true)
+	status, forkRes := call("POST", "/api/skills/fork", `{"id":"pack/tdd"}`, true)
 	equal(t, status, 200)
 	equal(t, forkRes["path"].(string), "skills/own/tdd")
 }
@@ -222,23 +221,28 @@ func TestWebBasePath(t *testing.T) {
 		if _, err := web.NormalizeBasePath(invalid); err == nil {
 			t.Fatalf("NormalizeBasePath(%q) expected error", invalid)
 		}
+		if _, err := web.NewHandler(invalid, nil); err == nil {
+			t.Fatalf("NewHandler(%q) expected error", invalid)
+		}
 	}
 
 	h := testHome(t)
-	rootHandler := &web.Web{Manager: testManager(h)}
+	apiSrv := api.NewServer(api.ServerOptions{Home: h, AllowLocalUnauth: true})
+	defer apiSrv.Close()
+
+	rootHandler, err := web.NewHandler("", apiSrv)
+	check(t, err)
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	rec := httptest.NewRecorder()
 	rootHandler.ServeHTTP(rec, req)
 	equal(t, rec.Code, 200)
 	rootBody := rec.Body.String()
-	for _, want := range []string{`<meta name="ctm-base" content="">`, `src="/theme.js"`, `src="./app.js"`, `href="./app.css"`} {
-		_ = want
-	}
 	if !strings.Contains(rootBody, `<meta name="ctm-base" content="">`) {
 		t.Fatalf("root index missing ctm-base:\n%s", rootBody)
 	}
 
-	subHandler := &web.Web{Manager: testManager(h), BasePath: "/ctm/"}
+	subHandler, err := web.NewHandler("/ctm/", apiSrv)
+	check(t, err)
 	req = httptest.NewRequest(http.MethodGet, "/ctm?ws=shared", nil)
 	rec = httptest.NewRecorder()
 	subHandler.ServeHTTP(rec, req)
@@ -267,12 +271,18 @@ func TestWebBasePath(t *testing.T) {
 	rec = httptest.NewRecorder()
 	subHandler.ServeHTTP(rec, req)
 	equal(t, rec.Code, 200)
+
+	nilAPIHandler, err := web.NewHandler("", nil)
+	check(t, err)
+	req = httptest.NewRequest(http.MethodGet, "/api/overview", nil)
+	rec = httptest.NewRecorder()
+	nilAPIHandler.ServeHTTP(rec, req)
+	equal(t, rec.Code, http.StatusNotFound)
 }
 
 func TestWebEventsSSE(t *testing.T) {
 	h := testHome(t)
-	srv := httptest.NewServer(&web.Web{Manager: testManager(h)})
-	defer srv.Close()
+	srv := newTestWebServer(t, h, "", nil)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -301,7 +311,7 @@ func TestWebEventsSSE(t *testing.T) {
 		t.Fatal("timed out waiting for initial revision")
 	}
 
-	postReq, err := http.NewRequest(http.MethodPost, srv.URL+"/api/doc-create", strings.NewReader(`{"space":"demo","type":"concept","title":"SSE 테스트","body":"초기 본문","by":"human"}`))
+	postReq, err := http.NewRequest(http.MethodPost, srv.URL+"/api/doc/create", strings.NewReader(`{"space":"demo","type":"concept","title":"SSE 테스트","body":"초기 본문","by":"human"}`))
 	check(t, err)
 	postReq.Header.Set("X-CTM", "1")
 	postRes, err := srv.Client().Do(postReq)
@@ -321,16 +331,12 @@ func TestWebEventsSSE(t *testing.T) {
 
 func TestWebHelpSeparatesCoreAndPlugins(t *testing.T) {
 	h := testHome(t)
-	srv := httptest.NewServer(&web.Web{
-		Manager: testManager(h),
-		Help: []web.HelpPage{
-			{Command: "ctm skill", Group: "스킬", Content: "skill help"},
-			{Command: "ctm spec", Group: "플러그인", Plugin: "spec", Content: "spec help"},
-			{Command: "ctm task", Group: "플러그인", Plugin: "task", Content: "task help"},
-			{Command: "ctm task next", Group: "플러그인", Parent: "ctm task", Plugin: "task", Content: "next help"},
-		},
+	srv := newTestWebServer(t, h, "", []api.HelpPage{
+		{Command: "ctm skill", Group: "스킬", Content: "skill help"},
+		{Command: "ctm spec", Group: "플러그인", Plugin: "spec", Content: "spec help"},
+		{Command: "ctm task", Group: "플러그인", Plugin: "task", Content: "task help"},
+		{Command: "ctm task next", Group: "플러그인", Parent: "ctm task", Plugin: "task", Content: "next help"},
 	})
-	defer srv.Close()
 	call := apiCaller(t, srv)
 
 	status, res := call("GET", "/api/help", "", false)
@@ -381,8 +387,7 @@ func TestWebSearchSuggest(t *testing.T) {
 		By:     "agent:test",
 	})
 	check(t, err)
-	srv := httptest.NewServer(&web.Web{Manager: testManager(h)})
-	defer srv.Close()
+	srv := newTestWebServer(t, h, "", nil)
 	call := apiCaller(t, srv)
 
 	for _, tc := range []struct {
@@ -394,7 +399,7 @@ func TestWebSearchSuggest(t *testing.T) {
 		{"scope=demo&field=meta-key", "x-covers"},
 		{"scope=demo&field=meta-val&key=x-spec", "auth"},
 	} {
-		status, res := call("GET", "/api/search-suggest?"+tc.query, "", false)
+		status, res := call("GET", "/api/search/suggest?"+tc.query, "", false)
 		equal(t, status, http.StatusOK)
 		items := res["items"].([]any)
 		if len(items) == 0 || items[0].(map[string]any)["value"].(string) != tc.want {
@@ -402,103 +407,8 @@ func TestWebSearchSuggest(t *testing.T) {
 		}
 	}
 
-	status, _ := call("GET", "/api/search-suggest?scope=demo&field=bad", "", false)
+	status, _ := call("GET", "/api/search/suggest?scope=demo&field=bad", "", false)
 	equal(t, status, http.StatusBadRequest)
-}
-
-func TestWebHostAndSkillSyncAPIs(t *testing.T) {
-	h := testHome(t)
-	_, err := h.SkillNew("local-demo", "로컬 데모 스킬")
-	check(t, err)
-	_, err = h.SkillSet([]string{"local-demo"}, true, false)
-	check(t, err)
-
-	srv := httptest.NewServer(&web.Web{Manager: testManager(h)})
-	defer srv.Close()
-	call := apiCaller(t, srv)
-
-	status, hostsRes := call("GET", "/api/hosts", "", false)
-	equal(t, status, http.StatusOK)
-	equal(t, hostsRes["default"].(string), "local")
-	hosts := hostsRes["hosts"].([]any)
-	equal(t, len(hosts), 1)
-
-	status, _ = call("GET", "/api/ssh-hosts", "", false)
-	equal(t, status, http.StatusOK)
-
-	status, peersRes := call("GET", "/api/host-peers", "", false)
-	equal(t, status, http.StatusOK)
-	share := peersRes["share"].(map[string]any)
-	equal(t, share["role"].(string), "local")
-
-	status, syncRes := call("POST", "/api/skill-sync", `{}`, true)
-	equal(t, status, http.StatusOK)
-	added := syncRes["added"].([]any)
-	equal(t, len(added), 1)
-	equal(t, added[0].(string), "own/local-demo")
-
-	status, _ = call("POST", "/api/hosts/default", `{"id":"local"}`, true)
-	equal(t, status, http.StatusOK)
-}
-
-func TestWebDefaultHostResolution(t *testing.T) {
-	h := testHome(t)
-	hf, err := client.LoadHosts()
-	check(t, err)
-	hf = hf.Upsert(client.HostConfig{
-		ID:      "remote-box",
-		Name:    "remote-box",
-		Kind:    "ssh",
-		SSHHost: "remote-box",
-	})
-	hf.Default = "remote-box"
-	check(t, client.SaveHosts(hf))
-
-	srv := httptest.NewServer(&web.Web{Manager: testManager(h)})
-	defer srv.Close()
-	call := apiCaller(t, srv)
-
-	status, hostsRes := call("GET", "/api/hosts", "", false)
-	equal(t, status, http.StatusOK)
-	equal(t, hostsRes["default"].(string), "remote-box")
-	equal(t, hostsRes["active"].(string), "remote-box")
-
-	status, localRes := call("GET", "/api/hosts?host=local", "", false)
-	equal(t, status, http.StatusOK)
-	equal(t, localRes["default"].(string), "remote-box")
-	equal(t, localRes["active"].(string), "local")
-
-	req, err := http.NewRequest("GET", srv.URL+"/api/hosts", nil)
-	check(t, err)
-	req.Header.Set("X-CTM-Host", "local")
-	resp, err := http.DefaultClient.Do(req)
-	check(t, err)
-	defer resp.Body.Close()
-	equal(t, resp.StatusCode, http.StatusOK)
-	var hdrRes map[string]any
-	check(t, json.NewDecoder(resp.Body).Decode(&hdrRes))
-	equal(t, hdrRes["active"].(string), "local")
-}
-
-func TestWebDocRendersSingleNewlineAsBreak(t *testing.T) {
-	h := testHome(t)
-	doc, err := h.WriteDoc("demo", "notes/lines.md", core.DocInput{
-		Title: core.Some("Lines"),
-		Body:  core.Some("첫째 줄\n둘째 줄\n"),
-		By:    "agent:test",
-	})
-	check(t, err)
-
-	srv := httptest.NewServer(&web.Web{Manager: testManager(h)})
-	defer srv.Close()
-	call := apiCaller(t, srv)
-
-	status, docRes := call("GET", "/api/doc?path="+doc.Path, "", false)
-	equal(t, status, http.StatusOK)
-	rendered := docRes["html"].(string)
-	if !strings.Contains(rendered, "첫째 줄<br>\n둘째 줄") {
-		t.Fatalf("expected hard line break in rendered html, got %q", rendered)
-	}
 }
 
 func TestWebHistoryRevertForce(t *testing.T) {
@@ -518,15 +428,14 @@ func TestWebHistoryRevertForce(t *testing.T) {
 	_, err = h.UpdateDoc(doc.Path, core.DocInput{Body: core.Some("v3\n"), By: "agent:test"})
 	check(t, err)
 
-	srv := httptest.NewServer(&web.Web{Manager: testManager(h)})
-	defer srv.Close()
+	srv := newTestWebServer(t, h, "", nil)
 	call := apiCaller(t, srv)
 
-	status, conflictRes := call("POST", "/api/history-revert", `{"id":"`+v2ID+`"}`, true)
+	status, conflictRes := call("POST", "/api/history/revert", `{"id":"`+v2ID+`"}`, true)
 	equal(t, status, http.StatusConflict)
 	equal(t, conflictRes["code"].(string), "conflict")
 
-	status, _ = call("POST", "/api/history-revert", `{"id":"`+v2ID+`","force":true}`, true)
+	status, _ = call("POST", "/api/history/revert", `{"id":"`+v2ID+`","force":true}`, true)
 	equal(t, status, http.StatusOK)
 
 	after, err := h.Read(doc.Path, "")

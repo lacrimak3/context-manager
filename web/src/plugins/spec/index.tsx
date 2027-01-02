@@ -240,10 +240,10 @@ const SpecHeaderActions: React.FC<{ ctx: PluginDocContext }> = ({ ctx }) => {
   const toggleDone = async () => {
     try {
       if (doc.status === "done") {
-        await apiPost("doc-update", { path: doc.path, status: "active", base: doc.base, by: "human" });
+        await apiPost("doc/update", { path: doc.path, status: "active", base: doc.base, by: "human" });
         host.toast("스펙을 다시 열었습니다");
       } else {
-        await apiPost("doc-update", { path: doc.path, status: "done", base: doc.base, by: "human" });
+        await apiPost("doc/update", { path: doc.path, status: "done", base: doc.base, by: "human" });
         host.toast("스펙을 완료했습니다");
       }
       await host.reloadDoc();
