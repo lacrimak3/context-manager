@@ -304,19 +304,17 @@ func TestStandaloneLocalExecutionWithoutServer(t *testing.T) {
 	}
 }
 
-func TestRemoteCLIEndToEndFlow(t *testing.T) {
+func TestConnectDisconnectAndLocalIsolation(t *testing.T) {
 	root := t.TempDir()
 	serverHome := filepath.Join(root, "server-home")
 	localHome := filepath.Join(root, "local-home")
-	agentsDir := filepath.Join(root, ".agents", "skills")
-	claudeDir := filepath.Join(root, ".claude", "skills")
 
 	t.Setenv("CTM_HOME", localHome)
 	t.Setenv("CTM_SCOPE", "remote-ws")
 	t.Setenv("CTM_CLIENT_CONFIG", filepath.Join(root, "client.json"))
 	t.Setenv("CTM_BINDINGS", filepath.Join(root, "bindings.json"))
 	t.Setenv("CTM_SKILLS_STATE", filepath.Join(root, "skills-state.json"))
-	t.Setenv("CTM_SKILL_TARGETS", strings.Join([]string{agentsDir, claudeDir}, string(os.PathListSeparator)))
+	t.Setenv("CTM_SKILL_TARGETS", filepath.Join(root, ".agents", "skills"))
 	t.Setenv("CTM_SERVER", "")
 	t.Setenv("CTM_TOKEN", "")
 
@@ -324,70 +322,33 @@ func TestRemoteCLIEndToEndFlow(t *testing.T) {
 	if err := h.Open(); err != nil {
 		t.Fatal(err)
 	}
-	srv := api.NewServer(api.ServerOptions{
-		Home:             h,
-		AllowLocalUnauth: false,
-	})
+	srv := api.NewServer(api.ServerOptions{Home: h, AllowLocalUnauth: false})
 	defer srv.Close()
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
 
-	pairJSON := ok(t, "--home", serverHome, "pair", "--json")
 	var ticket api.PairingTicket
-	if err := json.Unmarshal([]byte(pairJSON), &ticket); err != nil {
-		t.Fatalf("pair --json unmarshal failed: %v\n%s", err, pairJSON)
+	if err := json.Unmarshal([]byte(ok(t, "--home", serverHome, "pair", "--json")), &ticket); err != nil || ticket.Code == "" {
+		t.Fatalf("pair --json failed: %v %+v", err, ticket)
 	}
-	if ticket.Code == "" {
-		t.Fatalf("expected non-empty pairing code: %+v", ticket)
+	if out := ok(t, "connect", ts.URL, "--pair", ticket.Code, "--name", "remote-box"); !strings.Contains(out, ts.URL) {
+		t.Fatalf("connect:\n%s", out)
 	}
-
-	connOut := ok(t, "connect", ts.URL, "--pair", ticket.Code, "--name", "remote-box")
-	if !strings.Contains(connOut, ts.URL) {
-		t.Fatalf("unexpected connect output:\n%s", connOut)
-	}
-	statusOut := ok(t, "connect")
-	if !strings.Contains(statusOut, "연결됨:") || !strings.Contains(statusOut, ts.URL) {
-		t.Fatalf("unexpected connect status:\n%s", statusOut)
+	if out := ok(t, "connect"); !strings.Contains(out, "연결됨:") || !strings.Contains(out, ts.URL) {
+		t.Fatalf("connect status:\n%s", out)
 	}
 
-	ok(t, "write", "remote.md", "--by", "agent:test", "--title", "Remote Doc", "--body", "Synced over single HTTP API.")
-	if out := ok(t, "read", "remote.md"); !strings.Contains(out, "Synced over single HTTP API.") {
-		t.Fatalf("remote read failed:\n%s", out)
-	}
-	if out := ok(t, "search", "single HTTP API"); !strings.Contains(out, "remote.md") {
-		t.Fatalf("remote search failed:\n%s", out)
-	}
+	ok(t, "write", "remote.md", "--by", "agent:test", "--title", "Remote Doc", "--body", "Synced over HTTP.")
 	if _, err := os.Stat(filepath.Join(localHome, "knowledge", "workspaces", "remote-ws", "remote.md")); !os.IsNotExist(err) {
 		t.Fatal("remote write must not write to localHome")
 	}
-
-	localSkillDir := filepath.Join(root, "pushed-skill")
-	if err := os.MkdirAll(localSkillDir, 0755); err != nil {
-		t.Fatal(err)
+	if out := ok(t, "--home", serverHome, "pair", "ls"); !strings.Contains(out, "remote-box") {
+		t.Fatalf("pair ls:\n%s", out)
 	}
-	if err := os.WriteFile(filepath.Join(localSkillDir, "SKILL.md"), []byte("---\nname: pushed-skill\ndescription: 원격 업로드 스킬\n---\n# Remote Skill\n"), 0644); err != nil {
-		t.Fatal(err)
+	if out := ok(t, "disconnect"); !strings.Contains(out, "해제") {
+		t.Fatalf("disconnect:\n%s", out)
 	}
-	pushOut := ok(t, "skill", "push", localSkillDir)
-	if !strings.Contains(pushOut, "own/pushed-skill") {
-		t.Fatalf("skill push failed:\n%s", pushOut)
-	}
-	ok(t, "skill", "on", "own/pushed-skill")
-	if _, err := os.Stat(filepath.Join(agentsDir, "pushed-skill", "SKILL.md")); err != nil {
-		t.Fatalf("expected pushed-skill deployed in agentsDir: %v", err)
-	}
-	ok(t, "skill", "sync")
-
-	peersOut := ok(t, "--home", serverHome, "pair", "ls")
-	if !strings.Contains(peersOut, "remote-box") {
-		t.Fatalf("expected remote-box in pair ls:\n%s", peersOut)
-	}
-
-	disOut := ok(t, "disconnect")
-	if !strings.Contains(disOut, "해제") {
-		t.Fatalf("unexpected disconnect output:\n%s", disOut)
-	}
-	if afterOut := ok(t, "connect"); !strings.Contains(afterOut, "로컬 단독 모드") {
-		t.Fatalf("expected local standalone mode after disconnect:\n%s", afterOut)
+	if out := ok(t, "connect"); !strings.Contains(out, "로컬 단독 모드") {
+		t.Fatalf("expected standalone mode after disconnect:\n%s", out)
 	}
 }

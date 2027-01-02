@@ -89,10 +89,7 @@ func sha256Hex(value string) string {
 }
 
 func constantTimeHexEqual(a, b string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+	return len(a) == len(b) && subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
 
 func writePrivateJSON(path string, value any) error {
@@ -127,12 +124,35 @@ func writePrivateJSON(path string, value any) error {
 	return os.Chmod(path, 0600)
 }
 
-func (ps *PeerStore) peersPath() string {
-	return filepath.Join(ps.stateDir, peersFileName)
+func (ps *PeerStore) peersPath() string   { return filepath.Join(ps.stateDir, peersFileName) }
+func (ps *PeerStore) ticketsPath() string { return filepath.Join(ps.stateDir, ticketsFileName) }
+
+func (ps *PeerStore) withHomeLock(fn func() error) error {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	unlock, err := ps.home.Lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return fn()
 }
 
-func (ps *PeerStore) ticketsPath() string {
-	return filepath.Join(ps.stateDir, ticketsFileName)
+func (ps *PeerStore) mergeLastSeenLocked(peers []storedPeer) {
+	for i := range peers {
+		if memSeen := ps.lastSeen[peers[i].ID]; memSeen > peers[i].LastSeenAt {
+			peers[i].LastSeenAt = memSeen
+		} else if peers[i].LastSeenAt != "" {
+			ps.lastSeen[peers[i].ID] = peers[i].LastSeenAt
+		}
+	}
+}
+
+func toPeerInfo(p storedPeer, seen string) PeerInfo {
+	if seen == "" {
+		seen = p.LastSeenAt
+	}
+	return PeerInfo{ID: p.ID, Name: p.Name, CreatedAt: p.CreatedAt, LastSeenAt: seen}
 }
 
 func (ps *PeerStore) readPeersDiskLocked() ([]storedPeer, time.Time, error) {
@@ -161,10 +181,7 @@ func (ps *PeerStore) readPeersDiskLocked() ([]storedPeer, time.Time, error) {
 func (ps *PeerStore) ensurePeersCachedLocked() error {
 	info, statErr := os.Stat(ps.peersPath())
 	if ps.loaded {
-		if os.IsNotExist(statErr) && ps.peersMod.IsZero() {
-			return nil
-		}
-		if statErr == nil && info.ModTime().Equal(ps.peersMod) {
+		if (os.IsNotExist(statErr) && ps.peersMod.IsZero()) || (statErr == nil && info.ModTime().Equal(ps.peersMod)) {
 			return nil
 		}
 	}
@@ -172,13 +189,7 @@ func (ps *PeerStore) ensurePeersCachedLocked() error {
 	if err != nil {
 		return err
 	}
-	for i := range peers {
-		if memSeen := ps.lastSeen[peers[i].ID]; memSeen > peers[i].LastSeenAt {
-			peers[i].LastSeenAt = memSeen
-		} else if peers[i].LastSeenAt != "" {
-			ps.lastSeen[peers[i].ID] = peers[i].LastSeenAt
-		}
-	}
+	ps.mergeLastSeenLocked(peers)
 	ps.peers = peers
 	ps.peersMod = modTime
 	ps.loaded = true
@@ -194,9 +205,7 @@ func (ps *PeerStore) savePeersDiskLocked(peers []storedPeer) error {
 	if info, err := os.Stat(p); err == nil {
 		modTime = info.ModTime()
 	}
-	cp := make([]storedPeer, len(peers))
-	copy(cp, peers)
-	ps.peers = cp
+	ps.peers = append([]storedPeer(nil), peers...)
 	ps.peersMod = modTime
 	ps.loaded = true
 	return nil
@@ -211,20 +220,15 @@ func (ps *PeerStore) readTicketsDiskLocked() ([]storedTicket, error) {
 		return nil, err
 	}
 	var out []storedTicket
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return out, json.Unmarshal(raw, &out)
 }
 
 func pruneTickets(tickets []storedTicket, now time.Time) []storedTicket {
 	out := make([]storedTicket, 0, len(tickets))
 	for _, t := range tickets {
-		exp, err := time.Parse(time.RFC3339, t.ExpiresAt)
-		if err != nil || !now.Before(exp) {
-			continue
+		if exp, err := time.Parse(time.RFC3339, t.ExpiresAt); err == nil && now.Before(exp) {
+			out = append(out, t)
 		}
-		out = append(out, t)
 	}
 	return out
 }
@@ -238,35 +242,21 @@ func (ps *PeerStore) IssueTicket(ttl time.Duration) (PairingTicket, error) {
 		return PairingTicket{}, err
 	}
 	code := "ctmp_" + hexPart
-	codeHash := sha256Hex(code)
 	now := time.Now().UTC()
 	exp := now.Add(ttl).Format(time.RFC3339)
 
-	ps.mu.Lock()
-	defer ps.mu.Unlock()
-
-	unlock, err := ps.home.Lock()
-	if err != nil {
-		return PairingTicket{}, err
-	}
-	defer unlock()
-
-	tickets, err := ps.readTicketsDiskLocked()
-	if err != nil {
-		return PairingTicket{}, err
-	}
-	tickets = pruneTickets(tickets, now)
-	tickets = append(tickets, storedTicket{
-		CodeHash:  codeHash,
-		ExpiresAt: exp,
+	err = ps.withHomeLock(func() error {
+		tickets, err := ps.readTicketsDiskLocked()
+		if err != nil {
+			return err
+		}
+		tickets = append(pruneTickets(tickets, now), storedTicket{CodeHash: sha256Hex(code), ExpiresAt: exp})
+		return writePrivateJSON(ps.ticketsPath(), tickets)
 	})
-	if err := writePrivateJSON(ps.ticketsPath(), tickets); err != nil {
+	if err != nil {
 		return PairingTicket{}, err
 	}
-	return PairingTicket{
-		Code:      code,
-		ExpiresAt: exp,
-	}, nil
+	return PairingTicket{Code: code, ExpiresAt: exp}, nil
 }
 
 func (ps *PeerStore) ExchangeTicket(code, deviceName string) (PairExchangeResult, error) {
@@ -274,36 +264,20 @@ func (ps *PeerStore) ExchangeTicket(code, deviceName string) (PairExchangeResult
 	if !strings.HasPrefix(code, "ctmp_") || len(code) != len("ctmp_")+32 {
 		return PairExchangeResult{}, &Error{Code: CodeUnauthorized, Message: "페어링 코드가 유효하지 않거나 만료되었습니다"}
 	}
-	deviceName = strings.TrimSpace(deviceName)
-	if deviceName == "" {
-		deviceName = "device"
-	}
+	deviceName = firstNonEmpty(deviceName, "device")
 	codeHash := sha256Hex(code)
 	now := time.Now().UTC()
 	nowStr := now.Format(time.RFC3339)
 
 	var deviceID, token string
-	err := func() error {
-		ps.mu.Lock()
-		defer ps.mu.Unlock()
-
-		unlock, err := ps.home.Lock()
-		if err != nil {
-			return err
-		}
-		defer unlock()
-
+	err := ps.withHomeLock(func() error {
 		tickets, err := ps.readTicketsDiskLocked()
 		if err != nil {
 			return err
 		}
 		matched := false
 		kept := make([]storedTicket, 0, len(tickets))
-		for _, t := range tickets {
-			exp, perr := time.Parse(time.RFC3339, t.ExpiresAt)
-			if perr != nil || !now.Before(exp) {
-				continue
-			}
+		for _, t := range pruneTickets(tickets, now) {
 			if !matched && constantTimeHexEqual(t.CodeHash, codeHash) {
 				matched = true
 				continue
@@ -330,8 +304,7 @@ func (ps *PeerStore) ExchangeTicket(code, deviceName string) (PairExchangeResult
 			if rerr != nil {
 				return rerr
 			}
-			candidate := "dev-" + idHex
-			if !existingIDs[candidate] {
+			if candidate := "dev-" + idHex; !existingIDs[candidate] {
 				deviceID = candidate
 				break
 			}
@@ -354,7 +327,7 @@ func (ps *PeerStore) ExchangeTicket(code, deviceName string) (PairExchangeResult
 		ps.lastSeen[deviceID] = nowStr
 		ps.lastFlush[deviceID] = now
 		return nil
-	}()
+	})
 	if err != nil {
 		return PairExchangeResult{}, err
 	}
@@ -362,11 +335,7 @@ func (ps *PeerStore) ExchangeTicket(code, deviceName string) (PairExchangeResult
 	if _, exists, derr := ps.home.DeviceConfig(deviceID); derr == nil && !exists {
 		_, _ = ps.home.SaveDeviceSkills(deviceID, deviceName, core.DeviceSkillsConfig{}, nil)
 	}
-	return PairExchangeResult{
-		DeviceID: deviceID,
-		Name:     deviceName,
-		Token:    token,
-	}, nil
+	return PairExchangeResult{DeviceID: deviceID, Name: deviceName, Token: token}, nil
 }
 
 func (ps *PeerStore) Authenticate(token string) (PeerInfo, error) {
@@ -398,15 +367,10 @@ func (ps *PeerStore) Authenticate(token string) (PeerInfo, error) {
 	peerID := ps.peers[matchedIdx].ID
 	ps.lastSeen[peerID] = nowStr
 
-	lastFlushed := ps.lastFlush[peerID]
-	if lastFlushed.IsZero() || now.Sub(lastFlushed) >= lastSeenFlushInterval {
+	if lastFlushed := ps.lastFlush[peerID]; lastFlushed.IsZero() || now.Sub(lastFlushed) >= lastSeenFlushInterval {
 		if unlock, lerr := ps.home.Lock(); lerr == nil {
 			if diskPeers, _, rerr := ps.readPeersDiskLocked(); rerr == nil {
-				for i := range diskPeers {
-					if seen := ps.lastSeen[diskPeers[i].ID]; seen > diskPeers[i].LastSeenAt {
-						diskPeers[i].LastSeenAt = seen
-					}
-				}
+				ps.mergeLastSeenLocked(diskPeers)
 				if ps.savePeersDiskLocked(diskPeers) == nil {
 					ps.lastFlush[peerID] = now
 				}
@@ -415,13 +379,7 @@ func (ps *PeerStore) Authenticate(token string) (PeerInfo, error) {
 		}
 	}
 
-	p := ps.peers[matchedIdx]
-	return PeerInfo{
-		ID:         p.ID,
-		Name:       p.Name,
-		CreatedAt:  p.CreatedAt,
-		LastSeenAt: p.LastSeenAt,
-	}, nil
+	return toPeerInfo(ps.peers[matchedIdx], ""), nil
 }
 
 func (ps *PeerStore) HasPeer(deviceID string) bool {
@@ -454,12 +412,7 @@ func (ps *PeerStore) ListPeers() ([]PeerInfo, error) {
 		if memSeen := ps.lastSeen[p.ID]; memSeen > seen {
 			seen = memSeen
 		}
-		out = append(out, PeerInfo{
-			ID:         p.ID,
-			Name:       p.Name,
-			CreatedAt:  p.CreatedAt,
-			LastSeenAt: seen,
-		})
+		out = append(out, toPeerInfo(p, seen))
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].CreatedAt != out[j].CreatedAt {
@@ -475,16 +428,7 @@ func (ps *PeerStore) RevokePeer(deviceID string) error {
 	if deviceID == "" || deviceID == core.HostDeviceID {
 		return &Error{Code: CodeFailed, Message: "해지할 기기 ID를 확인하세요"}
 	}
-	err := func() error {
-		ps.mu.Lock()
-		defer ps.mu.Unlock()
-
-		unlock, err := ps.home.Lock()
-		if err != nil {
-			return err
-		}
-		defer unlock()
-
+	err := ps.withHomeLock(func() error {
 		peers, _, err := ps.readPeersDiskLocked()
 		if err != nil {
 			return err
@@ -496,18 +440,16 @@ func (ps *PeerStore) RevokePeer(deviceID string) error {
 				found = true
 				continue
 			}
-			if seen := ps.lastSeen[p.ID]; seen > p.LastSeenAt {
-				p.LastSeenAt = seen
-			}
 			kept = append(kept, p)
 		}
 		if !found {
 			return &Error{Code: CodeNotFound, Message: "등록된 기기를 찾을 수 없습니다: " + deviceID}
 		}
+		ps.mergeLastSeenLocked(kept)
 		delete(ps.lastSeen, deviceID)
 		delete(ps.lastFlush, deviceID)
 		return ps.savePeersDiskLocked(kept)
-	}()
+	})
 	if err != nil {
 		return err
 	}

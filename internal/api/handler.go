@@ -59,13 +59,8 @@ func NewServer(opts ServerOptions) *Server {
 	}
 }
 
-func (s *Server) Home() core.Home {
-	return s.home
-}
-
-func (s *Server) Peers() *PeerStore {
-	return s.peers
-}
+func (s *Server) Home() core.Home   { return s.home }
+func (s *Server) Peers() *PeerStore { return s.peers }
 
 func readBoundedBody(r io.Reader, limit int64) ([]byte, error) {
 	if r == nil {
@@ -101,6 +96,65 @@ func decodeOptionalBody(raw []byte, target any) error {
 	return nil
 }
 
+func handlePost[Req any](body []byte, fn func(Req) (any, error)) (any, error) {
+	var req Req
+	if err := decodeBody(body, &req); err != nil {
+		return nil, err
+	}
+	return fn(req)
+}
+
+func mutatePost[Req any](s *Server, body []byte, fn func(Req) (any, error)) (any, error) {
+	res, err := handlePost(body, fn)
+	if err != nil {
+		return nil, err
+	}
+	s.NotifyRevision()
+	return res, nil
+}
+
+func mutateOptPost[Req any](s *Server, body []byte, fn func(Req) (any, error)) (any, error) {
+	var req Req
+	if err := decodeOptionalBody(body, &req); err != nil {
+		return nil, err
+	}
+	res, err := fn(req)
+	if err != nil {
+		return nil, err
+	}
+	s.NotifyRevision()
+	return res, nil
+}
+
+func mutateSpacePost[Req any](s *Server, body []byte, spaceOf func(Req) string, fn func(string, Req) (any, error)) (any, error) {
+	return mutatePost(s, body, func(req Req) (any, error) {
+		space, err := parseOptionalSpace(spaceOf(req))
+		if err != nil {
+			return nil, err
+		}
+		return fn(space, req)
+	})
+}
+
+func nonNilSlice[T any](s []T) []T {
+	if s == nil {
+		return []T{}
+	}
+	return s
+}
+
+func parseIntParam(q url.Values, key string, defaultVal int, errMsg string) (int, error) {
+	raw := strings.TrimSpace(q.Get(key))
+	if raw == "" {
+		return defaultVal, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, errors.New(errMsg)
+	}
+	return n, nil
+}
+
 func firstNonEmpty(values ...string) string {
 	for _, v := range values {
 		if trimmed := strings.TrimSpace(v); trimmed != "" {
@@ -124,6 +178,7 @@ func parseListScope(raw string) (core.Scope, error) {
 		return core.Scope{All: true}, nil
 	}
 	scope := core.Scope{}
+	seen := map[string]bool{}
 	for _, part := range strings.Split(trimmed, ",") {
 		part = strings.TrimSpace(part)
 		if part == "all" {
@@ -134,14 +189,8 @@ func parseListScope(raw string) (core.Scope, error) {
 		if err != nil {
 			return core.Scope{}, err
 		}
-		dup := false
-		for _, existing := range scope.Spaces {
-			if existing == sp {
-				dup = true
-				break
-			}
-		}
-		if !dup {
+		if !seen[sp] {
+			seen[sp] = true
 			scope.Spaces = append(scope.Spaces, sp)
 		}
 	}
@@ -176,9 +225,6 @@ func parseMetaQuery(values []string) (map[string][]string, error) {
 }
 
 func splitCSVQuery(values []string) []string {
-	if len(values) == 0 {
-		return nil
-	}
 	var out []string
 	for _, raw := range values {
 		for _, item := range strings.Split(raw, ",") {
@@ -220,8 +266,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			limit = uploadMaxBodyBytes
 		}
 		var err error
-		body, err = readBoundedBody(r.Body, limit)
-		if err != nil {
+		if body, err = readBoundedBody(r.Body, limit); err != nil {
 			writeError(w, err)
 			return
 		}
@@ -238,17 +283,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleAuthLogout(w, r)
 		return
 	case operation == "pair/exchange" && r.Method == http.MethodPost:
-		var req PairExchangeRequest
-		if err := decodeBody(body, &req); err != nil {
-			writeError(w, err)
-			return
-		}
-		res, err := s.peers.ExchangeTicket(req.Code, req.Name)
+		res, err := mutatePost(s, body, func(req PairExchangeRequest) (any, error) {
+			return s.peers.ExchangeTicket(req.Code, req.Name)
+		})
 		if err != nil {
 			writeError(w, err)
 			return
 		}
-		s.NotifyRevision()
 		writeJSON(w, http.StatusOK, res)
 		return
 	}
@@ -294,10 +335,8 @@ func (s *Server) buildHelp() (*HelpResult, error) {
 		"curate":  bg.CurateGuide,
 	}
 	for i := range corePages {
-		if corePages[i].Guide != "" {
-			if text, ok := builtinGuideContent[corePages[i].Guide]; ok {
-				corePages[i].Content = text
-			}
+		if text, ok := builtinGuideContent[corePages[i].Guide]; ok && corePages[i].Guide != "" {
+			corePages[i].Content = text
 		}
 	}
 	guides := s.home.Plugins.Guides()
@@ -309,10 +348,7 @@ func (s *Server) buildHelp() (*HelpResult, error) {
 		if g.Name == "" {
 			g.Name = name
 		}
-		entry := PluginHelp{
-			Name:     name,
-			Commands: cmdsByPlugin[name],
-		}
+		entry := PluginHelp{Name: name, Commands: cmdsByPlugin[name]}
 		if g.Content != "" || g.Title != "" {
 			cp := g
 			entry.Guide = &cp
@@ -324,10 +360,7 @@ func (s *Server) buildHelp() (*HelpResult, error) {
 	}
 	for _, name := range extraOrder {
 		if !seen[name] {
-			pluginHelps = append(pluginHelps, PluginHelp{
-				Name:     name,
-				Commands: cmdsByPlugin[name],
-			})
+			pluginHelps = append(pluginHelps, PluginHelp{Name: name, Commands: cmdsByPlugin[name]})
 		}
 	}
 	return &HelpResult{
@@ -352,28 +385,19 @@ func (s *Server) listDevices(callerID string) ([]DeviceInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := []DeviceInfo{
-		{
-			ID:           core.HostDeviceID,
-			Name:         hostCfg.Name,
-			Kind:         "host",
-			Self:         callerID == core.HostDeviceID,
-			LastSyncedAt: hostCfg.LastSyncedAt,
-			Skills:       core.NormalizeDeviceSkillsConfig(hostCfg.Skills),
-		},
-	}
+	out := []DeviceInfo{{
+		ID:           core.HostDeviceID,
+		Name:         hostCfg.Name,
+		Kind:         "host",
+		Self:         callerID == core.HostDeviceID,
+		LastSyncedAt: hostCfg.LastSyncedAt,
+		Skills:       core.NormalizeDeviceSkillsConfig(hostCfg.Skills),
+	}}
 	for _, p := range peers {
 		devCfg := df.Devices[p.ID]
-		name := strings.TrimSpace(p.Name)
-		if name == "" {
-			name = strings.TrimSpace(devCfg.Name)
-		}
-		if name == "" {
-			name = p.ID
-		}
 		out = append(out, DeviceInfo{
 			ID:           p.ID,
-			Name:         name,
+			Name:         firstNonEmpty(p.Name, devCfg.Name, p.ID),
 			Kind:         "peer",
 			Self:         callerID == p.ID,
 			CreatedAt:    p.CreatedAt,
@@ -386,10 +410,7 @@ func (s *Server) listDevices(callerID string) ([]DeviceInfo, error) {
 }
 
 func (s *Server) deviceFor(callerID, deviceID string) (*DeviceInfo, error) {
-	targetID := strings.TrimSpace(deviceID)
-	if targetID == "" {
-		targetID = callerID
-	}
+	targetID := firstNonEmpty(deviceID, callerID)
 	devices, err := s.listDevices(callerID)
 	if err != nil {
 		return nil, err
@@ -412,17 +433,11 @@ func (s *Server) dispatch(_ context.Context, caller callerInfo, method, operatio
 		if !hasAction || name == "" || action == "" {
 			return nil, core.ErrNotFound
 		}
-		p := s.home.Plugins.ByName(name)
-		wp, ok := p.(core.WebPlugin)
+		wp, ok := s.home.Plugins.ByName(name).(core.WebPlugin)
 		if !ok {
 			return nil, core.ErrNotFound
 		}
-		res, err := wp.HandleWeb(s.home, core.WebRequest{
-			Method: method,
-			Action: action,
-			Query:  get,
-			Body:   body,
-		})
+		res, err := wp.HandleWeb(s.home, core.WebRequest{Method: method, Action: action, Query: get, Body: body})
 		if err != nil {
 			return nil, err
 		}
@@ -451,21 +466,13 @@ func (s *Server) dispatch(_ context.Context, caller callerInfo, method, operatio
 		if err != nil {
 			return nil, err
 		}
-		if ws == nil {
-			ws = []string{}
-		}
-		return WorkspacesResult{Workspaces: ws}, nil
+		return WorkspacesResult{Workspaces: nonNilSlice(ws)}, nil
 
 	case operation == "start" && !post:
 		wsRaw := firstNonEmpty(get("workspace"), get("scope"))
 		if wsRaw == "" && get("preview") == "1" {
 			bg := s.home.BuiltinGuides("")
-			return &StartResult{
-				Workspace: "",
-				Command:   "ctm start --scope <워크스페이스>",
-				Guide:     bg.StartGuide,
-				Content:   bg.StartGuide,
-			}, nil
+			return &StartResult{Command: "ctm start --scope <워크스페이스>", Guide: bg.StartGuide, Content: bg.StartGuide}, nil
 		}
 		if wsRaw == "" {
 			_, err := s.home.Start("")
@@ -535,24 +542,18 @@ func (s *Server) dispatch(_ context.Context, caller callerInfo, method, operatio
 		return res, nil
 
 	case operation == "doc" && !post:
-		target := firstNonEmpty(get("path"), get("target"))
 		space, err := parseOptionalSpace(get("space"))
 		if err != nil {
 			return nil, err
 		}
-		det, err := s.home.ReadDetail(target, space)
-		if err != nil {
-			return nil, err
-		}
-		return det, nil
+		return s.home.ReadDetail(firstNonEmpty(get("path"), get("target")), space)
 
 	case operation == "doc/read" && !post:
-		target := firstNonEmpty(get("target"), get("path"))
 		space, err := parseOptionalSpace(get("space"))
 		if err != nil {
 			return nil, err
 		}
-		doc, err := s.home.Read(target, space)
+		doc, err := s.home.Read(firstNonEmpty(get("target"), get("path")), space)
 		if err != nil {
 			return nil, err
 		}
@@ -569,7 +570,6 @@ func (s *Server) dispatch(_ context.Context, caller callerInfo, method, operatio
 		return doc, nil
 
 	case operation == "neighbors" && !post:
-		target := firstNonEmpty(get("target"), get("path"))
 		space, err := parseOptionalSpace(get("space"))
 		if err != nil {
 			return nil, err
@@ -579,192 +579,74 @@ func (s *Server) dispatch(_ context.Context, caller callerInfo, method, operatio
 				return nil, errors.New("depth는 1 이상의 숫자여야 합니다")
 			}
 		}
-		return s.home.Neighbors(target, space)
+		return s.home.Neighbors(firstNonEmpty(get("target"), get("path")), space)
 
 	case operation == "doc/write" && post:
-		var req WriteDocRequest
-		if err := decodeBody(body, &req); err != nil {
-			return nil, err
-		}
-		space, err := parseOptionalSpace(req.Space)
-		if err != nil {
-			return nil, err
-		}
-		doc, err := s.home.WriteDoc(space, req.Path, req.Input)
-		if err != nil {
-			return nil, err
-		}
-		s.NotifyRevision()
-		return doc, nil
+		return mutateSpacePost(s, body, func(r WriteDocRequest) string { return r.Space }, func(space string, req WriteDocRequest) (any, error) {
+			return s.home.WriteDoc(space, req.Path, req.Input)
+		})
 
 	case operation == "doc/create" && post:
-		var req CreateDocRequest
-		if err := decodeBody(body, &req); err != nil {
-			return nil, err
-		}
-		space, err := parseOptionalSpace(req.Space)
-		if err != nil {
-			return nil, err
-		}
-		doc, err := s.home.CreateDocWithForce(space, req.Path, req.Type, req.Title, req.Status, req.Body, req.By, req.Meta, req.Force)
-		if err != nil {
-			return nil, err
-		}
-		s.NotifyRevision()
-		return doc, nil
+		return mutateSpacePost(s, body, func(r CreateDocRequest) string { return r.Space }, func(space string, req CreateDocRequest) (any, error) {
+			return s.home.CreateDocWithForce(space, req.Path, req.Type, req.Title, req.Status, req.Body, req.By, req.Meta, req.Force)
+		})
 
 	case operation == "doc/update" && post:
-		var req UpdateDocRequest
-		if err := decodeBody(body, &req); err != nil {
-			return nil, err
-		}
-		doc, err := s.home.UpdateDoc(req.Path, req.DocInput)
-		if err != nil {
-			return nil, err
-		}
-		s.NotifyRevision()
-		return doc, nil
+		return mutatePost(s, body, func(req UpdateDocRequest) (any, error) {
+			return s.home.UpdateDoc(req.Path, req.DocInput)
+		})
 
 	case operation == "doc/save" && post:
-		var req SaveRawDocRequest
-		if err := decodeBody(body, &req); err != nil {
-			return nil, err
-		}
-		space, err := parseOptionalSpace(req.Space)
-		if err != nil {
-			return nil, err
-		}
-		var doc *core.Doc
-		trimmedPath := strings.TrimPrefix(strings.TrimSpace(req.Path), "./")
-		if strings.TrimSpace(req.Space) != "" || !strings.HasPrefix(trimmedPath, core.KnowledgeRoot+"/") {
-			doc, err = s.home.WriteRawDocWithForce(space, req.Path, req.Content, req.Base, req.By, req.Verify, req.Force)
-		} else {
-			doc, err = s.home.SaveRawDocWithForce(req.Path, req.Content, req.Base, req.By, req.Verify, req.Force)
-		}
-		if err != nil {
-			return nil, err
-		}
-		s.NotifyRevision()
-		return doc, nil
+		return mutateSpacePost(s, body, func(r SaveRawDocRequest) string { return r.Space }, func(space string, req SaveRawDocRequest) (any, error) {
+			trimmedPath := strings.TrimPrefix(strings.TrimSpace(req.Path), "./")
+			if strings.TrimSpace(req.Space) != "" || !strings.HasPrefix(trimmedPath, core.KnowledgeRoot+"/") {
+				return s.home.WriteRawDocWithForce(space, req.Path, req.Content, req.Base, req.By, req.Verify, req.Force)
+			}
+			return s.home.SaveRawDocWithForce(req.Path, req.Content, req.Base, req.By, req.Verify, req.Force)
+		})
 
 	case operation == "doc/verify" && post:
-		var req VerifyDocRequest
-		if err := decodeBody(body, &req); err != nil {
-			return nil, err
-		}
-		space, err := parseOptionalSpace(req.Space)
-		if err != nil {
-			return nil, err
-		}
-		doc, err := s.home.VerifyDoc(firstNonEmpty(req.Target, req.Path), space, req.By, req.StaleAfter, req.Reason)
-		if err != nil {
-			return nil, err
-		}
-		s.NotifyRevision()
-		return doc, nil
+		return mutateSpacePost(s, body, func(r VerifyDocRequest) string { return r.Space }, func(space string, req VerifyDocRequest) (any, error) {
+			return s.home.VerifyDoc(firstNonEmpty(req.Target, req.Path), space, req.By, req.StaleAfter, req.Reason)
+		})
 
 	case operation == "doc/unverify" && post:
-		var req TargetReasonRequest
-		if err := decodeBody(body, &req); err != nil {
-			return nil, err
-		}
-		space, err := parseOptionalSpace(req.Space)
-		if err != nil {
-			return nil, err
-		}
-		doc, err := s.home.UnverifyDoc(firstNonEmpty(req.Target, req.Path), space, req.Reason)
-		if err != nil {
-			return nil, err
-		}
-		s.NotifyRevision()
-		return doc, nil
+		return mutateSpacePost(s, body, func(r TargetReasonRequest) string { return r.Space }, func(space string, req TargetReasonRequest) (any, error) {
+			return s.home.UnverifyDoc(firstNonEmpty(req.Target, req.Path), space, req.Reason)
+		})
 
 	case operation == "doc/deprecate" && post:
-		var req TargetReasonRequest
-		if err := decodeBody(body, &req); err != nil {
-			return nil, err
-		}
-		space, err := parseOptionalSpace(req.Space)
-		if err != nil {
-			return nil, err
-		}
-		doc, err := s.home.DeprecateDoc(firstNonEmpty(req.Target, req.Path), space, req.SupersededBy, req.Reason)
-		if err != nil {
-			return nil, err
-		}
-		s.NotifyRevision()
-		return doc, nil
+		return mutateSpacePost(s, body, func(r TargetReasonRequest) string { return r.Space }, func(space string, req TargetReasonRequest) (any, error) {
+			return s.home.DeprecateDoc(firstNonEmpty(req.Target, req.Path), space, req.SupersededBy, req.Reason)
+		})
 
 	case operation == "doc/restore" && post:
-		var req TargetReasonRequest
-		if err := decodeBody(body, &req); err != nil {
-			return nil, err
-		}
-		space, err := parseOptionalSpace(req.Space)
-		if err != nil {
-			return nil, err
-		}
-		doc, err := s.home.RestoreDoc(firstNonEmpty(req.Target, req.Path), space, req.Reason)
-		if err != nil {
-			return nil, err
-		}
-		s.NotifyRevision()
-		return doc, nil
+		return mutateSpacePost(s, body, func(r TargetReasonRequest) string { return r.Space }, func(space string, req TargetReasonRequest) (any, error) {
+			return s.home.RestoreDoc(firstNonEmpty(req.Target, req.Path), space, req.Reason)
+		})
 
 	case operation == "doc/delete" && post:
-		var req SpacePathRequest
-		if err := decodeBody(body, &req); err != nil {
-			return nil, err
-		}
-		space, err := parseOptionalSpace(req.Space)
-		if err != nil {
-			return nil, err
-		}
-		rel, err := s.home.DeleteDoc(req.Path, space, req.Reason)
-		if err != nil {
-			return nil, err
-		}
-		s.NotifyRevision()
-		return PathResult{Path: rel}, nil
+		return mutateSpacePost(s, body, func(r SpacePathRequest) string { return r.Space }, func(space string, req SpacePathRequest) (any, error) {
+			rel, err := s.home.DeleteDoc(req.Path, space, req.Reason)
+			return PathResult{Path: rel}, err
+		})
 
 	case operation == "folder/create" && post:
-		var req SpacePathRequest
-		if err := decodeBody(body, &req); err != nil {
-			return nil, err
-		}
-		space, err := parseOptionalSpace(req.Space)
-		if err != nil {
-			return nil, err
-		}
-		rel, err := s.home.CreateFolder(space, req.Path)
-		if err != nil {
-			return nil, err
-		}
-		s.NotifyRevision()
-		return PathResult{Path: rel}, nil
+		return mutateSpacePost(s, body, func(r SpacePathRequest) string { return r.Space }, func(space string, req SpacePathRequest) (any, error) {
+			rel, err := s.home.CreateFolder(space, req.Path)
+			return PathResult{Path: rel}, err
+		})
 
 	case operation == "folder/delete" && post:
-		var req SpacePathRequest
-		if err := decodeBody(body, &req); err != nil {
-			return nil, err
-		}
-		space, err := parseOptionalSpace(req.Space)
-		if err != nil {
-			return nil, err
-		}
-		rel, err := s.home.DeleteFolder(req.Path, space, req.Reason)
-		if err != nil {
-			return nil, err
-		}
-		s.NotifyRevision()
-		return PathResult{Path: rel}, nil
+		return mutateSpacePost(s, body, func(r SpacePathRequest) string { return r.Space }, func(space string, req SpacePathRequest) (any, error) {
+			rel, err := s.home.DeleteFolder(req.Path, space, req.Reason)
+			return PathResult{Path: rel}, err
+		})
 
 	case operation == "search" && post:
-		var opts core.SearchOptions
-		if err := decodeBody(body, &opts); err != nil {
-			return nil, err
-		}
-		return s.home.Search(opts)
+		return handlePost(body, func(opts core.SearchOptions) (any, error) {
+			return s.home.Search(opts)
+		})
 
 	case operation == "search" && !post:
 		scope, err := parseQueryScope(q)
@@ -775,21 +657,13 @@ func (s *Server) dispatch(_ context.Context, caller callerInfo, method, operatio
 		if err != nil {
 			return nil, err
 		}
-		limit := 0
-		if raw := strings.TrimSpace(get("limit")); raw != "" {
-			n, err := strconv.Atoi(raw)
-			if err != nil {
-				return nil, errors.New("결과 수는 숫자로 지정하세요")
-			}
-			limit = n
+		limit, err := parseIntParam(q, "limit", 0, "결과 수는 숫자로 지정하세요")
+		if err != nil {
+			return nil, err
 		}
-		expandHops := 0
-		if raw := strings.TrimSpace(get("expand_hops")); raw != "" {
-			n, err := strconv.Atoi(raw)
-			if err != nil {
-				return nil, errors.New("확장 홉 수는 숫자로 지정하세요")
-			}
-			expandHops = n
+		expandHops, err := parseIntParam(q, "expand_hops", 0, "확장 홉 수는 숫자로 지정하세요")
+		if err != nil {
+			return nil, err
 		}
 		queryText := get("q")
 		if queryText == "" {
@@ -816,13 +690,9 @@ func (s *Server) dispatch(_ context.Context, caller callerInfo, method, operatio
 		if err != nil {
 			return nil, err
 		}
-		limit := 0
-		if raw := strings.TrimSpace(get("limit")); raw != "" {
-			n, err := strconv.Atoi(raw)
-			if err != nil {
-				return nil, errors.New("결과 수는 숫자로 지정하세요")
-			}
-			limit = n
+		limit, err := parseIntParam(q, "limit", 0, "결과 수는 숫자로 지정하세요")
+		if err != nil {
+			return nil, err
 		}
 		items, err := s.home.Suggest(core.SuggestOptions{
 			Scope:  scope,
@@ -834,10 +704,7 @@ func (s *Server) dispatch(_ context.Context, caller callerInfo, method, operatio
 		if err != nil {
 			return nil, err
 		}
-		if items == nil {
-			items = []core.SuggestItem{}
-		}
-		return SuggestResult{Items: items}, nil
+		return SuggestResult{Items: nonNilSlice(items)}, nil
 
 	case operation == "attention/count" && !post:
 		scope, err := parseQueryScope(q)
@@ -859,24 +726,18 @@ func (s *Server) dispatch(_ context.Context, caller callerInfo, method, operatio
 		if err != nil {
 			return nil, err
 		}
-		out := &AttentionResult{
-			Items:  rep.Items,
-			Skills: rep.Skills,
-		}
+		out := &AttentionResult{Items: rep.Items, Skills: rep.Skills}
 		if get("include_validation") == "1" {
-			hist, herr := s.home.History("", "", 20)
-			if herr != nil {
-				return nil, herr
+			hist, err := s.home.History("", "", 20)
+			if err != nil {
+				return nil, err
 			}
-			issues, verr := s.home.ValidateWithOptions(scope, true, false)
-			if verr != nil {
-				return nil, verr
-			}
-			if issues == nil {
-				issues = []core.ValidationIssue{}
+			issues, err := s.home.ValidateWithOptions(scope, true, false)
+			if err != nil {
+				return nil, err
 			}
 			out.History = hist
-			out.Issues = issues
+			out.Issues = nonNilSlice(issues)
 		}
 		return out, nil
 
@@ -892,10 +753,7 @@ func (s *Server) dispatch(_ context.Context, caller callerInfo, method, operatio
 		if err != nil {
 			return nil, err
 		}
-		if issues == nil {
-			issues = []core.ValidationIssue{}
-		}
-		return ValidateResult{Issues: issues}, nil
+		return ValidateResult{Issues: nonNilSlice(issues)}, nil
 
 	case operation == "sync-indexes" && post:
 		paths, err := s.home.SyncIndexes()
@@ -903,286 +761,165 @@ func (s *Server) dispatch(_ context.Context, caller callerInfo, method, operatio
 			return nil, err
 		}
 		s.NotifyRevision()
-		if paths == nil {
-			paths = []string{}
-		}
-		return SyncIndexesResult{Paths: paths}, nil
+		return SyncIndexesResult{Paths: nonNilSlice(paths)}, nil
 
 	case operation == "correct" && post:
-		var req core.CorrectRequest
-		if err := decodeBody(body, &req); err != nil {
-			return nil, err
-		}
-		if req.Space != "" {
-			sp, err := parseOptionalSpace(req.Space)
+		return handlePost(body, func(req core.CorrectRequest) (any, error) {
+			if req.Space != "" {
+				sp, err := parseOptionalSpace(req.Space)
+				if err != nil {
+					return nil, err
+				}
+				req.Space = sp
+			}
+			plan, err := s.home.Correct(req)
 			if err != nil {
 				return nil, err
 			}
-			req.Space = sp
-		}
-		plan, err := s.home.Correct(req)
-		if err != nil {
-			return nil, err
-		}
-		if plan.Applied {
-			s.NotifyRevision()
-		}
-		return plan, nil
+			if plan.Applied {
+				s.NotifyRevision()
+			}
+			return plan, nil
+		})
 
 	case operation == "dedup" && post:
-		var req DedupRequest
-		if err := decodeBody(body, &req); err != nil {
-			return nil, err
-		}
-		space, err := parseOptionalSpace(req.Space)
-		if err != nil {
-			return nil, err
-		}
-		plan, err := s.home.Dedup(req.Keep, req.Remove, space, req.Apply, req.By)
-		if err != nil {
-			return nil, err
-		}
-		if plan.Applied {
-			s.NotifyRevision()
-		}
-		return plan, nil
+		return handlePost(body, func(req DedupRequest) (any, error) {
+			space, err := parseOptionalSpace(req.Space)
+			if err != nil {
+				return nil, err
+			}
+			plan, err := s.home.Dedup(req.Keep, req.Remove, space, req.Apply, req.By)
+			if err != nil {
+				return nil, err
+			}
+			if plan.Applied {
+				s.NotifyRevision()
+			}
+			return plan, nil
+		})
 
 	case operation == "history" && !post:
 		space, err := parseOptionalSpace(get("space"))
 		if err != nil {
 			return nil, err
 		}
-		limit := 20
-		if raw := strings.TrimSpace(get("limit")); raw != "" {
-			n, err := strconv.Atoi(raw)
-			if err != nil {
-				return nil, errors.New("결과 수는 숫자로 지정하세요")
-			}
-			limit = n
+		limit, err := parseIntParam(q, "limit", 20, "결과 수는 숫자로 지정하세요")
+		if err != nil {
+			return nil, err
 		}
 		entries, err := s.home.History(space, get("path"), limit)
 		if err != nil {
 			return nil, err
 		}
-		if entries == nil {
-			entries = []core.CommitEntry{}
-		}
-		return HistoryResult{Entries: entries}, nil
+		return HistoryResult{Entries: nonNilSlice(entries)}, nil
 
 	case operation == "diff" && !post:
 		if source := strings.TrimSpace(get("skill")); source != "" {
 			diff, err := s.home.SkillDiff(source)
-			if err != nil {
-				return nil, err
-			}
-			return &DiffResult{Diff: diff}, nil
+			return &DiffResult{Diff: diff}, err
 		}
-		docPath := strings.TrimSpace(get("path"))
-		fromID := strings.TrimSpace(get("from"))
-		toID := strings.TrimSpace(get("to"))
-		id := strings.TrimSpace(get("id"))
+		docPath, fromID, toID, id := strings.TrimSpace(get("path")), strings.TrimSpace(get("from")), strings.TrimSpace(get("to")), strings.TrimSpace(get("id"))
 		if docPath != "" && fromID != "" && toID != "" {
 			fromEntry, toEntry, diff, err := s.home.DocRangeDiff(docPath, fromID, toID)
-			if err != nil {
-				return nil, err
-			}
-			return &DiffResult{From: fromEntry, To: toEntry, Diff: diff}, nil
+			return &DiffResult{From: fromEntry, To: toEntry, Diff: diff}, err
 		}
 		if docPath != "" && id != "" {
 			entry, diff, err := s.home.DocCommitDiff(docPath, id)
-			if err != nil {
-				return nil, err
-			}
-			return &DiffResult{Entry: entry, Diff: diff}, nil
+			return &DiffResult{Entry: entry, Diff: diff}, err
 		}
 		if id != "" {
 			entry, diff, err := s.home.CommitDiff(id)
-			if err != nil {
-				return nil, err
-			}
-			return &DiffResult{Entry: entry, Diff: diff}, nil
+			return &DiffResult{Entry: entry, Diff: diff}, err
 		}
 		return nil, errors.New("비교할 이력 ID 또는 스킬 묶음을 지정하세요")
 
 	case operation == "history/revert" && post:
-		var req RevertRequest
-		if err := decodeBody(body, &req); err != nil {
-			return nil, err
-		}
-		entry, err := s.home.RevertCommit(req.ID, req.Force)
-		if err != nil {
-			return nil, err
-		}
-		s.NotifyRevision()
-		return RevertResult{Entry: entry}, nil
+		return mutatePost(s, body, func(req RevertRequest) (any, error) {
+			entry, err := s.home.RevertCommit(req.ID, req.Force)
+			return RevertResult{Entry: entry}, err
+		})
 
 	case operation == "skills" && !post:
 		deviceID := firstNonEmpty(get("device_id"), caller.ID)
 		sources, err := s.home.SkillsForDevice(deviceID)
-		if err != nil {
-			return nil, err
-		}
-		return SkillsResult{DeviceID: deviceID, Sources: sources}, nil
+		return SkillsResult{DeviceID: deviceID, Sources: sources}, err
 
 	case operation == "skills/browse" && !post:
-		deviceID := firstNonEmpty(get("device_id"), caller.ID)
-		return s.home.SkillBrowseForDevice(get("path"), deviceID)
+		return s.home.SkillBrowseForDevice(get("path"), firstNonEmpty(get("device_id"), caller.ID))
 
 	case operation == "skills/file" && !post:
 		return s.home.ReadSkillFile(get("path"))
 
 	case operation == "skills/folders" && !post:
 		folders, err := s.home.SkillFolders()
-		if err != nil {
-			return nil, err
-		}
-		return SkillFoldersResult{Folders: folders}, nil
+		return SkillFoldersResult{Folders: folders}, err
 
 	case operation == "skills/updates" && !post:
 		updates, err := s.home.SkillUpdates()
-		if err != nil {
-			return nil, err
-		}
-		return SkillUpdatesResult{Updates: updates}, nil
+		return SkillUpdatesResult{Updates: updates}, err
 
 	case operation == "skills/manifest" && !post:
 		items, err := s.home.SkillManifest()
-		if err != nil {
-			return nil, err
-		}
-		return SkillManifestResult{Items: items}, nil
+		return SkillManifestResult{Items: items}, err
 
 	case operation == "skills/bundle" && post:
-		var req SkillBundleRequest
-		if err := decodeBody(body, &req); err != nil {
-			return nil, err
-		}
-		items, err := s.home.SkillBundle(req.IDs)
-		if err != nil {
-			return nil, err
-		}
-		return SkillBundleResult{Items: items}, nil
+		return handlePost(body, func(req SkillBundleRequest) (any, error) {
+			items, err := s.home.SkillBundle(req.IDs)
+			return SkillBundleResult{Items: items}, err
+		})
 
 	case operation == "skills/upload" && post:
-		var req core.SkillUploadRequest
-		if err := decodeBody(body, &req); err != nil {
-			return nil, err
-		}
-		sk, err := s.home.SkillUpload(req)
-		if err != nil {
-			return nil, err
-		}
-		s.NotifyRevision()
-		return sk, nil
+		return mutatePost(s, body, func(req core.SkillUploadRequest) (any, error) {
+			return s.home.SkillUpload(req)
+		})
 
 	case operation == "skills/new" && post:
-		var req SkillNewRequest
-		if err := decodeBody(body, &req); err != nil {
-			return nil, err
-		}
-		abs, err := s.home.SkillNew(req.Name, req.Description)
-		if err != nil {
-			return nil, err
-		}
-		s.NotifyRevision()
-		return SkillNewResult{
-			Path:     "skills/own/" + strings.TrimSpace(req.Name) + "/SKILL.md",
-			Absolute: abs,
-		}, nil
+		return mutatePost(s, body, func(req SkillNewRequest) (any, error) {
+			abs, err := s.home.SkillNew(req.Name, req.Description)
+			return SkillNewResult{Path: "skills/own/" + strings.TrimSpace(req.Name) + "/SKILL.md", Absolute: abs}, err
+		})
 
 	case operation == "skills/mkdir" && post:
-		var req PathResult
-		if err := decodeBody(body, &req); err != nil {
-			return nil, err
-		}
-		if err := s.home.SkillMkdir(req.Path); err != nil {
-			return nil, err
-		}
-		s.NotifyRevision()
-		return PathResult{Path: req.Path}, nil
+		return mutatePost(s, body, func(req PathResult) (any, error) {
+			return PathResult{Path: req.Path}, s.home.SkillMkdir(req.Path)
+		})
 
 	case operation == "skills/rmdir" && post:
-		var req PathResult
-		if err := decodeBody(body, &req); err != nil {
-			return nil, err
-		}
-		if err := s.home.SkillRmdir(req.Path); err != nil {
-			return nil, err
-		}
-		s.NotifyRevision()
-		return PathResult{Path: req.Path}, nil
+		return mutatePost(s, body, func(req PathResult) (any, error) {
+			return PathResult{Path: req.Path}, s.home.SkillRmdir(req.Path)
+		})
 
 	case operation == "skills/move" && post:
-		var req SkillMoveRequest
-		if err := decodeBody(body, &req); err != nil {
-			return nil, err
-		}
-		dest, err := s.home.SkillMove(req.From, req.To)
-		if err != nil {
-			return nil, err
-		}
-		s.NotifyRevision()
-		return PathResult{Path: dest}, nil
+		return mutatePost(s, body, func(req SkillMoveRequest) (any, error) {
+			dest, err := s.home.SkillMove(req.From, req.To)
+			return PathResult{Path: dest}, err
+		})
 
 	case operation == "skills/fork" && post:
-		var req SkillForkRequest
-		if err := decodeBody(body, &req); err != nil {
-			return nil, err
-		}
-		pattern := firstNonEmpty(req.Pattern, req.ID)
-		deviceID := firstNonEmpty(req.DeviceID, caller.ID)
-		res, err := s.home.SkillForkForDevice(deviceID, pattern)
-		if err != nil {
-			return nil, err
-		}
-		s.NotifyRevision()
-		return res, nil
+		return mutatePost(s, body, func(req SkillForkRequest) (any, error) {
+			return s.home.SkillForkForDevice(firstNonEmpty(req.DeviceID, caller.ID), firstNonEmpty(req.Pattern, req.ID))
+		})
 
 	case operation == "skills/add" && post:
-		var req SkillAddRequest
-		if err := decodeBody(body, &req); err != nil {
-			return nil, err
-		}
-		src, err := s.home.SkillAdd(req.URL, req.Name)
-		if err != nil {
-			return nil, err
-		}
-		s.NotifyRevision()
-		return src, nil
+		return mutatePost(s, body, func(req SkillAddRequest) (any, error) {
+			return s.home.SkillAdd(req.URL, req.Name)
+		})
 
 	case operation == "skills/remove" && post:
-		var req SkillSourceRequest
-		if err := decodeBody(body, &req); err != nil {
-			return nil, err
-		}
-		if err := s.home.SkillRemove(req.Source); err != nil {
-			return nil, err
-		}
-		s.NotifyRevision()
-		return SkillSourceRequest{Source: req.Source}, nil
+		return mutatePost(s, body, func(req SkillSourceRequest) (any, error) {
+			return SkillSourceRequest{Source: req.Source}, s.home.SkillRemove(req.Source)
+		})
 
 	case operation == "skills/fetch" && post:
-		var req SkillSourceRequest
-		if err := decodeOptionalBody(body, &req); err != nil {
-			return nil, err
-		}
-		updates, err := s.home.SkillFetch(req.Source)
-		if err != nil {
-			return nil, err
-		}
-		s.NotifyRevision()
-		return SkillUpdatesResult{Updates: updates}, nil
+		return mutateOptPost(s, body, func(req SkillSourceRequest) (any, error) {
+			updates, err := s.home.SkillFetch(req.Source)
+			return SkillUpdatesResult{Updates: updates}, err
+		})
 
 	case operation == "skills/resolve" && post:
-		var req SkillResolveRequest
-		if err := decodeBody(body, &req); err != nil {
-			return nil, err
-		}
-		if err := s.home.SkillResolve(req.Source, req.Action); err != nil {
-			return nil, err
-		}
-		s.NotifyRevision()
-		return SkillSourceRequest{Source: req.Source}, nil
+		return mutatePost(s, body, func(req SkillResolveRequest) (any, error) {
+			return SkillSourceRequest{Source: req.Source}, s.home.SkillResolve(req.Source, req.Action)
+		})
 
 	case operation == "devices" && !post:
 		devices, err := s.listDevices(caller.ID)
@@ -1204,92 +941,80 @@ func (s *Server) dispatch(_ context.Context, caller callerInfo, method, operatio
 		return s.deviceFor(caller.ID, get("device_id"))
 
 	case operation == "devices/skills/apply" && post:
-		var req DeviceSkillApplyRequest
-		if err := decodeBody(body, &req); err != nil {
-			return nil, err
-		}
-		dev, err := s.deviceFor(caller.ID, req.DeviceID)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := s.home.SaveDeviceSkills(dev.ID, dev.Name, req.Skills, nil); err != nil {
-			return nil, err
-		}
-		s.NotifyRevision()
-		updated, err := s.deviceFor(caller.ID, dev.ID)
-		if err != nil {
-			return nil, err
-		}
-		return &DeviceSkillApplyResult{Device: *updated}, nil
+		return mutatePost(s, body, func(req DeviceSkillApplyRequest) (any, error) {
+			dev, err := s.deviceFor(caller.ID, req.DeviceID)
+			if err != nil {
+				return nil, err
+			}
+			if _, err := s.home.SaveDeviceSkills(dev.ID, dev.Name, req.Skills, nil); err != nil {
+				return nil, err
+			}
+			updated, err := s.deviceFor(caller.ID, dev.ID)
+			if err != nil {
+				return nil, err
+			}
+			return &DeviceSkillApplyResult{Device: *updated}, nil
+		})
 
 	case operation == "devices/skills/toggle" && post:
-		var req DeviceSkillToggleRequest
-		if err := decodeBody(body, &req); err != nil {
-			return nil, err
-		}
-		dev, err := s.deviceFor(caller.ID, req.DeviceID)
-		if err != nil {
-			return nil, err
-		}
-		_, matched, err := s.home.ToggleDeviceSkills(dev.ID, dev.Name, req.Patterns, req.Target, req.On)
-		if err != nil {
-			return nil, err
-		}
-		s.NotifyRevision()
-		updated, err := s.deviceFor(caller.ID, dev.ID)
-		if err != nil {
-			return nil, err
-		}
-		return &DeviceSkillApplyResult{Device: *updated, Skills: matched}, nil
+		return mutatePost(s, body, func(req DeviceSkillToggleRequest) (any, error) {
+			dev, err := s.deviceFor(caller.ID, req.DeviceID)
+			if err != nil {
+				return nil, err
+			}
+			_, matched, err := s.home.ToggleDeviceSkills(dev.ID, dev.Name, req.Patterns, req.Target, req.On)
+			if err != nil {
+				return nil, err
+			}
+			updated, err := s.deviceFor(caller.ID, dev.ID)
+			if err != nil {
+				return nil, err
+			}
+			return &DeviceSkillApplyResult{Device: *updated, Skills: matched}, nil
+		})
 
 	case operation == "devices/skills/copy" && post:
-		var req DeviceSkillCopyRequest
-		if err := decodeBody(body, &req); err != nil {
-			return nil, err
-		}
-		if strings.TrimSpace(req.FromDeviceID) == "" || strings.TrimSpace(req.ToDeviceID) == "" {
-			return nil, errors.New("복사할 원본 기기와 대상 기기를 지정하세요")
-		}
-		fromDev, err := s.deviceFor(caller.ID, req.FromDeviceID)
-		if err != nil {
-			return nil, err
-		}
-		toDev, err := s.deviceFor(caller.ID, req.ToDeviceID)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := s.home.SaveDeviceSkills(toDev.ID, toDev.Name, fromDev.Skills, nil); err != nil {
-			return nil, err
-		}
-		s.NotifyRevision()
-		updated, err := s.deviceFor(caller.ID, toDev.ID)
-		if err != nil {
-			return nil, err
-		}
-		return &DeviceSkillApplyResult{Device: *updated}, nil
+		return mutatePost(s, body, func(req DeviceSkillCopyRequest) (any, error) {
+			if strings.TrimSpace(req.FromDeviceID) == "" || strings.TrimSpace(req.ToDeviceID) == "" {
+				return nil, errors.New("복사할 원본 기기와 대상 기기를 지정하세요")
+			}
+			fromDev, err := s.deviceFor(caller.ID, req.FromDeviceID)
+			if err != nil {
+				return nil, err
+			}
+			toDev, err := s.deviceFor(caller.ID, req.ToDeviceID)
+			if err != nil {
+				return nil, err
+			}
+			if _, err := s.home.SaveDeviceSkills(toDev.ID, toDev.Name, fromDev.Skills, nil); err != nil {
+				return nil, err
+			}
+			updated, err := s.deviceFor(caller.ID, toDev.ID)
+			if err != nil {
+				return nil, err
+			}
+			return &DeviceSkillApplyResult{Device: *updated}, nil
+		})
 
 	case operation == "devices/skills/synced" && post:
-		var req DeviceSyncedRequest
-		if err := decodeOptionalBody(body, &req); err != nil {
-			return nil, err
-		}
-		dev, err := s.deviceFor(caller.ID, req.DeviceID)
-		if err != nil {
-			return nil, err
-		}
-		at := time.Now().UTC()
-		if trimmed := strings.TrimSpace(req.At); trimmed != "" {
-			parsed, perr := time.Parse(time.RFC3339, trimmed)
-			if perr != nil {
-				return nil, errors.New("시각 형식(RFC3339)을 확인하세요")
+		return mutateOptPost(s, body, func(req DeviceSyncedRequest) (any, error) {
+			dev, err := s.deviceFor(caller.ID, req.DeviceID)
+			if err != nil {
+				return nil, err
 			}
-			at = parsed.UTC()
-		}
-		if err := s.home.MarkDeviceSynced(dev.ID, at); err != nil {
-			return nil, err
-		}
-		s.NotifyRevision()
-		return s.deviceFor(caller.ID, dev.ID)
+			at := time.Now().UTC()
+			if trimmed := strings.TrimSpace(req.At); trimmed != "" {
+				parsed, perr := time.Parse(time.RFC3339, trimmed)
+				if perr != nil {
+					return nil, errors.New("시각 형식(RFC3339)을 확인하세요")
+				}
+				at = parsed.UTC()
+			}
+			if err := s.home.MarkDeviceSynced(dev.ID, at); err != nil {
+				return nil, err
+			}
+			return s.deviceFor(caller.ID, dev.ID)
+		})
 
 	case operation == "pair/tickets" && post:
 		var req IssueTicketRequest
@@ -1308,23 +1033,17 @@ func (s *Server) dispatch(_ context.Context, caller callerInfo, method, operatio
 
 	case operation == "peers" && !post:
 		peers, err := s.peers.ListPeers()
-		if err != nil {
-			return nil, err
-		}
-		return PeersResult{Peers: peers}, nil
+		return PeersResult{Peers: peers}, err
 
 	case operation == "peers/revoke" && post:
-		var req RevokePeerRequest
-		if err := decodeBody(body, &req); err != nil {
-			return nil, err
-		}
-		id := firstNonEmpty(req.DeviceID, req.PeerID)
-		if err := s.peers.RevokePeer(id); err != nil {
-			return nil, err
-		}
-		s.dropDeviceSessions(id)
-		s.NotifyRevision()
-		return RevokePeerResult{DeviceID: id}, nil
+		return mutatePost(s, body, func(req RevokePeerRequest) (any, error) {
+			id := firstNonEmpty(req.DeviceID, req.PeerID)
+			if err := s.peers.RevokePeer(id); err != nil {
+				return nil, err
+			}
+			s.dropDeviceSessions(id)
+			return RevokePeerResult{DeviceID: id}, nil
+		})
 	}
 
 	return nil, core.ErrNotFound

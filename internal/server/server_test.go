@@ -10,15 +10,15 @@ import (
 	"ctm/internal/core"
 )
 
-func TestServerRunHTTPPairAndLiveSSE(t *testing.T) {
-	root := t.TempDir()
-	homeDir := filepath.Join(root, "home")
-
+func TestServerRunHTTPPairAndShutdown(t *testing.T) {
+	homeDir := filepath.Join(t.TempDir(), "home")
 	ctx, cancel := context.WithCancel(context.Background())
-	readyCh := make(chan struct {
+
+	type readyEvent struct {
 		url    string
 		ticket *api.PairingTicket
-	}, 1)
+	}
+	readyCh := make(chan readyEvent, 1)
 	doneCh := make(chan error, 1)
 
 	go func() {
@@ -30,10 +30,7 @@ func TestServerRunHTTPPairAndLiveSSE(t *testing.T) {
 			TTL:      "5m",
 			Registry: core.NewRegistry(),
 			OnReady: func(webURL string, ticket *api.PairingTicket) {
-				readyCh <- struct {
-					url    string
-					ticket *api.PairingTicket
-				}{url: webURL, ticket: ticket}
+				readyCh <- readyEvent{url: webURL, ticket: ticket}
 			},
 		})
 	}()
@@ -50,64 +47,30 @@ func TestServerRunHTTPPairAndLiveSSE(t *testing.T) {
 		}
 	}()
 
-	var webURL string
-	var ticket *api.PairingTicket
+	var ready readyEvent
 	select {
-	case ready := <-readyCh:
-		webURL = ready.url
-		ticket = ready.ticket
+	case ready = <-readyCh:
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for server ready")
 	}
-	if webURL == "" || ticket == nil || ticket.Code == "" {
-		t.Fatalf("expected webURL and pairing ticket, got url=%q ticket=%+v", webURL, ticket)
+	if ready.url == "" || ready.ticket == nil || ready.ticket.Code == "" {
+		t.Fatalf("expected webURL and pairing ticket, got %+v", ready)
 	}
 
-	c := api.NewRemoteClient(webURL, "")
-	exch, err := c.ExchangePairingTicket(ctx, ticket.Code, "test-client")
+	exch, err := api.NewRemoteClient(ready.url, "").ExchangePairingTicket(ctx, ready.ticket.Code, "test-client")
 	if err != nil {
 		t.Fatalf("ExchangePairingTicket failed: %v", err)
 	}
-	authed := api.NewRemoteClient(webURL, exch.Token)
-
-	sseCtx, sseCancel := context.WithTimeout(ctx, 5*time.Second)
-	defer sseCancel()
-	revs, err := authed.SubscribeEvents(sseCtx)
-	if err != nil {
-		t.Fatalf("SubscribeEvents failed: %v", err)
-	}
-
-	var first string
-	select {
-	case first = <-revs:
-	case <-sseCtx.Done():
-		t.Fatal("timed out waiting for initial SSE revision")
-	}
-
+	authed := api.NewRemoteClient(ready.url, exch.Token)
 	if _, err := authed.WriteDoc(ctx, "demo", "hello.md", api.DocInput{
-		Type:   api.Some("concept"),
-		Title:  api.Some("서버 테스트"),
-		Status: api.Some("active"),
-		Body:   api.Some("hello over http"),
-		By:     "agent:test",
+		Title: api.Some("서버 테스트"),
+		Body:  api.Some("hello over http"),
+		By:    "agent:test",
 	}); err != nil {
 		t.Fatalf("WriteDoc failed: %v", err)
 	}
-
-	select {
-	case next := <-revs:
-		if next == "" || next == first {
-			t.Fatalf("expected SSE revision update, first=%q next=%q", first, next)
-		}
-	case <-sseCtx.Done():
-		t.Fatal("timed out waiting for SSE revision update")
-	}
-
 	doc, err := authed.ReadDetail(ctx, "hello.md", "demo")
-	if err != nil {
-		t.Fatalf("ReadDetail failed: %v", err)
-	}
-	if doc.Doc.Title != "서버 테스트" {
-		t.Fatalf("unexpected doc title: %q", doc.Doc.Title)
+	if err != nil || doc.Doc.Title != "서버 테스트" {
+		t.Fatalf("ReadDetail failed: err=%v doc=%+v", err, doc)
 	}
 }

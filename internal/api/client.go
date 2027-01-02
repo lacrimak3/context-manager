@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -37,9 +36,7 @@ func newPipeResponseWriter(pw *io.PipeWriter) *pipeResponseWriter {
 	}
 }
 
-func (w *pipeResponseWriter) Header() http.Header {
-	return w.header
-}
+func (w *pipeResponseWriter) Header() http.Header { return w.header }
 
 func (w *pipeResponseWriter) commitHeader(code int) {
 	w.mu.Lock()
@@ -52,18 +49,14 @@ func (w *pipeResponseWriter) commitHeader(code int) {
 	w.mu.Unlock()
 }
 
-func (w *pipeResponseWriter) WriteHeader(statusCode int) {
-	w.commitHeader(statusCode)
-}
+func (w *pipeResponseWriter) WriteHeader(statusCode int) { w.commitHeader(statusCode) }
 
 func (w *pipeResponseWriter) Write(p []byte) (int, error) {
 	w.commitHeader(http.StatusOK)
 	return w.pw.Write(p)
 }
 
-func (w *pipeResponseWriter) Flush() {
-	w.commitHeader(http.StatusOK)
-}
+func (w *pipeResponseWriter) Flush() { w.commitHeader(http.StatusOK) }
 
 type cancelReadCloser struct {
 	io.ReadCloser
@@ -94,7 +87,6 @@ func (t *localRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 
 	pr, pw := io.Pipe()
 	rw := newPipeResponseWriter(pw)
-
 	go func() {
 		defer func() {
 			rw.commitHeader(http.StatusOK)
@@ -106,8 +98,7 @@ func (t *localRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 	select {
 	case <-rw.ready:
 		rw.mu.Lock()
-		status := rw.status
-		hdr := rw.respHeader
+		status, hdr := rw.status, rw.respHeader
 		rw.mu.Unlock()
 		return &http.Response{
 			StatusCode: status,
@@ -145,38 +136,17 @@ func normalizeServerURL(raw string) string {
 
 func NewLocalClient(handler http.Handler) *Client {
 	return &Client{
-		baseURL: "http://ctm.local",
-		httpClient: &http.Client{
-			Transport: &localRoundTripper{handler: handler},
-		},
+		baseURL:    "http://ctm.local",
+		httpClient: &http.Client{Transport: &localRoundTripper{handler: handler}},
 	}
 }
 
 func NewRemoteClient(serverURL, token string) *Client {
-	return NewRemoteClientWithHTTP(serverURL, token, &http.Client{})
-}
-
-func NewRemoteClientWithHTTP(serverURL, token string, hc *http.Client) *Client {
-	if hc == nil {
-		hc = &http.Client{}
-	}
 	return &Client{
 		baseURL:    normalizeServerURL(serverURL),
 		token:      strings.TrimSpace(token),
-		httpClient: hc,
+		httpClient: &http.Client{},
 	}
-}
-
-func (c *Client) WithToken(token string) *Client {
-	return &Client{
-		baseURL:    c.baseURL,
-		token:      strings.TrimSpace(token),
-		httpClient: c.httpClient,
-	}
-}
-
-func (c *Client) HTTPClient() *http.Client {
-	return c.httpClient
 }
 
 func (c *Client) buildURL(endpoint string, q url.Values) string {
@@ -228,7 +198,6 @@ func (c *Client) doRaw(ctx context.Context, method, endpoint string, q url.Value
 	if err != nil {
 		return nil, err
 	}
-
 	if resp.StatusCode >= 400 {
 		var ae Error
 		if json.Unmarshal(raw, &ae) == nil && (ae.Message != "" || ae.Code != "") {
@@ -241,41 +210,71 @@ func (c *Client) doRaw(ctx context.Context, method, endpoint string, q url.Value
 		if msg == "" {
 			msg = resp.Status
 		}
-		return nil, &Error{
-			Code:    codeForStatus(resp.StatusCode),
-			Message: msg,
-		}
+		return nil, &Error{Code: codeForStatus(resp.StatusCode), Message: msg}
 	}
 	return raw, nil
 }
 
-func (c *Client) getJSON(ctx context.Context, endpoint string, q url.Values, out any) error {
-	raw, err := c.doRaw(ctx, http.MethodGet, endpoint, q, nil)
-	if err != nil {
-		return err
+func decodeResponse[T any](raw []byte) (T, error) {
+	var out T
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return out, nil
 	}
-	if out == nil || len(bytes.TrimSpace(raw)) == 0 {
-		return nil
-	}
-	return json.Unmarshal(raw, out)
+	err := json.Unmarshal(raw, &out)
+	return out, err
 }
 
-func (c *Client) postJSON(ctx context.Context, endpoint string, body any, out any) error {
+func getJSONVal[T any](ctx context.Context, c *Client, endpoint string, q url.Values) (T, error) {
+	raw, err := c.doRaw(ctx, http.MethodGet, endpoint, q, nil)
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	return decodeResponse[T](raw)
+}
+
+func getJSONPtr[T any](ctx context.Context, c *Client, endpoint string, q url.Values) (*T, error) {
+	out, err := getJSONVal[T](ctx, c, endpoint, q)
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func postJSONVal[T any](ctx context.Context, c *Client, endpoint string, body any) (T, error) {
 	raw, err := c.doRaw(ctx, http.MethodPost, endpoint, nil, body)
 	if err != nil {
-		return err
+		var zero T
+		return zero, err
 	}
-	if out == nil || len(bytes.TrimSpace(raw)) == 0 {
-		return nil
+	return decodeResponse[T](raw)
+}
+
+func postJSONPtr[T any](ctx context.Context, c *Client, endpoint string, body any) (*T, error) {
+	out, err := postJSONVal[T](ctx, c, endpoint, body)
+	if err != nil {
+		return nil, err
 	}
-	return json.Unmarshal(raw, out)
+	return &out, nil
+}
+
+func postVoid(ctx context.Context, c *Client, endpoint string, body any) error {
+	_, err := c.doRaw(ctx, http.MethodPost, endpoint, nil, body)
+	return err
+}
+
+func queryValues(kv ...string) url.Values {
+	q := url.Values{}
+	for i := 0; i+1 < len(kv); i += 2 {
+		if kv[i+1] != "" {
+			q.Set(kv[i], kv[i+1])
+		}
+	}
+	return q
 }
 
 func encodeExactScope(sc core.Scope) string {
-	if sc.All && len(sc.Spaces) == 0 {
-		return "all"
-	}
-	if !sc.All && len(sc.Spaces) == 0 {
+	if len(sc.Spaces) == 0 {
 		return "all"
 	}
 	parts := make([]string, 0, len(sc.Spaces)+1)
@@ -288,223 +287,48 @@ func encodeExactScope(sc core.Scope) string {
 	return strings.Join(parts, ",")
 }
 
-func (c *Client) SubscribeEvents(ctx context.Context) (<-chan string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.buildURL("events", nil), nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept", "text/event-stream")
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
-	}
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode >= 400 {
-		defer resp.Body.Close()
-		raw, _ := io.ReadAll(resp.Body)
-		var ae Error
-		if json.Unmarshal(raw, &ae) == nil && (ae.Message != "" || ae.Code != "") {
-			if ae.Code == "" {
-				ae.Code = codeForStatus(resp.StatusCode)
-			}
-			return nil, &ae
-		}
-		return nil, &Error{
-			Code:    codeForStatus(resp.StatusCode),
-			Message: strings.TrimSpace(string(raw)),
-		}
-	}
-
-	ch := make(chan string, 8)
-	go func() {
-		defer close(ch)
-		defer resp.Body.Close()
-		scanner := bufio.NewScanner(resp.Body)
-		eventType := ""
-		for scanner.Scan() {
-			line := scanner.Text()
-			if line == "" {
-				eventType = ""
-				continue
-			}
-			if strings.HasPrefix(line, ":") {
-				continue
-			}
-			if ev, ok := strings.CutPrefix(line, "event:"); ok {
-				eventType = strings.TrimSpace(ev)
-				continue
-			}
-			if data, ok := strings.CutPrefix(line, "data:"); ok {
-				if eventType == "" || eventType == "revision" {
-					val := strings.TrimSpace(data)
-					select {
-					case ch <- val:
-					case <-ctx.Done():
-						return
-					}
-				}
-			}
-		}
-	}()
-	return ch, nil
-}
-
-func (c *Client) Session(ctx context.Context) (*SessionInfo, error) {
-	var out SessionInfo
-	if err := c.getJSON(ctx, "auth/session", nil, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-func (c *Client) Login(ctx context.Context, token string) (*SessionInfo, error) {
-	var out SessionInfo
-	err := c.postJSON(ctx, "auth/login", map[string]string{"token": token}, &out)
-	if err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-func (c *Client) Logout(ctx context.Context) (*SessionInfo, error) {
-	var out SessionInfo
-	if err := c.postJSON(ctx, "auth/logout", nil, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
 func (c *Client) IssuePairingTicket(ctx context.Context, ttl time.Duration) (*PairingTicket, error) {
 	req := IssueTicketRequest{}
 	if ttl > 0 {
 		req.TTL = ttl.String()
 	}
-	var out PairingTicket
-	if err := c.postJSON(ctx, "pair/tickets", req, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return postJSONPtr[PairingTicket](ctx, c, "pair/tickets", req)
 }
 
 func (c *Client) ExchangePairingTicket(ctx context.Context, code, name string) (*PairExchangeResult, error) {
-	var out PairExchangeResult
-	err := c.postJSON(ctx, "pair/exchange", PairExchangeRequest{Code: code, Name: name}, &out)
-	if err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return postJSONPtr[PairExchangeResult](ctx, c, "pair/exchange", PairExchangeRequest{Code: code, Name: name})
 }
 
 func (c *Client) ListPeers(ctx context.Context) ([]PeerInfo, error) {
-	var out PeersResult
-	if err := c.getJSON(ctx, "peers", nil, &out); err != nil {
-		return nil, err
-	}
-	return out.Peers, nil
+	out, err := getJSONVal[PeersResult](ctx, c, "peers", nil)
+	return out.Peers, err
 }
 
 func (c *Client) RevokePeer(ctx context.Context, deviceID string) error {
-	return c.postJSON(ctx, "peers/revoke", RevokePeerRequest{DeviceID: deviceID}, nil)
+	return postVoid(ctx, c, "peers/revoke", RevokePeerRequest{DeviceID: deviceID})
 }
 
 func (c *Client) Info(ctx context.Context) (map[string]any, error) {
-	var out map[string]any
-	if err := c.getJSON(ctx, "info", nil, &out); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *Client) Overview(ctx context.Context) (*core.Overview, error) {
-	var out core.Overview
-	if err := c.getJSON(ctx, "overview", nil, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-func (c *Client) WorkspaceTree(ctx context.Context, space string) (*core.WorkspaceTree, error) {
-	q := url.Values{}
-	q.Set("space", core.SpaceName(space))
-	var out core.WorkspaceTree
-	if err := c.getJSON(ctx, "tree", q, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-func (c *Client) Workspaces(ctx context.Context) ([]string, error) {
-	var out WorkspacesResult
-	if err := c.getJSON(ctx, "workspaces", nil, &out); err != nil {
-		return nil, err
-	}
-	return out.Workspaces, nil
+	return getJSONVal[map[string]any](ctx, c, "info", nil)
 }
 
 func (c *Client) Start(ctx context.Context, workspace string) (*StartResult, error) {
-	q := url.Values{}
-	if workspace != "" {
-		q.Set("workspace", workspace)
-	}
-	var out StartResult
-	if err := c.getJSON(ctx, "start", q, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return getJSONPtr[StartResult](ctx, c, "start", queryValues("workspace", workspace))
 }
 
 func (c *Client) BuiltinGuides(ctx context.Context, workspace string) (core.BuiltinGuidesResult, error) {
-	q := url.Values{}
-	if workspace != "" {
-		q.Set("workspace", workspace)
-	}
-	var out core.BuiltinGuidesResult
-	err := c.getJSON(ctx, "builtin-guides", q, &out)
-	return out, err
-}
-
-func (c *Client) Guides(ctx context.Context) ([]core.GuideDoc, error) {
-	var out GuidesResult
-	if err := c.getJSON(ctx, "guides", nil, &out); err != nil {
-		return nil, err
-	}
-	return out.Guides, nil
-}
-
-func (c *Client) Guide(ctx context.Context, name string) (core.GuideDoc, error) {
-	q := url.Values{}
-	q.Set("name", name)
-	var out core.GuideDoc
-	err := c.getJSON(ctx, "guides", q, &out)
-	return out, err
-}
-
-func (c *Client) Help(ctx context.Context) (*HelpResult, error) {
-	var out HelpResult
-	if err := c.getJSON(ctx, "help", nil, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return getJSONVal[core.BuiltinGuidesResult](ctx, c, "builtin-guides", queryValues("workspace", workspace))
 }
 
 func (c *Client) ListDocs(ctx context.Context, opts core.ListOptions, trust string) (*core.DocList, error) {
-	q := url.Values{}
-	q.Set("scope", encodeExactScope(opts.Scope))
-	if opts.Dir != "" {
-		q.Set("dir", opts.Dir)
-	}
-	if len(opts.Types) > 0 {
-		q.Set("type", strings.Join(opts.Types, ","))
-	}
-	if opts.Status != "" {
-		q.Set("status", opts.Status)
-	}
-	if len(opts.Tags) > 0 {
-		q.Set("tag", strings.Join(opts.Tags, ","))
-	}
+	q := queryValues(
+		"scope", encodeExactScope(opts.Scope),
+		"dir", opts.Dir,
+		"type", strings.Join(opts.Types, ","),
+		"status", opts.Status,
+		"tag", strings.Join(opts.Tags, ","),
+		"trust", trust,
+	)
 	for key, vals := range opts.Meta {
 		for _, val := range vals {
 			q.Add("meta", key+"="+val)
@@ -513,309 +337,106 @@ func (c *Client) ListDocs(ctx context.Context, opts core.ListOptions, trust stri
 	if opts.Recursive {
 		q.Set("recursive", "1")
 	}
-	if trust != "" {
-		q.Set("trust", trust)
-	}
-	var out core.DocList
-	if err := c.getJSON(ctx, "docs", q, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return getJSONPtr[core.DocList](ctx, c, "docs", q)
 }
 
 func (c *Client) ReadDetail(ctx context.Context, path, space string) (*core.DocDetail, error) {
-	q := url.Values{}
-	q.Set("path", path)
-	if space != "" {
-		q.Set("space", space)
-	}
-	var out core.DocDetail
-	if err := c.getJSON(ctx, "doc", q, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return getJSONPtr[core.DocDetail](ctx, c, "doc", queryValues("path", path, "space", space))
 }
 
 func (c *Client) ReadDoc(ctx context.Context, target, space, section string) (*core.Doc, error) {
-	q := url.Values{}
-	q.Set("target", target)
-	if space != "" {
-		q.Set("space", space)
-	}
-	if section != "" {
-		q.Set("section", section)
-	}
-	var out core.Doc
-	if err := c.getJSON(ctx, "doc/read", q, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return getJSONPtr[core.Doc](ctx, c, "doc/read", queryValues("target", target, "space", space, "section", section))
 }
 
 func (c *Client) Neighbors(ctx context.Context, target, space string, depth int) (*core.NeighborsResult, error) {
-	q := url.Values{}
-	q.Set("target", target)
-	if space != "" {
-		q.Set("space", space)
-	}
+	q := queryValues("target", target, "space", space)
 	if depth > 0 {
 		q.Set("depth", strconv.Itoa(depth))
 	}
-	var out core.NeighborsResult
-	if err := c.getJSON(ctx, "neighbors", q, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return getJSONPtr[core.NeighborsResult](ctx, c, "neighbors", q)
 }
 
 func (c *Client) WriteDoc(ctx context.Context, space, path string, input core.DocInput) (*core.Doc, error) {
-	var out core.Doc
-	err := c.postJSON(ctx, "doc/write", WriteDocRequest{Space: space, Path: path, Input: input}, &out)
-	if err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-func (c *Client) CreateDoc(ctx context.Context, req CreateDocRequest) (*core.Doc, error) {
-	var out core.Doc
-	if err := c.postJSON(ctx, "doc/create", req, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-func (c *Client) UpdateDoc(ctx context.Context, path string, input core.DocInput) (*core.Doc, error) {
-	var out core.Doc
-	if err := c.postJSON(ctx, "doc/update", UpdateDocRequest{Path: path, DocInput: input}, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return postJSONPtr[core.Doc](ctx, c, "doc/write", WriteDocRequest{Space: space, Path: path, Input: input})
 }
 
 func (c *Client) SaveRawDoc(ctx context.Context, req SaveRawDocRequest) (*core.Doc, error) {
-	var out core.Doc
-	if err := c.postJSON(ctx, "doc/save", req, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return postJSONPtr[core.Doc](ctx, c, "doc/save", req)
 }
 
 func (c *Client) VerifyDoc(ctx context.Context, req VerifyDocRequest) (*core.Doc, error) {
-	var out core.Doc
-	if err := c.postJSON(ctx, "doc/verify", req, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return postJSONPtr[core.Doc](ctx, c, "doc/verify", req)
 }
 
 func (c *Client) UnverifyDoc(ctx context.Context, req TargetReasonRequest) (*core.Doc, error) {
-	var out core.Doc
-	if err := c.postJSON(ctx, "doc/unverify", req, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return postJSONPtr[core.Doc](ctx, c, "doc/unverify", req)
 }
 
 func (c *Client) DeprecateDoc(ctx context.Context, req TargetReasonRequest) (*core.Doc, error) {
-	var out core.Doc
-	if err := c.postJSON(ctx, "doc/deprecate", req, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return postJSONPtr[core.Doc](ctx, c, "doc/deprecate", req)
 }
 
 func (c *Client) RestoreDoc(ctx context.Context, req TargetReasonRequest) (*core.Doc, error) {
-	var out core.Doc
-	if err := c.postJSON(ctx, "doc/restore", req, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return postJSONPtr[core.Doc](ctx, c, "doc/restore", req)
 }
 
 func (c *Client) DeleteDoc(ctx context.Context, space, path string) (string, error) {
-	var out PathResult
-	if err := c.postJSON(ctx, "doc/delete", SpacePathRequest{Space: space, Path: path}, &out); err != nil {
-		return "", err
-	}
-	return out.Path, nil
-}
-
-func (c *Client) CreateFolder(ctx context.Context, space, path string) (string, error) {
-	var out PathResult
-	if err := c.postJSON(ctx, "folder/create", SpacePathRequest{Space: space, Path: path}, &out); err != nil {
-		return "", err
-	}
-	return out.Path, nil
+	out, err := postJSONVal[PathResult](ctx, c, "doc/delete", SpacePathRequest{Space: space, Path: path})
+	return out.Path, err
 }
 
 func (c *Client) DeleteFolder(ctx context.Context, space, path string) (string, error) {
-	var out PathResult
-	if err := c.postJSON(ctx, "folder/delete", SpacePathRequest{Space: space, Path: path}, &out); err != nil {
-		return "", err
-	}
-	return out.Path, nil
+	out, err := postJSONVal[PathResult](ctx, c, "folder/delete", SpacePathRequest{Space: space, Path: path})
+	return out.Path, err
 }
 
 func (c *Client) Search(ctx context.Context, opts core.SearchOptions) (core.EnrichedSearchResult, error) {
-	var out core.EnrichedSearchResult
-	err := c.postJSON(ctx, "search", opts, &out)
-	return out, err
-}
-
-func (c *Client) SearchQuery(ctx context.Context, q url.Values) (core.EnrichedSearchResult, error) {
-	var out core.EnrichedSearchResult
-	err := c.getJSON(ctx, "search", q, &out)
-	return out, err
-}
-
-func (c *Client) Suggest(ctx context.Context, opts core.SuggestOptions) ([]core.SuggestItem, error) {
-	q := url.Values{}
-	q.Set("spaces", encodeExactScope(opts.Scope))
-	q.Set("field", opts.Field)
-	if opts.Key != "" {
-		q.Set("key", opts.Key)
-	}
-	if opts.Prefix != "" {
-		q.Set("prefix", opts.Prefix)
-	}
-	if opts.Limit > 0 {
-		q.Set("limit", strconv.Itoa(opts.Limit))
-	}
-	var out SuggestResult
-	if err := c.getJSON(ctx, "search/suggest", q, &out); err != nil {
-		return nil, err
-	}
-	return out.Items, nil
-}
-
-func (c *Client) Attention(ctx context.Context, scope core.Scope, includeValidation bool) (*AttentionResult, error) {
-	q := url.Values{}
-	q.Set("spaces", encodeExactScope(scope))
-	if includeValidation {
-		q.Set("include_validation", "1")
-	}
-	var out AttentionResult
-	if err := c.getJSON(ctx, "attention", q, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-func (c *Client) AttentionCount(ctx context.Context, scope core.Scope) (int, error) {
-	q := url.Values{}
-	q.Set("spaces", encodeExactScope(scope))
-	var out AttentionCountResult
-	if err := c.getJSON(ctx, "attention/count", q, &out); err != nil {
-		return 0, err
-	}
-	return out.Count, nil
+	return postJSONVal[core.EnrichedSearchResult](ctx, c, "search", opts)
 }
 
 func (c *Client) Validate(ctx context.Context, scope core.Scope, checkDrift, checkMentions bool) ([]core.ValidationIssue, error) {
-	var out ValidateResult
-	err := c.postJSON(ctx, "validate", ValidateRequest{
+	out, err := postJSONVal[ValidateResult](ctx, c, "validate", ValidateRequest{
 		Scope:         scope,
 		CheckDrift:    checkDrift,
 		CheckMentions: checkMentions,
-	}, &out)
-	if err != nil {
-		return nil, err
-	}
-	return out.Issues, nil
+	})
+	return out.Issues, err
 }
 
 func (c *Client) SyncIndexes(ctx context.Context) ([]string, error) {
-	var out SyncIndexesResult
-	if err := c.postJSON(ctx, "sync-indexes", nil, &out); err != nil {
-		return nil, err
-	}
-	return out.Paths, nil
+	out, err := postJSONVal[SyncIndexesResult](ctx, c, "sync-indexes", nil)
+	return out.Paths, err
 }
 
 func (c *Client) Correct(ctx context.Context, req core.CorrectRequest) (*core.CorrectPlan, error) {
-	var out core.CorrectPlan
-	if err := c.postJSON(ctx, "correct", req, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return postJSONPtr[core.CorrectPlan](ctx, c, "correct", req)
 }
 
 func (c *Client) Dedup(ctx context.Context, req DedupRequest) (*core.DedupPlan, error) {
-	var out core.DedupPlan
-	if err := c.postJSON(ctx, "dedup", req, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return postJSONPtr[core.DedupPlan](ctx, c, "dedup", req)
 }
 
 func (c *Client) History(ctx context.Context, space, path string, limit int) ([]core.CommitEntry, error) {
-	q := url.Values{}
-	if space != "" {
-		q.Set("space", space)
-	}
-	if path != "" {
-		q.Set("path", path)
-	}
+	q := queryValues("space", space, "path", path)
 	if limit > 0 {
 		q.Set("limit", strconv.Itoa(limit))
 	}
-	var out HistoryResult
-	if err := c.getJSON(ctx, "history", q, &out); err != nil {
-		return nil, err
-	}
-	return out.Entries, nil
+	out, err := getJSONVal[HistoryResult](ctx, c, "history", q)
+	return out.Entries, err
 }
 
 func (c *Client) CommitDiff(ctx context.Context, id string) (*DiffResult, error) {
-	q := url.Values{}
-	q.Set("id", id)
-	var out DiffResult
-	if err := c.getJSON(ctx, "diff", q, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-func (c *Client) DocCommitDiff(ctx context.Context, path, id string) (*DiffResult, error) {
-	q := url.Values{}
-	q.Set("path", path)
-	q.Set("id", id)
-	var out DiffResult
-	if err := c.getJSON(ctx, "diff", q, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-func (c *Client) DocRangeDiff(ctx context.Context, path, fromID, toID string) (*DiffResult, error) {
-	q := url.Values{}
-	q.Set("path", path)
-	q.Set("from", fromID)
-	q.Set("to", toID)
-	var out DiffResult
-	if err := c.getJSON(ctx, "diff", q, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return getJSONPtr[DiffResult](ctx, c, "diff", queryValues("id", id))
 }
 
 func (c *Client) SkillDiff(ctx context.Context, source string) (string, error) {
-	q := url.Values{}
-	q.Set("skill", source)
-	var out DiffResult
-	if err := c.getJSON(ctx, "diff", q, &out); err != nil {
-		return "", err
-	}
-	return out.Diff, nil
+	out, err := getJSONVal[DiffResult](ctx, c, "diff", queryValues("skill", source))
+	return out.Diff, err
 }
 
 func (c *Client) RevertCommit(ctx context.Context, id string, force bool) (*core.CommitEntry, error) {
-	var out RevertResult
-	if err := c.postJSON(ctx, "history/revert", RevertRequest{ID: id, Force: force}, &out); err != nil {
-		return nil, err
-	}
-	return out.Entry, nil
+	out, err := postJSONVal[RevertResult](ctx, c, "history/revert", RevertRequest{ID: id, Force: force})
+	return out.Entry, err
 }
 
 func (c *Client) PluginCall(ctx context.Context, plugin, method, action string, query url.Values, body any) (json.RawMessage, error) {
@@ -828,184 +449,59 @@ func (c *Client) PluginCall(ctx context.Context, plugin, method, action string, 
 }
 
 func (c *Client) Skills(ctx context.Context, deviceID string) ([]core.SkillSource, error) {
-	q := url.Values{}
-	if deviceID != "" {
-		q.Set("device_id", deviceID)
-	}
-	var out SkillsResult
-	if err := c.getJSON(ctx, "skills", q, &out); err != nil {
-		return nil, err
-	}
-	return out.Sources, nil
-}
-
-func (c *Client) SkillBrowse(ctx context.Context, path, deviceID string) (*core.SkillFolder, error) {
-	q := url.Values{}
-	if path != "" {
-		q.Set("path", path)
-	}
-	if deviceID != "" {
-		q.Set("device_id", deviceID)
-	}
-	var out core.SkillFolder
-	if err := c.getJSON(ctx, "skills/browse", q, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-func (c *Client) ReadSkillFile(ctx context.Context, path string) (*core.SkillFile, error) {
-	q := url.Values{}
-	q.Set("path", path)
-	var out core.SkillFile
-	if err := c.getJSON(ctx, "skills/file", q, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-func (c *Client) SkillFolders(ctx context.Context) ([]string, error) {
-	var out SkillFoldersResult
-	if err := c.getJSON(ctx, "skills/folders", nil, &out); err != nil {
-		return nil, err
-	}
-	return out.Folders, nil
-}
-
-func (c *Client) SkillUpdates(ctx context.Context) ([]core.SkillUpdate, error) {
-	var out SkillUpdatesResult
-	if err := c.getJSON(ctx, "skills/updates", nil, &out); err != nil {
-		return nil, err
-	}
-	return out.Updates, nil
+	out, err := getJSONVal[SkillsResult](ctx, c, "skills", queryValues("device_id", deviceID))
+	return out.Sources, err
 }
 
 func (c *Client) SkillManifest(ctx context.Context) ([]core.SkillManifestEntry, error) {
-	var out SkillManifestResult
-	if err := c.getJSON(ctx, "skills/manifest", nil, &out); err != nil {
-		return nil, err
-	}
-	return out.Items, nil
+	out, err := getJSONVal[SkillManifestResult](ctx, c, "skills/manifest", nil)
+	return out.Items, err
 }
 
 func (c *Client) SkillBundle(ctx context.Context, ids []string) ([]core.SkillBundleItem, error) {
-	var out SkillBundleResult
-	if err := c.postJSON(ctx, "skills/bundle", SkillBundleRequest{IDs: ids}, &out); err != nil {
-		return nil, err
-	}
-	return out.Items, nil
+	out, err := postJSONVal[SkillBundleResult](ctx, c, "skills/bundle", SkillBundleRequest{IDs: ids})
+	return out.Items, err
 }
 
 func (c *Client) SkillUpload(ctx context.Context, req core.SkillUploadRequest) (core.Skill, error) {
-	var out core.Skill
-	err := c.postJSON(ctx, "skills/upload", req, &out)
-	return out, err
+	return postJSONVal[core.Skill](ctx, c, "skills/upload", req)
 }
 
 func (c *Client) SkillNew(ctx context.Context, name, description string) (*SkillNewResult, error) {
-	var out SkillNewResult
-	if err := c.postJSON(ctx, "skills/new", SkillNewRequest{Name: name, Description: description}, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-func (c *Client) SkillMkdir(ctx context.Context, path string) error {
-	return c.postJSON(ctx, "skills/mkdir", PathResult{Path: path}, nil)
-}
-
-func (c *Client) SkillRmdir(ctx context.Context, path string) error {
-	return c.postJSON(ctx, "skills/rmdir", PathResult{Path: path}, nil)
-}
-
-func (c *Client) SkillMove(ctx context.Context, from, to string) (string, error) {
-	var out PathResult
-	if err := c.postJSON(ctx, "skills/move", SkillMoveRequest{From: from, To: to}, &out); err != nil {
-		return "", err
-	}
-	return out.Path, nil
+	return postJSONPtr[SkillNewResult](ctx, c, "skills/new", SkillNewRequest{Name: name, Description: description})
 }
 
 func (c *Client) SkillFork(ctx context.Context, pattern, deviceID string) (core.SkillForkResult, error) {
-	var out core.SkillForkResult
-	err := c.postJSON(ctx, "skills/fork", SkillForkRequest{Pattern: pattern, DeviceID: deviceID}, &out)
-	return out, err
+	return postJSONVal[core.SkillForkResult](ctx, c, "skills/fork", SkillForkRequest{Pattern: pattern, DeviceID: deviceID})
 }
 
 func (c *Client) SkillAdd(ctx context.Context, repoURL, name string) (*core.SkillSource, error) {
-	var out core.SkillSource
-	if err := c.postJSON(ctx, "skills/add", SkillAddRequest{URL: repoURL, Name: name}, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return postJSONPtr[core.SkillSource](ctx, c, "skills/add", SkillAddRequest{URL: repoURL, Name: name})
 }
 
 func (c *Client) SkillRemove(ctx context.Context, source string) error {
-	return c.postJSON(ctx, "skills/remove", SkillSourceRequest{Source: source}, nil)
+	return postVoid(ctx, c, "skills/remove", SkillSourceRequest{Source: source})
 }
 
 func (c *Client) SkillFetch(ctx context.Context, source string) ([]core.SkillUpdate, error) {
-	var out SkillUpdatesResult
-	if err := c.postJSON(ctx, "skills/fetch", SkillSourceRequest{Source: source}, &out); err != nil {
-		return nil, err
-	}
-	return out.Updates, nil
+	out, err := postJSONVal[SkillUpdatesResult](ctx, c, "skills/fetch", SkillSourceRequest{Source: source})
+	return out.Updates, err
 }
 
 func (c *Client) SkillResolve(ctx context.Context, source, action string) error {
-	return c.postJSON(ctx, "skills/resolve", SkillResolveRequest{Source: source, Action: action}, nil)
-}
-
-func (c *Client) Devices(ctx context.Context) (*DevicesResult, error) {
-	var out DevicesResult
-	if err := c.getJSON(ctx, "devices", nil, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return postVoid(ctx, c, "skills/resolve", SkillResolveRequest{Source: source, Action: action})
 }
 
 func (c *Client) DeviceSkills(ctx context.Context, deviceID string) (*DeviceInfo, error) {
-	q := url.Values{}
-	if deviceID != "" {
-		q.Set("device_id", deviceID)
-	}
-	var out DeviceInfo
-	if err := c.getJSON(ctx, "devices/skills", q, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return getJSONPtr[DeviceInfo](ctx, c, "devices/skills", queryValues("device_id", deviceID))
 }
 
 func (c *Client) ApplyDeviceSkills(ctx context.Context, deviceID string, skills core.DeviceSkillsConfig) (*DeviceSkillApplyResult, error) {
-	var out DeviceSkillApplyResult
-	err := c.postJSON(ctx, "devices/skills/apply", DeviceSkillApplyRequest{
-		DeviceID: deviceID,
-		Skills:   skills,
-	}, &out)
-	if err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return postJSONPtr[DeviceSkillApplyResult](ctx, c, "devices/skills/apply", DeviceSkillApplyRequest{DeviceID: deviceID, Skills: skills})
 }
 
 func (c *Client) ToggleDeviceSkills(ctx context.Context, req DeviceSkillToggleRequest) (*DeviceSkillApplyResult, error) {
-	var out DeviceSkillApplyResult
-	if err := c.postJSON(ctx, "devices/skills/toggle", req, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-func (c *Client) CopyDeviceSkills(ctx context.Context, fromDeviceID, toDeviceID string) (*DeviceSkillApplyResult, error) {
-	var out DeviceSkillApplyResult
-	err := c.postJSON(ctx, "devices/skills/copy", DeviceSkillCopyRequest{
-		FromDeviceID: fromDeviceID,
-		ToDeviceID:   toDeviceID,
-	}, &out)
-	if err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return postJSONPtr[DeviceSkillApplyResult](ctx, c, "devices/skills/toggle", req)
 }
 
 func (c *Client) MarkDeviceSynced(ctx context.Context, deviceID string, at time.Time) (*DeviceInfo, error) {
@@ -1013,9 +509,5 @@ func (c *Client) MarkDeviceSynced(ctx context.Context, deviceID string, at time.
 	if !at.IsZero() {
 		req.At = at.UTC().Format(time.RFC3339)
 	}
-	var out DeviceInfo
-	if err := c.postJSON(ctx, "devices/skills/synced", req, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return postJSONPtr[DeviceInfo](ctx, c, "devices/skills/synced", req)
 }

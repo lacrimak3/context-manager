@@ -1,9 +1,12 @@
 package core
 
 import (
+	"bytes"
 	"errors"
 	"os"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestDevicesOneTimeMigrationFromLegacyEnabled(t *testing.T) {
@@ -145,4 +148,86 @@ func TestDevicesToggleTransitionsAndStaleSkillUnbricking(t *testing.T) {
 	check(t, err)
 	equal(t, len(cleaned.Skills.Selected), 1)
 	equal(t, cleaned.Skills.Selected[0], "own/beta")
+}
+
+func TestSkillUploadManifestBundleSyncAndFork(t *testing.T) {
+	h := testHome(t)
+
+	for _, badName := range []string{"", "Upper", "-leading", "bad/name", strings.Repeat("a", 65)} {
+		if _, err := h.SkillUpload(SkillUploadRequest{
+			Name:  badName,
+			Files: map[string][]byte{"SKILL.md": []byte("---\ndescription: d\n---\nbody\n")},
+		}); err == nil {
+			t.Fatalf("expected error for invalid skill name %q", badName)
+		}
+	}
+	for _, badPath := range []string{"../evil.txt", ".hidden", "sub/.secret", "node_modules/pkg/index.js", "/abs.txt"} {
+		if _, err := h.SkillUpload(SkillUploadRequest{
+			Name:  "valid-skill",
+			Files: map[string][]byte{"SKILL.md": []byte("---\ndescription: d\n---\nbody\n"), badPath: []byte("x")},
+		}); !errors.Is(err, ErrInvalidPath) {
+			t.Fatalf("expected ErrInvalidPath for %q, got %v", badPath, err)
+		}
+	}
+	if _, err := h.SkillUpload(SkillUploadRequest{Name: "no-desc", Files: map[string][]byte{"SKILL.md": []byte("---\nname: no-desc\n---\nbody\n")}}); err == nil {
+		t.Fatal("expected error when SKILL.md lacks description")
+	}
+	if _, err := h.SkillUpload(SkillUploadRequest{Name: "mismatch", Files: map[string][]byte{"SKILL.md": []byte("---\nname: other\ndescription: d\n---\nbody\n")}}); err == nil {
+		t.Fatal("expected error when frontmatter name mismatches req.Name")
+	}
+
+	uploaded, err := h.SkillUpload(SkillUploadRequest{
+		Name: "custom-tool",
+		Files: map[string][]byte{
+			"SKILL.md":          []byte("---\nname: custom-tool\ndescription: V1\n---\n# V1\n"),
+			"scripts/helper.sh": []byte("#!/bin/sh\necho v1\n"),
+		},
+	})
+	check(t, err)
+	equal(t, uploaded.ID, "own/custom-tool")
+
+	if _, err := h.SkillUpload(SkillUploadRequest{
+		Name:  "custom-tool",
+		Files: map[string][]byte{"SKILL.md": []byte("---\nname: custom-tool\ndescription: V2\n---\n# V2\n")},
+	}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected ErrConflict without Replace, got %v", err)
+	}
+
+	replaced, err := h.SkillUpload(SkillUploadRequest{
+		Name:    "custom-tool",
+		Files:   map[string][]byte{"SKILL.md": []byte("---\nname: custom-tool\ndescription: V2\n---\n# V2\n")},
+		Replace: true,
+	})
+	check(t, err)
+	equal(t, replaced.Description, "V2")
+	if _, err := os.Stat(h.path("skills/own/custom-tool/scripts/helper.sh")); !os.IsNotExist(err) {
+		t.Fatalf("expected stale file removed on Replace, err=%v", err)
+	}
+
+	manifest, err := h.SkillManifest()
+	check(t, err)
+	equal(t, len(manifest), 1)
+	bundle, err := h.SkillBundle([]string{"own/custom-tool"})
+	check(t, err)
+	if len(bundle) != 1 || !bytes.Contains(bundle[0].Files["SKILL.md"], []byte("# V2")) {
+		t.Fatalf("unexpected bundle: %+v", bundle)
+	}
+
+	syncAt := time.Date(2026, 5, 1, 12, 30, 0, 0, time.UTC)
+	check(t, h.MarkDeviceSynced("dev-peer1", syncAt))
+	origin := gitRepo(t, map[string]string{"skills/tdd/SKILL.md": skillFile("tdd", "테스트 주도")})
+	_, err = h.SkillAdd(origin, "pack")
+	check(t, err)
+	_, _, err = h.ToggleDeviceSkills("dev-peer1", "Laptop", []string{"pack/tdd"}, "agents", true)
+	check(t, err)
+
+	forkRes, err := h.SkillForkForDevice("dev-peer1", "pack/tdd")
+	check(t, err)
+	equal(t, forkRes.Path, "skills/own/tdd")
+	afterFork, _, err := h.DeviceConfig("dev-peer1")
+	check(t, err)
+	eff := EffectiveTargetSkills(afterFork.Skills, "agents")
+	if !contains(eff, "own/tdd") || contains(eff, "pack/tdd") || afterFork.LastSyncedAt != "2026-05-01T12:30:00Z" {
+		t.Fatalf("unexpected device config after fork: %+v", afterFork)
+	}
 }
