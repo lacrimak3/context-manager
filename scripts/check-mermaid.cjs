@@ -12,7 +12,7 @@ const agents = path.join(root, "agents");
 const env = {
   ...process.env,
   CTM_HOME: home,
-  CTM_HOSTS: path.join(root, "hosts.json"),
+  CTM_CLIENT_CONFIG: path.join(root, "client.json"),
   CTM_BINDINGS: path.join(root, "bindings.json"),
   CTM_SKILLS_STATE: path.join(root, "skills-state.json"),
   CTM_SCOPE: "demo",
@@ -31,6 +31,8 @@ function seed() {
     "--scope",
     "demo",
     "mermaid-doc.md",
+    "--by",
+    "agent:test",
     "--type",
     "concept",
     "--title",
@@ -77,7 +79,7 @@ function seed() {
 
 async function run() {
   seed();
-  const srv = spawn(bin, ["server", "--host", "127.0.0.1", "--port", "0"], { env });
+  const srv = spawn(bin, ["serve", "--host", "127.0.0.1", "--port", "0"], { env });
   let stderr = "";
   srv.stderr.on("data", (d) => {
     stderr += d.toString();

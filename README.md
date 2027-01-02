@@ -1,6 +1,6 @@
 # ctm
 
-ctm은 코딩 에이전트를 위해 마크다운 문서 저장소, OKF v0.3 규약 계층, 도메인 플러그인, 스킬 보관소를 단일 Go 실행 파일로 관리하는 크로스플랫폼 도구입니다. Linux와 Windows에서 실행되며 로컬·원격 홈(`tailcat` 페어링, SSH)을 CLI와 웹 화면(`ctm web`)으로 다룹니다.
+ctm은 코딩 에이전트를 위해 마크다운 문서 저장소, OKF v0.3 규약 계층, 도메인 플러그인, 스킬 보관소를 단일 Go 실행 파일로 관리하는 크로스플랫폼 도구입니다. Linux와 Windows에서 실행되며 로컬 단독 CLI와 단일 HTTP 서버(`ctm serve`)·웹 화면으로 로컬·원격 기기에서 함께 사용합니다.
 
 ## 구조
 
@@ -15,10 +15,10 @@ ctm은 코딩 에이전트를 위해 마크다운 문서 저장소, OKF v0.3 규
   skills/                    스킬 보관소
 ```
 
-- 기기마다 하나의 상주 서버(`ctm server`)가 로컬 홈, 웹 화면, 원격 홈 연결 풀, 외부 공유(`tailcat`)를 함께 관리합니다.
-- 모든 `ctm` CLI 명령과 SSH 원격 연결은 `ctm server`를 통해 동작하며, 서버가 꺼져 있으면 자동으로 기동합니다.
-- 문서 이력과 3-way 병합은 `.ctm/` 내장 리비전 저장소가 담당하며, `.ctm/`이 유실돼도 `knowledge/` 마크다운 원본은 유지됩니다.
-- 호스트는 활성 스킬 원본을 보관하고, 클라이언트는 `ctm skill sync` 또는 웹 화면으로 필요한 스킬만 에이전트 폴더에 복사합니다.
+- 로컬 CLI는 별도의 상주 데몬 없이 로컬 홈에서 바로 실행됩니다.
+- `ctm serve`는 단일 HTTP API와 내장 웹 화면(기본 `http://127.0.0.1:7420`)을 제공합니다.
+- 원격 기기는 서버에서 발급한 1회용 코드(`ctm pair`)로 `ctm connect <서버URL> --pair <코드>`를 실행해 연결하고, `ctm disconnect`로 로컬 단독 모드로 돌아갑니다.
+- 호스트가 스킬 원본을 보관하며, 각 기기는 `ctm skill sync`로 활성 스킬을 로컬 에이전트 폴더에 복사하고 `ctm skill push`로 로컬 스킬 폴더를 업로드합니다.
 
 ## 설치
 
@@ -50,16 +50,17 @@ ctm dedup shared/auth.md workspaces/my-workspace/auth.md                # 중복
 ctm distill                                                             # 세션 작업 내용 정리 절차 가이드
 ctm curate                                                              # 주기적 지식 성찰·정비 절차 가이드
 ctm skill sync                                                          # 활성 스킬을 이 기기에 복사 동기화
-ctm server                                                              # 상주 서버 실행 (CLI 실행 시 자동 기동)
-ctm server status                                                       # 서버·웹·공유 상태 확인
-ctm pair                                                                # 1회용 페어링 키 발급 (--temp 임시)
-ctm web                                                                 # 서버 웹 화면 주소 출력 (http://127.0.0.1:7420)
+ctm skill push ./my-skill                                               # 로컬 스킬 폴더를 내 스킬 보관소로 업로드
+ctm serve                                                               # HTTP API와 웹 화면 실행 (기본 http://127.0.0.1:7420)
+ctm pair                                                                # 원격 기기 연결용 1회용 페어링 코드 발급
+ctm connect https://ctm.example.com --pair <코드>                        # 원격 CTM 서버에 연결
+ctm disconnect                                                          # 원격 연결 해제 후 로컬 단독 모드 복귀
 ```
 
 ## 문서
 
-- [사용법](docs/usage.md): 초기 설정, 서버·원격 홈 연결, 문서·플러그인·스킬 사용 흐름, 웹 뷰어
-- [개발 문서](docs/development.md): 빌드, 아키텍처, 경계 규칙, 웹 API 규약
+- [사용법](docs/usage.md): 초기 설정, 서버·원격 연결, 문서·플러그인·스킬 사용 흐름, 웹 화면
+- [개발 문서](docs/development.md): 빌드, 아키텍처, 경계 규칙, HTTP API 규약
 - [용어](GLOSSARY.md)
 
 명령의 문법과 옵션은 `ctm -h`와 `ctm <명령어> -h`로 확인합니다.
